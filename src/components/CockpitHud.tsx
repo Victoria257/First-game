@@ -1,0 +1,448 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Lightbulb,
+  Moon,
+  RotateCcw,
+  Sliders,
+  Sun,
+  Sunset,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type {
+  CameraMode,
+  DrivingTelemetry,
+  InstructorNotice,
+  TimeOfDay,
+  TransmissionMode,
+} from '../types/sim';
+
+interface CockpitHudProps {
+  telemetry: DrivingTelemetry;
+  notices: InstructorNotice[];
+  roadPath: { x: number; z: number; zone: 'city' | 'countryside' }[];
+  cameraMode: CameraMode;
+  timeOfDay: TimeOfDay;
+  transmission: TransmissionMode;
+  muted: boolean;
+  onCameraChange: (cam: CameraMode) => void;
+  onTimeChange: (tod: TimeOfDay) => void;
+  onTransmissionChange: (t: TransmissionMode) => void;
+  onToggleMute: () => void;
+  onToggleHeadlights: () => void;
+  onToggleLeftBlinker: () => void;
+  onToggleRightBlinker: () => void;
+  onOpenWheelSetup: () => void;
+  onResetCar: () => void;
+}
+
+export const CockpitHud: React.FC<CockpitHudProps> = ({
+  telemetry,
+  notices,
+  roadPath,
+  cameraMode,
+  timeOfDay,
+  transmission,
+  muted,
+  onCameraChange,
+  onTimeChange,
+  onTransmissionChange,
+  onToggleMute,
+  onToggleHeadlights,
+  onToggleLeftBlinker,
+  onToggleRightBlinker,
+  onOpenWheelSetup,
+  onResetCar,
+}) => {
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Render crisp GPS mini-map
+  useEffect(() => {
+    const canvas = mapCanvasRef.current;
+    if (!canvas || roadPath.length === 0) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Map bounds: x in [-560, 560], z in [-420, 290]
+    const scale = 0.128;
+    const cx = w * 0.5;
+    const cy = h * 0.5 + 8;
+
+    const toMap = (wx: number, wz: number): [number, number] => [
+      cx + wx * scale,
+      cy + wz * scale,
+    ];
+
+    // Draw road loop
+    ctx.lineWidth = 4;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < roadPath.length; i++) {
+      const a = roadPath[i];
+      const b = roadPath[(i + 1) % roadPath.length];
+      const [ax, ay] = toMap(a.x, a.z);
+      const [bx, by] = toMap(b.x, b.z);
+      ctx.strokeStyle = a.zone === 'city' ? '#60a5fa' : '#71717a';
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+    }
+
+    // Traffic lights
+    for (const tl of telemetry.trafficLights) {
+      const [tx, ty] = toMap(tl.x, tl.z);
+      ctx.fillStyle =
+        tl.state === 'red' ? '#ef4444' : tl.state === 'yellow' ? '#facc15' : '#22c55e';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Traffic vehicles
+    for (const td of telemetry.trafficDots) {
+      const [tx, ty] = toMap(td.x, td.z);
+      ctx.fillStyle = td.isStopped ? '#f97316' : '#e4e4e7';
+      ctx.beginPath();
+      ctx.arc(tx, ty, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Player heading arrow
+    const [px, py] = toMap(telemetry.playerX, telemetry.playerZ);
+    ctx.save();
+    ctx.translate(px, py);
+    // heading = 0 is -Z (up on map), clockwise is negative heading
+    ctx.rotate(-telemetry.playerHeading);
+    ctx.fillStyle = '#f59e0b';
+    ctx.beginPath();
+    ctx.moveTo(0, -6);
+    ctx.lineTo(4.2, 5);
+    ctx.lineTo(0, 2.8);
+    ctx.lineTo(-4.2, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }, [telemetry, roadPath]);
+
+  const latestNotice = notices[notices.length - 1];
+  const isSpeeding = telemetry.speedKmh > telemetry.speedLimitKmh + 5;
+  const rpmRatio = Math.min(1, telemetry.rpm / 6500);
+
+  return (
+    <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4">
+      {/* Top Row: Left Cluster + Center Instructor Toast + Right GPS Map */}
+      <div className="flex items-start justify-between gap-4">
+        {/* Top-Left Automotive Speed & Rule Cluster */}
+        <div className="pointer-events-auto rounded-2xl border border-white/10 bg-zinc-950/90 px-4 py-3 shadow-xl">
+          <div className="flex items-center gap-4">
+            {/* Speed Limit Road Sign */}
+            <div
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-4 border-red-600 bg-white font-display text-lg font-bold text-zinc-950"
+              title="Дозволена швидкість"
+            >
+              {telemetry.speedLimitKmh}
+            </div>
+
+            {/* Digital Speed + Gear */}
+            <div className="flex items-baseline gap-2.5">
+              <span
+                className={`font-display text-4xl font-bold leading-none tabular-nums ${
+                  isSpeeding ? 'text-rose-400' : 'text-white'
+                }`}
+              >
+                {telemetry.speedKmh}
+              </span>
+              <span className="text-xs font-medium text-zinc-400">км/год</span>
+            </div>
+
+            <div className="h-9 w-px bg-white/10" />
+
+            {/* Gear Box */}
+            <div className="flex flex-col items-center">
+              <span className="text-[11px] text-zinc-400">Пер.</span>
+              <span className="font-display text-xl font-bold leading-tight text-amber-400">
+                {telemetry.gear}
+              </span>
+            </div>
+          </div>
+
+          {/* RPM Bar */}
+          <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+            <div
+              className={`h-full transition-all duration-75 ${
+                rpmRatio > 0.85 ? 'bg-rose-500' : 'bg-amber-400'
+              }`}
+              style={{ width: `${rpmRatio * 100}%` }}
+            />
+          </div>
+
+          {/* Clean unboxed inline metadata + quick blinker/headlight toggles */}
+          <div className="mt-2.5 flex items-center justify-between gap-3 text-xs text-zinc-400">
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <span className="font-medium text-zinc-200">
+                {telemetry.zone === 'city' ? 'Місто' : 'За містом'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Оцінка{' '}
+                <strong
+                  className={`font-mono-num ${
+                    telemetry.score >= 85
+                      ? 'text-emerald-400'
+                      : telemetry.score >= 60
+                        ? 'text-amber-400'
+                        : 'text-rose-400'
+                  }`}
+                >
+                  {telemetry.score}
+                </strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="font-mono-num">{telemetry.distanceKm.toFixed(1)} км</span>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleLeftBlinker}
+                title="Лівий поворот (Q)"
+                className={`rounded px-1.5 py-0.5 font-mono-num text-xs transition-colors ${
+                  telemetry.leftBlinker
+                    ? 'bg-emerald-500/25 text-emerald-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                ◀
+              </button>
+              <button
+                type="button"
+                onClick={onToggleHeadlights}
+                title="Фари (L)"
+                className={`rounded p-1 transition-colors ${
+                  telemetry.headlights
+                    ? 'bg-amber-400/20 text-amber-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                <Lightbulb className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={onToggleRightBlinker}
+                title="Правий поворот (E)"
+                className={`rounded px-1.5 py-0.5 font-mono-num text-xs transition-colors ${
+                  telemetry.rightBlinker
+                    ? 'bg-emerald-500/25 text-emerald-300'
+                    : 'text-zinc-500 hover:text-zinc-200'
+                }`}
+              >
+                ▶
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Top-Center Calm Instructor Notification */}
+        <div className="flex flex-1 justify-center pt-1">
+          {latestNotice && (
+            <div
+              className={`rounded-xl border px-4 py-2 text-sm font-medium shadow-lg transition-opacity duration-200 ${
+                latestNotice.severity === 'violation'
+                  ? 'border-rose-500/40 bg-zinc-950/92 text-rose-300'
+                  : latestNotice.severity === 'warning'
+                    ? 'border-amber-500/40 bg-zinc-950/92 text-amber-300'
+                    : latestNotice.severity === 'good'
+                      ? 'border-emerald-500/40 bg-zinc-950/92 text-emerald-300'
+                      : 'border-white/15 bg-zinc-950/92 text-zinc-200'
+              }`}
+            >
+              {latestNotice.message}
+            </div>
+          )}
+        </div>
+
+        {/* Top-Right GPS Mini-Map */}
+        <div className="pointer-events-auto hidden sm:flex flex-col items-end rounded-2xl border border-white/10 bg-zinc-950/90 p-2.5 shadow-xl">
+          <canvas ref={mapCanvasRef} width={164} height={118} className="rounded-lg bg-zinc-900/80" />
+          <div className="mt-1.5 flex w-full items-center justify-between px-1 text-[11px] text-zinc-400">
+            <span className="truncate max-w-[118px]">
+              {telemetry.wheelConnected ? 'Руль активний' : 'Клавіатура'}
+            </span>
+            <span className="font-mono-num text-zinc-300">
+              {telemetry.laneOffsetMeters < -0.5 ? 'Зустрічна' : 'Смуга ОК'}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Bottom Center Collapsible Control Dock */}
+      <div className="flex flex-col items-center">
+        <button
+          type="button"
+          onClick={() => setDockCollapsed((v) => !v)}
+          className="pointer-events-auto mb-1.5 inline-flex items-center gap-1.5 rounded-t-lg border border-b-0 border-white/10 bg-zinc-950/90 px-3 py-1 text-xs font-medium text-zinc-300 hover:text-white transition-colors"
+        >
+          {dockCollapsed ? (
+            <>
+              <ChevronUp className="h-3.5 w-3.5" />
+              <span>Показати панель</span>
+            </>
+          ) : (
+            <>
+              <ChevronDown className="h-3.5 w-3.5" />
+              <span>Приховати панель</span>
+            </>
+          )}
+        </button>
+
+        {!dockCollapsed && (
+          <div className="pointer-events-auto max-w-[96vw] rounded-2xl border border-white/10 bg-zinc-950/92 px-3 py-2.5 shadow-2xl">
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              {/* Camera Switcher */}
+              <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
+                <Camera className="ml-1.5 mr-1 h-3.5 w-3.5 text-zinc-400" />
+                {(
+                  [
+                    ['cockpit', 'Кабіна'],
+                    ['hood', 'Капот'],
+                    ['chase', 'Зовні'],
+                  ] as [CameraMode, string][]
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => onCameraChange(mode)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      cameraMode === mode
+                        ? 'bg-zinc-100 text-zinc-950'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Time of Day */}
+              <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
+                {(
+                  [
+                    ['day', 'День', Sun],
+                    ['sunset', 'Вечір', Sunset],
+                    ['night', 'Ніч', Moon],
+                  ] as [TimeOfDay, string, typeof Sun][]
+                ).map(([tod, label, Icon]) => (
+                  <button
+                    key={tod}
+                    type="button"
+                    onClick={() => onTimeChange(tod)}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      timeOfDay === tod
+                        ? 'bg-amber-400 text-zinc-950'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </div>
+
+              {/* Transmission */}
+              <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
+                {(
+                  [
+                    ['auto', 'Автомат'],
+                    ['manual', 'Ручна КП'],
+                  ] as [TransmissionMode, string][]
+                ).map(([tr, label]) => (
+                  <button
+                    key={tr}
+                    type="button"
+                    onClick={() => onTransmissionChange(tr)}
+                    className={`rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      transmission === tr
+                        ? 'bg-zinc-100 text-zinc-950'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Utility Buttons */}
+              <button
+                type="button"
+                onClick={onOpenWheelSetup}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400/15 border border-amber-400/30 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 whitespace-nowrap transition-colors"
+              >
+                <Sliders className="h-3.5 w-3.5" />
+                <span>Налаштування руля</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onResetCar}
+                title="Повернути авто на старт (R)"
+                className="inline-flex items-center gap-1 rounded-xl bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white whitespace-nowrap transition-colors"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>На старт</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleMute}
+                title={muted ? 'Увімкнути звук' : 'Вимкнути звук'}
+                className="rounded-xl bg-zinc-900 p-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-white transition-colors"
+              >
+                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+            </div>
+
+            {/* Subtle live pedal / steering strip */}
+            <div className="mt-2 grid grid-cols-3 gap-2 px-1">
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <span>Гальма</span>
+                <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="h-full bg-rose-500"
+                    style={{ width: `${telemetry.brake * 100}%` }}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <span>Кермо</span>
+                <div className="relative h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="absolute top-0 bottom-0 w-2 -ml-1 rounded-full bg-amber-400"
+                    style={{ left: `${(telemetry.steerAngle * 0.5 + 0.5) * 100}%` }}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 text-[11px] text-zinc-400">
+                <span>Газ</span>
+                <div className="h-1 flex-1 overflow-hidden rounded-full bg-zinc-800">
+                  <div
+                    className="h-full bg-emerald-500"
+                    style={{ width: `${telemetry.throttle * 100}%` }}
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

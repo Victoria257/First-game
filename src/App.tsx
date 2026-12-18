@@ -1,0 +1,252 @@
+import { useEffect, useRef, useState } from 'react';
+import { CarFront, Play, Sliders } from 'lucide-react';
+import { CockpitHud } from './components/CockpitHud';
+import { SteeringWheelModal } from './components/SteeringWheelModal';
+import { AudioEngine } from './sim/audioEngine';
+import { DrivingEngine } from './sim/drivingEngine';
+import { InputManager } from './sim/inputManager';
+import type {
+  CameraMode,
+  DrivingTelemetry,
+  InstructorNotice,
+  TimeOfDay,
+  TransmissionMode,
+} from './types/sim';
+
+const INITIAL_TELEMETRY: DrivingTelemetry = {
+  speedKmh: 0,
+  rpm: 850,
+  gear: '1',
+  steerAngle: 0,
+  throttle: 0,
+  brake: 0,
+  zone: 'city',
+  speedLimitKmh: 50,
+  leftBlinker: false,
+  rightBlinker: false,
+  headlights: false,
+  distanceKm: 0,
+  score: 100,
+  violationsCount: 0,
+  cleanStreakSec: 0,
+  playerX: 0,
+  playerZ: 0,
+  playerHeading: 0,
+  laneOffsetMeters: 2.25,
+  nearestTrafficDist: 999,
+  wheelConnected: false,
+  wheelName: null,
+  trafficDots: [],
+  trafficLights: [],
+};
+
+export default function App() {
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<DrivingEngine | null>(null);
+  const inputRef = useRef<InputManager | null>(null);
+  const audioRef = useRef<AudioEngine | null>(null);
+
+  const [started, setStarted] = useState(false);
+  const [wheelModalOpen, setWheelModalOpen] = useState(false);
+  const [contextLost, setContextLost] = useState(false);
+
+  const [telemetry, setTelemetry] = useState<DrivingTelemetry>(INITIAL_TELEMETRY);
+  const [notices, setNotices] = useState<InstructorNotice[]>([]);
+  const [roadPath, setRoadPath] = useState<
+    { x: number; z: number; zone: 'city' | 'countryside' }[]
+  >([]);
+
+  const [cameraMode, setCameraMode] = useState<CameraMode>('cockpit');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
+  const [transmission, setTransmission] = useState<TransmissionMode>('auto');
+  const [muted, setMuted] = useState(false);
+
+  useEffect(() => {
+    const container = mountRef.current;
+    if (!container) return;
+
+    const input = new InputManager();
+    const audio = new AudioEngine();
+    inputRef.current = input;
+    audioRef.current = audio;
+
+    const engine = new DrivingEngine({
+      container,
+      input,
+      audio,
+      onTelemetry: (t) => setTelemetry(t),
+      onNotice: (n) => {
+        setNotices((prev) => [...prev.slice(-3), n]);
+      },
+      onContextLostChange: (lost) => setContextLost(lost),
+      onCameraChange: (cam) => setCameraMode(cam),
+    });
+
+    engineRef.current = engine;
+    setRoadPath(engine.getRoadPathPoints());
+
+    return () => {
+      engine.dispose();
+      input.dispose();
+      audio.dispose();
+      engineRef.current = null;
+      inputRef.current = null;
+      audioRef.current = null;
+    };
+  }, []);
+
+  // Expire instructor notices smoothly after 3.8s
+  useEffect(() => {
+    if (notices.length === 0) return;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setNotices((prev) => prev.filter((n) => now - n.timestamp < 3800));
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [notices.length]);
+
+  // Keep engine paused when start overlay or wheel modal is open
+  useEffect(() => {
+    engineRef.current?.setPaused(!started || wheelModalOpen);
+  }, [started, wheelModalOpen]);
+
+  const handleStartDrive = () => {
+    audioRef.current?.init();
+    setStarted(true);
+  };
+
+  const handleCameraChange = (cam: CameraMode) => {
+    setCameraMode(cam);
+    engineRef.current?.setCameraMode(cam);
+  };
+
+  const handleTimeChange = (tod: TimeOfDay) => {
+    setTimeOfDay(tod);
+    engineRef.current?.setTimeOfDay(tod);
+  };
+
+  const handleTransmissionChange = (tr: TransmissionMode) => {
+    setTransmission(tr);
+    engineRef.current?.setTransmission(tr);
+  };
+
+  const handleToggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    audioRef.current?.setMuted(next);
+  };
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-zinc-950">
+      {/* Isolated WebGL Mount Container */}
+      <div ref={mountRef} className="absolute inset-0 h-full w-full" />
+
+      {/* Active Driving HUD */}
+      {started && (
+        <CockpitHud
+          telemetry={telemetry}
+          notices={notices}
+          roadPath={roadPath}
+          cameraMode={cameraMode}
+          timeOfDay={timeOfDay}
+          transmission={transmission}
+          muted={muted}
+          onCameraChange={handleCameraChange}
+          onTimeChange={handleTimeChange}
+          onTransmissionChange={handleTransmissionChange}
+          onToggleMute={handleToggleMute}
+          onToggleHeadlights={() => engineRef.current?.setHeadlights(!telemetry.headlights)}
+          onToggleLeftBlinker={() => engineRef.current?.toggleLeftBlinker()}
+          onToggleRightBlinker={() => engineRef.current?.toggleRightBlinker()}
+          onOpenWheelSetup={() => setWheelModalOpen(true)}
+          onResetCar={() => engineRef.current?.resetPlayerCar()}
+        />
+      )}
+
+      {/* Initial Start Overlay over Live 3D City Backdrop */}
+      {!started && !wheelModalOpen && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-6">
+          <div className="w-full max-w-xl rounded-3xl border border-white/15 bg-zinc-950/94 p-8 shadow-2xl">
+            <div className="flex items-center gap-3 text-amber-400">
+              <CarFront className="h-6 w-6" />
+              <span className="text-xs font-semibold tracking-wider uppercase text-amber-400">
+                Симулятор реальної їзди
+              </span>
+            </div>
+
+            <h1 className="mt-3 font-display text-3xl font-bold tracking-tight text-white sm:text-4xl">
+              АвтоТренажер: Місто і Траса
+            </h1>
+
+            <p className="mt-3 text-sm leading-relaxed text-zinc-300">
+              Кільцевий маршрут із міською вулицею (ліміт 50 км/год, перехрестя зі світлофорами та
+              зебрами) і заміською трасою (90 км/год) з попутним і зустрічним трафіком. Підтримує
+              комп&apos;ютерний руль з педалями, мишу або клавіатуру.
+            </p>
+
+            {/* Quick Wheel Connection Status */}
+            <div className="mt-5 rounded-xl border border-white/10 bg-zinc-900/90 px-4 py-3 text-xs text-zinc-300">
+              {telemetry.wheelConnected && telemetry.wheelName ? (
+                <span>
+                  Підключено пристрій:{' '}
+                  <strong className="text-emerald-400">{telemetry.wheelName}</strong>
+                </span>
+              ) : (
+                <span>
+                  Щоб підключити руль — покрутіть його або натисніть педаль, чи налаштуйте осі в
+                  меню нижче. Для клавіатури: <strong className="text-white">W/A/S/D</strong>.
+                </span>
+              )}
+            </div>
+
+            <div className="mt-6 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={handleStartDrive}
+                className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-6 py-3 text-sm font-bold text-zinc-950 hover:bg-amber-300 transition-colors cursor-pointer"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>Почати поїздку</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  audioRef.current?.init();
+                  setWheelModalOpen(true);
+                }}
+                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-5 py-3 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <Sliders className="h-4 w-4 text-amber-400" />
+                <span>Налаштувати руль і педалі</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Steering Wheel Calibration Modal */}
+      {inputRef.current && (
+        <SteeringWheelModal
+          open={wheelModalOpen}
+          inputManager={inputRef.current}
+          onClose={() => setWheelModalOpen(false)}
+        />
+      )}
+
+      {/* WebGL Context Lost Banner */}
+      {contextLost && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/95 p-6 text-center">
+          <div className="max-w-md rounded-2xl border border-white/10 bg-zinc-900 p-6">
+            <h2 className="font-display text-xl font-bold text-white">
+              Відновлення 3D-рендерингу
+            </h2>
+            <p className="mt-2 text-sm text-zinc-400">
+              Контекст WebGL було тимчасово призупинено браузером. Очікуємо відновлення...
+            </p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

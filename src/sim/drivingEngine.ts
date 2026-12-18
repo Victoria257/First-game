@@ -1,0 +1,1058 @@
+import * as THREE from 'three';
+import type {
+  CameraMode,
+  DrivingTelemetry,
+  InstructorNotice,
+  TimeOfDay,
+  TrafficDot,
+  TransmissionMode,
+} from '../types/sim';
+import type { AudioEngine } from './audioEngine';
+import type { InputManager } from './inputManager';
+import { LANE_OFFSET, RoadNetwork, ROAD_HALF_WIDTH } from './roadSystem';
+import { createRoadTextures } from './textures';
+import {
+  createPlayerVehicle,
+  createTrafficVehicle,
+  type PlayerVehicleRig,
+  type TrafficVehicleKind,
+  type TrafficVehicleRig,
+} from './vehicleModels';
+import { buildWorld, type WorldEnvironment } from './worldBuilder';
+
+interface TrafficAgent {
+  id: number;
+  rig: TrafficVehicleRig;
+  s: number;
+  d: number;
+  dir: 1 | -1; // +1 right lane forward, -1 opposing lane
+  speed: number; // m/s
+  desiredSpeedFactor: number;
+  x: number;
+  y: number;
+  z: number;
+  heading: number;
+  isBraking: boolean;
+}
+
+// Pre-allocated math helpers for zero-GC render loop
+const _camPosTarget = new THREE.Vector3();
+const _camLookTarget = new THREE.Vector3();
+const _forwardVec = new THREE.Vector3();
+const _sunTargetPos = new THREE.Vector3();
+
+const GEAR_RATIOS = [3.6, 2.25, 1.52, 1.12, 0.88, 0.72]; // 1..6
+
+export class DrivingEngine {
+  private container: HTMLElement;
+  private input: InputManager;
+  private audio: AudioEngine;
+  private onTelemetry: (t: DrivingTelemetry) => void;
+  private onNotice: (n: InstructorNotice) => void;
+  private onContextLostChange?: (lost: boolean) => void;
+  private onCameraChange?: (cam: CameraMode) => void;
+
+  private renderer!: THREE.WebGLRenderer;
+  private scene!: THREE.Scene;
+  private camera!: THREE.PerspectiveCamera;
+  private road!: RoadNetwork;
+  private world!: WorldEnvironment;
+  private playerRig!: PlayerVehicleRig;
+  private trafficAgents: TrafficAgent[] = [];
+
+  private isSoftwareGl = false;
+  private frameId = 0;
+  private running = false;
+  private paused = true;
+  private clock = new THREE.Clock();
+  private elapsedSimSec = 0;
+  private telemetryAccum = 0;
+
+  // Player vehicle state
+  private carX = 0;
+  private carY = 0;
+  private carZ = 0;
+  private carHeading = 0; // rad, 0 = -Z
+  private carSpeed = 0; // m/s signed (+ forward, - reverse)
+  private currentS = 0;
+  private currentD = LANE_OFFSET;
+  private gearIndex = 1; // 0 = R, 1..6 = gears 1..6
+  private rpm = 850;
+  private transmission: TransmissionMode = 'auto';
+  private cameraMode: CameraMode = 'cockpit';
+  private timeOfDay: TimeOfDay = 'day';
+
+  // Lights & Blinkers
+  private leftBlinker = false;
+  private rightBlinker = false;
+  private blinkerTimer = 0;
+  private blinkerPhaseOn = false;
+  private headlights = false;
+
+  // Visual suspension/wheel smoothing
+  private visualSteer = 0;
+  private wheelSpinAngle = 0;
+  private bodyRoll = 0;
+  private bodyPitch = 0;
+  private camYawOffset = 0;
+
+  // Driving training & score state
+  private distanceMeters = 0;
+  private score = 100;
+  private violationsCount = 0;
+  private cleanStreakSec = 0;
+  private noticeIdSeq = 1;
+  private speedViolationTimer = 0;
+  private oncomingViolationTimer = 0;
+  private tailgateCooldown = 0;
+  private collisionCooldown = 0;
+  private speedNoticeCooldown = 0;
+  private oncomingNoticeCooldown = 0;
+  private passedStopLines = new Map<number, number>(); // tl.id -> last signed deltaS
+  private rewardedStops = new Set<number>();
+
+  private onResizeBound: () => void;
+  private onContextLostBound: (e: Event) => void;
+  private onContextRestoredBound: () => void;
+
+  constructor(opts: {
+    container: HTMLElement;
+    input: InputManager;
+    audio: AudioEngine;
+    onTelemetry: (t: DrivingTelemetry) => void;
+    onNotice: (n: InstructorNotice) => void;
+    onContextLostChange?: (lost: boolean) => void;
+    onCameraChange?: (cam: CameraMode) => void;
+  }) {
+    this.container = opts.container;
+    this.input = opts.input;
+    this.audio = opts.audio;
+    this.onTelemetry = opts.onTelemetry;
+    this.onNotice = opts.onNotice;
+    this.onContextLostChange = opts.onContextLostChange;
+    this.onCameraChange = opts.onCameraChange;
+
+    this.onResizeBound = this.handleResize.bind(this);
+    this.onContextLostBound = (e: Event) => {
+      e.preventDefault();
+      this.onContextLostChange?.(true);
+    };
+    this.onContextRestoredBound = () => {
+      this.onContextLostChange?.(false);
+    };
+
+    this.initScene();
+  }
+
+  private detectSoftwareGl(): boolean {
+    const probe = document.createElement('canvas');
+    const gl = probe.getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  }
+
+  private initScene(): void {
+    this.isSoftwareGl = this.detectSoftwareGl();
+
+    const width = Math.max(1, this.container.clientWidth);
+    const height = Math.max(1, this.container.clientHeight);
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setSize(width, height);
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    this.renderer.domElement.style.display = 'block';
+    this.renderer.domElement.style.width = '100%';
+    this.renderer.domElement.style.height = '100%';
+    this.container.appendChild(this.renderer.domElement);
+
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(64, width / height, 0.12, 950);
+
+    this.road = new RoadNetwork();
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    const textures = createRoadTextures(maxAniso);
+
+    this.world = buildWorld(this.scene, this.renderer, this.road, textures, this.isSoftwareGl);
+
+    // Player car
+    this.playerRig = createPlayerVehicle();
+    this.scene.add(this.playerRig.root);
+
+    // Spawn AI traffic
+    this.spawnTraffic();
+
+    // Place player on city avenue right lane
+    this.resetPlayerCar();
+
+    // Snap camera immediately on first frame
+    this.snapCameraImmediate();
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    window.addEventListener('resize', this.onResizeBound);
+
+    this.running = true;
+    this.clock.start();
+    this.tick();
+  }
+
+  private spawnTraffic(): void {
+    const kinds: TrafficVehicleKind[] = ['sedan', 'hatchback', 'suv', 'van'];
+    const totalLen = this.road.totalLength;
+
+    // 10 vehicles in forward right lane (+1), 7 in opposing lane (-1)
+    const fwdCount = 10;
+    for (let i = 0; i < fwdCount; i++) {
+      // Avoid spawning right on top of player start (s ~ cityStartS + 65)
+      const s = this.road.wrapS(this.road.cityStartS + 140 + (i * (totalLen - 160)) / fwdCount);
+      this.createTrafficAgent(i + 1, kinds[i % kinds.length], i, s, 1);
+    }
+
+    const oppCount = 7;
+    for (let i = 0; i < oppCount; i++) {
+      const s = this.road.wrapS(i * (totalLen / oppCount) + 45);
+      this.createTrafficAgent(100 + i, kinds[(i + 2) % kinds.length], i + 3, s, -1);
+    }
+  }
+
+  private createTrafficAgent(
+    id: number,
+    kind: TrafficVehicleKind,
+    colorIndex: number,
+    s: number,
+    dir: 1 | -1,
+  ): void {
+    const rig = createTrafficVehicle(kind, colorIndex);
+    const d = dir === 1 ? LANE_OFFSET : -LANE_OFFSET;
+    const sample = this.road.getSampleAtS(s);
+    const pos = sample.pos.clone().addScaledVector(sample.right, d);
+    const fwd = dir === 1 ? sample.tangent : sample.tangent.clone().negate();
+    const heading = Math.atan2(-fwd.x, -fwd.z);
+
+    rig.root.position.set(pos.x, pos.y, pos.z);
+    rig.root.rotation.y = heading;
+    this.scene.add(rig.root);
+
+    this.trafficAgents.push({
+      id,
+      rig,
+      s,
+      d,
+      dir,
+      speed: sample.zone === 'city' ? 11.5 : 21.0,
+      desiredSpeedFactor: 0.88 + ((id * 19) % 14) * 0.01,
+      x: pos.x,
+      y: pos.y,
+      z: pos.z,
+      heading,
+      isBraking: false,
+    });
+  }
+
+  public resetPlayerCar(): void {
+    const startS = this.road.wrapS(this.road.cityStartS + 55);
+    const sample = this.road.getSampleAtS(startS);
+    const pos = sample.pos.clone().addScaledVector(sample.right, LANE_OFFSET);
+    this.carX = pos.x;
+    this.carY = pos.y;
+    this.carZ = pos.z;
+    this.carHeading = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+    this.carSpeed = 0;
+    this.currentS = startS;
+    this.currentD = LANE_OFFSET;
+    this.gearIndex = 1;
+    this.rpm = 850;
+    this.bodyRoll = 0;
+    this.bodyPitch = 0;
+    this.visualSteer = 0;
+
+    this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
+    this.playerRig.root.rotation.set(0, this.carHeading, 0);
+    this.snapCameraImmediate();
+  }
+
+  public setPaused(paused: boolean): void {
+    this.paused = paused;
+    if (paused) {
+      this.audio.update(800, 0, 0, false);
+    }
+  }
+
+  public setCameraMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+    this.onCameraChange?.(mode);
+  }
+
+  public setTimeOfDay(tod: TimeOfDay): void {
+    this.timeOfDay = tod;
+    this.world.setTimeOfDay(tod);
+    if (tod === 'night' && !this.headlights) {
+      this.setHeadlights(true);
+    }
+  }
+
+  public setTransmission(mode: TransmissionMode): void {
+    this.transmission = mode;
+  }
+
+  public setHeadlights(on: boolean): void {
+    this.headlights = on;
+    const intensity = on ? (this.timeOfDay === 'night' ? 9.5 : 3.2) : 0;
+    this.playerRig.headlightLeft.intensity = intensity;
+    this.playerRig.headlightRight.intensity = intensity;
+    this.playerRig.headlightLenses.emissiveIntensity = on ? 2.2 : 0.4;
+  }
+
+  public toggleLeftBlinker(): void {
+    this.leftBlinker = !this.leftBlinker;
+    if (this.leftBlinker) this.rightBlinker = false;
+    this.blinkerTimer = 0;
+    this.blinkerPhaseOn = this.leftBlinker;
+    if (this.leftBlinker) this.audio.playBlinkerTick(true);
+  }
+
+  public toggleRightBlinker(): void {
+    this.rightBlinker = !this.rightBlinker;
+    if (this.rightBlinker) this.leftBlinker = false;
+    this.blinkerTimer = 0;
+    this.blinkerPhaseOn = this.rightBlinker;
+    if (this.rightBlinker) this.audio.playBlinkerTick(true);
+  }
+
+  private emitNotice(message: string, severity: InstructorNotice['severity']): void {
+    this.onNotice({
+      id: this.noticeIdSeq++,
+      message,
+      severity,
+      timestamp: Date.now(),
+    });
+    if (severity === 'violation') {
+      this.audio.playAlertChime(true);
+    } else if (severity === 'good') {
+      this.audio.playAlertChime(false);
+    }
+  }
+
+  private handleResize(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+
+  private afterDraw(cb: () => void): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      if (!this.running) return;
+      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.ALREADY_SIGNALED;
+      if (state === gl.UNSIGNALED) {
+        this.frameId = window.setTimeout(poll, 5);
+      } else {
+        if (sync) gl.deleteSync(sync);
+        this.frameId = window.setTimeout(cb, 80);
+      }
+    };
+    this.frameId = window.setTimeout(poll, 5);
+  }
+
+  private tick = (): void => {
+    if (!this.running) return;
+    const rawDelta = this.clock.getDelta();
+    const dt = Math.min(rawDelta, 0.05);
+
+    this.stepSimulation(dt);
+    this.renderer.render(this.scene, this.camera);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private stepSimulation(dt: number): void {
+    this.elapsedSimSec += dt;
+    this.road.updateTrafficLights(this.elapsedSimSec);
+    this.world.updateTrafficLightMeshes();
+
+    // Update AI traffic even on start backdrop so world feels alive!
+    this.updateTraffic(dt);
+
+    const inputState = this.input.poll(dt);
+    const events = this.input.consumeEvents();
+
+    if (!this.paused) {
+      if (events.toggleLeftBlinker) this.toggleLeftBlinker();
+      if (events.toggleRightBlinker) this.toggleRightBlinker();
+      if (events.toggleHeadlights) this.setHeadlights(!this.headlights);
+      if (events.cycleCamera) {
+        const order: CameraMode[] = ['cockpit', 'hood', 'chase'];
+        const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
+        this.setCameraMode(next);
+      }
+      if (events.resetCar) {
+        this.resetPlayerCar();
+        this.emitNotice('Авто повернуто на міську смугу', 'info');
+      }
+
+      if (this.transmission === 'manual') {
+        if (events.gearUp && this.gearIndex < 6) this.gearIndex++;
+        if (events.gearDown && this.gearIndex > 0) this.gearIndex--;
+      }
+
+      this.updatePlayerPhysics(dt, inputState.steer, inputState.throttle, inputState.brake, inputState.handbrake);
+      this.updateBlinkers(dt);
+      this.evaluateDrivingRules(dt);
+      this.audio.update(this.rpm, inputState.throttle, Math.abs(this.carSpeed) * 3.6, inputState.horn);
+    } else {
+      // Gentle idle animation on title backdrop
+      this.updateBlinkers(dt);
+    }
+
+    this.updateCamera(dt, inputState.steer);
+    this.syncSunShadowToPlayer();
+
+    this.telemetryAccum += dt;
+    if (this.telemetryAccum >= 0.06) {
+      this.telemetryAccum = 0;
+      this.publishTelemetry(inputState);
+    }
+  }
+
+  private updatePlayerPhysics(
+    dt: number,
+    steerInput: number,
+    throttleInput: number,
+    brakeInput: number,
+    handbrake: boolean,
+  ): void {
+    const absSpeed = Math.abs(this.carSpeed);
+    const speedKmh = absSpeed * 3.6;
+
+    // Automatic transmission shifting (with smooth R <-> D)
+    let effectiveThrottle = throttleInput;
+    let effectiveBrake = brakeInput;
+
+    if (this.transmission === 'auto') {
+      if (this.gearIndex === 0) {
+        // In reverse: Brake pedal accelerates backward, Gas pedal brakes & shifts to 1
+        if (throttleInput > 0.1) {
+          if (this.carSpeed > -0.6) {
+            this.gearIndex = 1;
+          } else {
+            effectiveBrake = throttleInput;
+            effectiveThrottle = 0;
+          }
+        } else {
+          effectiveThrottle = brakeInput;
+          effectiveBrake = 0;
+        }
+      } else {
+        if (this.carSpeed <= 0.35 && brakeInput > 0.25 && throttleInput < 0.05) {
+          this.gearIndex = 0; // Shift into Reverse
+          effectiveThrottle = brakeInput;
+          effectiveBrake = 0;
+        } else {
+          // Automatic upshift / downshift based on speed
+          if (speedKmh < 22) this.gearIndex = 1;
+          else if (speedKmh < 42) this.gearIndex = 2;
+          else if (speedKmh < 68) this.gearIndex = 3;
+          else if (speedKmh < 96) this.gearIndex = 4;
+          else if (speedKmh < 126) this.gearIndex = 5;
+          else this.gearIndex = 6;
+        }
+      }
+    }
+
+    // Engine & braking longitudinal acceleration
+    let accel = 0;
+    if (this.gearIndex === 0) {
+      // Reverse
+      accel -= effectiveThrottle * 5.2;
+      if (this.carSpeed < -8.5) accel += 4.5; // Limit reverse speed ~30 km/h
+      if (effectiveBrake > 0) accel += Math.min(absSpeed * 6, effectiveBrake * 14);
+    } else {
+      const ratio = GEAR_RATIOS[this.gearIndex - 1] ?? 1.0;
+      const engineForce = effectiveThrottle * (3.15 * ratio);
+      accel += Math.min(8.2, engineForce);
+
+      // Braking
+      if (effectiveBrake > 0) {
+        const brakeDecel = effectiveBrake * 13.8;
+        if (this.carSpeed > 0.1) accel -= brakeDecel;
+        else if (this.carSpeed < -0.1) accel += brakeDecel;
+      }
+    }
+
+    if (handbrake) {
+      const hb = 18.0;
+      if (this.carSpeed > 0.2) accel -= hb;
+      else if (this.carSpeed < -0.2) accel += hb;
+      else this.carSpeed = 0;
+    }
+
+    // Rolling resistance + aerodynamic drag + engine braking
+    const drag = 0.0018 * this.carSpeed * absSpeed + 0.34 * this.carSpeed;
+    accel -= drag;
+
+    this.carSpeed += accel * dt;
+    if (
+      Math.abs(this.carSpeed) < 0.08 &&
+      effectiveThrottle < 0.05 &&
+      (effectiveBrake > 0.05 || handbrake)
+    ) {
+      this.carSpeed = 0;
+    }
+    // Top speed cap ~145 km/h (40 m/s)
+    this.carSpeed = Math.max(-9.5, Math.min(40.5, this.carSpeed));
+
+    // Calculate RPM
+    const gearRatio = this.gearIndex === 0 ? 3.5 : GEAR_RATIOS[this.gearIndex - 1];
+    const targetRpm = Math.max(
+      820,
+      Math.min(6400, 820 + (absSpeed * gearRatio * 145) + effectiveThrottle * 850),
+    );
+    this.rpm = THREE.MathUtils.damp(this.rpm, targetRpm, 9, dt);
+
+    // Speed-sensitive steering (smooth at highway speed, nimble in city)
+    this.visualSteer = THREE.MathUtils.damp(this.visualSteer, steerInput, 12, dt);
+    const maxSteerAngle = THREE.MathUtils.lerp(0.54, 0.22, Math.min(1, speedKmh / 105));
+    const frontWheelAngle = -this.visualSteer * maxSteerAngle; // +Y left, -Y right
+
+    // Ackermann bicycle turning
+    const wheelbase = 2.72;
+    const angularVel = (this.carSpeed / wheelbase) * Math.tan(frontWheelAngle);
+    this.carHeading += angularVel * dt;
+
+    const fwdX = -Math.sin(this.carHeading);
+    const fwdZ = -Math.cos(this.carHeading);
+    this.carX += fwdX * this.carSpeed * dt;
+    this.carZ += fwdZ * this.carSpeed * dt;
+    this.distanceMeters += Math.abs(this.carSpeed) * dt;
+
+    // Track coordinate projection & guardrail clamping
+    const sd = this.road.worldToTrackSD(this.carX, this.carZ, this.currentS);
+    this.currentS = sd.s;
+    this.currentD = sd.d;
+
+    const maxLateral = sd.sample.zone === 'city' ? ROAD_HALF_WIDTH + 2.8 : ROAD_HALF_WIDTH + 1.4;
+    if (Math.abs(sd.d) > maxLateral) {
+      const sign = Math.sign(sd.d);
+      const excess = Math.abs(sd.d) - maxLateral;
+      this.carX -= sd.sample.right.x * sign * excess;
+      this.carZ -= sd.sample.right.z * sign * excess;
+      this.currentD = sign * maxLateral;
+      this.carSpeed *= 0.85;
+      if (this.collisionCooldown <= 0 && Math.abs(this.carSpeed) > 3.5) {
+        this.audio.playBump();
+        this.collisionCooldown = 1.0;
+        this.emitNotice('Наїзд на узбіччя / відбійник', 'warning');
+      }
+    }
+
+    // Ground height & road pitch alignment
+    const onRoadSurface = Math.abs(this.currentD) <= ROAD_HALF_WIDTH + 0.6;
+    const targetY = onRoadSurface
+      ? sd.sample.pos.y
+      : this.road.groundHeightAt(this.carX, this.carZ);
+    this.carY = THREE.MathUtils.damp(this.carY, targetY, 18, dt);
+
+    // Check collisions with AI traffic
+    this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
+    for (const agent of this.trafficAgents) {
+      const dx = this.carX - agent.x;
+      const dz = this.carZ - agent.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < 11.5) {
+        // Compute oriented distance in traffic car frame
+        const aFwdX = -Math.sin(agent.heading);
+        const aFwdZ = -Math.cos(agent.heading);
+        const aRightX = Math.cos(agent.heading);
+        const aRightZ = -Math.sin(agent.heading);
+
+        const localZ = dx * aFwdX + dz * aFwdZ;
+        const localX = dx * aRightX + dz * aRightZ;
+        const minZ = agent.rig.length * 0.5 + 2.15;
+        const minX = 1.85;
+
+        if (Math.abs(localZ) < minZ && Math.abs(localX) < minX) {
+          // Push out gently and dampen speeds
+          const overlapX = minX - Math.abs(localX);
+          const overlapZ = minZ - Math.abs(localZ);
+          if (overlapX < overlapZ) {
+            const sgn = Math.sign(localX) || 1;
+            this.carX += aRightX * sgn * overlapX * 0.65;
+            this.carZ += aRightZ * sgn * overlapX * 0.65;
+          } else {
+            const sgn = Math.sign(localZ) || 1;
+            this.carX += aFwdX * sgn * overlapZ * 0.65;
+            this.carZ += aFwdZ * sgn * overlapZ * 0.65;
+          }
+          this.carSpeed *= 0.35;
+          agent.speed *= 0.35;
+          if (this.collisionCooldown <= 0) {
+            this.audio.playBump();
+            this.collisionCooldown = 2.2;
+            this.violationsCount++;
+            this.score = Math.max(0, this.score - 10);
+            this.cleanStreakSec = 0;
+            this.emitNotice('ДТП! Зіткнення з транспортом (-10 балів)', 'violation');
+          }
+        }
+      }
+    }
+
+    // Visual wheel rotation & steering wheel spin
+    this.wheelSpinAngle += (this.carSpeed / 0.34) * dt;
+    for (const w of this.playerRig.wheels) {
+      w.rotation.x = -this.wheelSpinAngle;
+    }
+    this.playerRig.frontLeftPivot.rotation.y = frontWheelAngle;
+    this.playerRig.frontRightPivot.rotation.y = frontWheelAngle;
+
+    const maxWheelRad = THREE.MathUtils.degToRad(this.input.config.steerMaxAngleDeg * 0.5);
+    this.playerRig.steeringWheel.rotation.z = -this.visualSteer * maxWheelRad;
+
+    // Suspension roll & pitch
+    const targetRoll = THREE.MathUtils.clamp(-angularVel * (absSpeed * 0.008), -0.055, 0.055);
+    const targetPitch = THREE.MathUtils.clamp(accel * 0.0035, -0.04, 0.04);
+    this.bodyRoll = THREE.MathUtils.damp(this.bodyRoll, targetRoll, 10, dt);
+    this.bodyPitch = THREE.MathUtils.damp(this.bodyPitch, targetPitch, 10, dt);
+
+    // Road slope pitch
+    const slopePitch = Math.asin(THREE.MathUtils.clamp(sd.sample.tangent.y, -0.25, 0.25));
+    const facingDot = fwdX * sd.sample.tangent.x + fwdZ * sd.sample.tangent.z;
+
+    this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
+    this.playerRig.root.rotation.set(0, this.carHeading, 0);
+    this.playerRig.bodyGroup.rotation.set(
+      this.bodyPitch + slopePitch * facingDot,
+      0,
+      this.bodyRoll,
+    );
+
+    // Brake light glow
+    this.playerRig.brakeLights.emissiveIntensity =
+      (effectiveBrake > 0.08 || handbrake) ? 2.4 : this.headlights ? 0.5 : 0.2;
+
+    // Auto-cancel blinker after completing a turn
+    if ((this.leftBlinker || this.rightBlinker) && Math.abs(this.visualSteer) < 0.08 && absSpeed > 4) {
+      // keep active while steering or waiting, manual toggle clears
+    }
+  }
+
+  private updateBlinkers(dt: number): void {
+    if (!this.leftBlinker && !this.rightBlinker) {
+      this.playerRig.leftBlinkerMat.emissiveIntensity = 0;
+      this.playerRig.rightBlinkerMat.emissiveIntensity = 0;
+      this.playerRig.dashLeftArrow.color.setHex(0x14532d);
+      this.playerRig.dashRightArrow.color.setHex(0x14532d);
+      return;
+    }
+
+    this.blinkerTimer += dt;
+    if (this.blinkerTimer >= 0.42) {
+      this.blinkerTimer = 0;
+      this.blinkerPhaseOn = !this.blinkerPhaseOn;
+      if (!this.paused) {
+        this.audio.playBlinkerTick(this.blinkerPhaseOn);
+      }
+    }
+
+    const glow = this.blinkerPhaseOn ? 2.6 : 0;
+    this.playerRig.leftBlinkerMat.emissiveIntensity = this.leftBlinker ? glow : 0;
+    this.playerRig.rightBlinkerMat.emissiveIntensity = this.rightBlinker ? glow : 0;
+    this.playerRig.dashLeftArrow.color.setHex(
+      this.leftBlinker && this.blinkerPhaseOn ? 0x22c55e : 0x14532d,
+    );
+    this.playerRig.dashRightArrow.color.setHex(
+      this.rightBlinker && this.blinkerPhaseOn ? 0x22c55e : 0x14532d,
+    );
+  }
+
+  private updateTraffic(dt: number): void {
+    const totalLen = this.road.totalLength;
+    const isNight = this.timeOfDay === 'night';
+
+    for (let i = 0; i < this.trafficAgents.length; i++) {
+      const a = this.trafficAgents[i];
+      const sample = this.road.getSampleAtS(a.s);
+
+      // Desired cruising speed based on zone speed limit
+      const zoneMaxMs = (sample.speedLimitKmh / 3.6) * a.desiredSpeedFactor;
+      let targetSpeed = zoneMaxMs;
+
+      // 1. Check distance to vehicle ahead in same direction
+      let minGap = 999;
+      for (let j = 0; j < this.trafficAgents.length; j++) {
+        if (i === j) continue;
+        const b = this.trafficAgents[j];
+        if (b.dir !== a.dir) continue;
+        const rawDelta =
+          a.dir === 1
+            ? this.road.signedDeltaS(a.s, b.s)
+            : this.road.signedDeltaS(b.s, a.s);
+        if (rawDelta > 0 && rawDelta < minGap) {
+          minGap = rawDelta;
+        }
+      }
+
+      // Also check player car if player is in front of this AI car in same lane
+      const playerSameLane = Math.abs(this.currentD - a.d) < 1.85;
+      if (playerSameLane) {
+        const pDelta =
+          a.dir === 1
+            ? this.road.signedDeltaS(a.s, this.currentS)
+            : this.road.signedDeltaS(this.currentS, a.s);
+        if (pDelta > 0 && pDelta < minGap) {
+          minGap = pDelta;
+        }
+      }
+
+      if (minGap < 26) {
+        const safeFactor = Math.max(0, (minGap - 8.5) / 17.5);
+        targetSpeed = Math.min(targetSpeed, zoneMaxMs * safeFactor);
+      }
+
+      // 2. Check upcoming traffic lights
+      for (const tl of this.road.trafficLights) {
+        if (tl.state === 'green') continue;
+        const stopS = a.dir === 1 ? tl.stopLineS : tl.oppStopLineS;
+        const distToStop =
+          a.dir === 1
+            ? this.road.signedDeltaS(a.s, stopS)
+            : this.road.signedDeltaS(stopS, a.s);
+        if (distToStop > 0.5 && distToStop < 42) {
+          const stopFactor = Math.max(0, (distToStop - 3.5) / 36);
+          targetSpeed = Math.min(targetSpeed, zoneMaxMs * stopFactor);
+        }
+      }
+
+      // Smooth acceleration / braking
+      const prevSpeed = a.speed;
+      if (targetSpeed < a.speed) {
+        a.speed = Math.max(targetSpeed, a.speed - 7.5 * dt);
+        a.isBraking = a.speed < prevSpeed - 0.02 || a.speed < 0.8;
+      } else {
+        a.speed = Math.min(targetSpeed, a.speed + 3.8 * dt);
+        a.isBraking = a.speed < 0.5;
+      }
+
+      // Advance along spline
+      a.s = (a.s + a.dir * a.speed * dt + totalLen) % totalLen;
+      const nextSample = this.road.getSampleAtS(a.s);
+      const pos = nextSample.pos.clone().addScaledVector(nextSample.right, a.d);
+      const fwd = a.dir === 1 ? nextSample.tangent : nextSample.tangent.clone().negate();
+      const heading = Math.atan2(-fwd.x, -fwd.z);
+
+      a.x = pos.x;
+      a.y = pos.y;
+      a.z = pos.z;
+      a.heading = heading;
+
+      a.rig.root.position.set(a.x, a.y, a.z);
+      a.rig.root.rotation.set(Math.asin(THREE.MathUtils.clamp(fwd.y, -0.25, 0.25)), heading, 0);
+
+      for (const w of a.rig.wheels) {
+        w.rotation.x -= (a.speed / 0.34) * dt;
+      }
+      a.rig.brakeMat.emissiveIntensity = a.isBraking ? 2.1 : isNight ? 0.5 : 0.25;
+      a.rig.headlightMat.emissiveIntensity = isNight ? 2.2 : 0.7;
+    }
+  }
+
+  private evaluateDrivingRules(dt: number): void {
+    const sample = this.road.getSampleAtS(this.currentS);
+    const speedKmh = Math.abs(this.carSpeed) * 3.6;
+    const limit = sample.speedLimitKmh;
+
+    this.speedNoticeCooldown = Math.max(0, this.speedNoticeCooldown - dt);
+    this.oncomingNoticeCooldown = Math.max(0, this.oncomingNoticeCooldown - dt);
+    this.tailgateCooldown = Math.max(0, this.tailgateCooldown - dt);
+
+    let hasActiveViolation = false;
+
+    // 1. Speed limit check (+6 km/h tolerance)
+    if (speedKmh > limit + 6) {
+      hasActiveViolation = true;
+      this.speedViolationTimer += dt;
+      if (this.speedViolationTimer > 1.4 && this.speedNoticeCooldown <= 0) {
+        this.speedViolationTimer = 0;
+        this.speedNoticeCooldown = 6.5;
+        this.violationsCount++;
+        this.score = Math.max(0, this.score - 3);
+        this.emitNotice(
+          sample.zone === 'city'
+            ? `Перевищення швидкості в місті (ліміт ${limit} км/год)`
+            : `Перевищення швидкості на трасі (ліміт ${limit} км/год)`,
+          'violation',
+        );
+      }
+    } else {
+      this.speedViolationTimer = Math.max(0, this.speedViolationTimer - dt);
+    }
+
+    // 2. Lane discipline (oncoming lane check)
+    if (this.currentD < -0.65 && speedKmh > 12) {
+      hasActiveViolation = true;
+      this.oncomingViolationTimer += dt;
+      if (this.oncomingViolationTimer > 1.1 && this.oncomingNoticeCooldown <= 0) {
+        this.oncomingViolationTimer = 0;
+        this.oncomingNoticeCooldown = 5.5;
+        this.violationsCount++;
+        this.score = Math.max(0, this.score - 4);
+        this.emitNotice('Виїзд на смугу зустрічного руху!', 'violation');
+      }
+    } else {
+      this.oncomingViolationTimer = 0;
+    }
+
+    // 3. Red light violation & clean stop reward
+    for (const tl of this.road.trafficLights) {
+      const deltaStop = this.road.signedDeltaS(this.currentS, tl.stopLineS);
+      const prevDelta = this.passedStopLines.get(tl.id);
+
+      // Reward clean stop on Red
+      if (
+        tl.state === 'red' &&
+        deltaStop > 0.5 &&
+        deltaStop < 16 &&
+        speedKmh < 3 &&
+        this.currentD > -0.5 &&
+        !this.rewardedStops.has(tl.id)
+      ) {
+        this.rewardedStops.add(tl.id);
+        this.score = Math.min(100, this.score + 2);
+        this.emitNotice('Дотримання ПДР: зупинка на червоне світло (+2)', 'good');
+      }
+      if (tl.state === 'green') {
+        this.rewardedStops.delete(tl.id);
+      }
+
+      // Detect crossing stop line forward while red
+      if (prevDelta !== undefined && prevDelta > 0 && deltaStop <= 0 && Math.abs(deltaStop) < 6) {
+        if (tl.state === 'red' && this.currentD > -0.5 && this.carSpeed > 2) {
+          hasActiveViolation = true;
+          this.violationsCount++;
+          this.score = Math.max(0, this.score - 8);
+          this.emitNotice('Проїзд на червоне світло світлофора! (-8 балів)', 'violation');
+        }
+      }
+      this.passedStopLines.set(tl.id, deltaStop);
+    }
+
+    // 4. Safe following distance check
+    const nearestAhead = this.getNearestTrafficAhead();
+    if (nearestAhead < 7.0 && speedKmh > 36 && this.tailgateCooldown <= 0) {
+      hasActiveViolation = true;
+      this.tailgateCooldown = 6.0;
+      this.emitNotice('Тримайте безпечну дистанцію до авто попереду', 'warning');
+    }
+
+    // Clean driving streak recovery
+    if (hasActiveViolation) {
+      this.cleanStreakSec = 0;
+    } else if (speedKmh > 15) {
+      this.cleanStreakSec += dt;
+      if (this.cleanStreakSec >= 12) {
+        this.cleanStreakSec = 0;
+        if (this.score < 100) {
+          this.score = Math.min(100, this.score + 1);
+        }
+      }
+    }
+  }
+
+  private getNearestTrafficAhead(): number {
+    let minD = 999;
+    for (const a of this.trafficAgents) {
+      if (Math.abs(a.d - this.currentD) > 1.8) continue;
+      const ds = this.road.signedDeltaS(this.currentS, a.s);
+      if (ds > 2 && ds < minD) minD = ds;
+    }
+    return minD;
+  }
+
+  private snapCameraImmediate(): void {
+    this.updateCamera(10, 0);
+  }
+
+  private updateCamera(dt: number, steerInput: number): void {
+    const fwdX = -Math.sin(this.carHeading);
+    const fwdZ = -Math.cos(this.carHeading);
+    const rightX = Math.cos(this.carHeading);
+    const rightZ = -Math.sin(this.carHeading);
+    _forwardVec.set(fwdX, 0, fwdZ);
+
+    const speedKmh = Math.abs(this.carSpeed) * 3.6;
+
+    if (this.cameraMode === 'cockpit') {
+      // Driver eye position inside left-hand drive cabin (-0.36 X)
+      this.camYawOffset = THREE.MathUtils.damp(this.camYawOffset, -steerInput * 0.11, 7, dt);
+      _camPosTarget.set(
+        this.carX - rightX * 0.36 + fwdX * -0.05,
+        this.carY + 1.18,
+        this.carZ - rightZ * 0.36 + fwdZ * -0.05,
+      );
+      const lookHeading = this.carHeading + this.camYawOffset;
+      _camLookTarget.set(
+        _camPosTarget.x - Math.sin(lookHeading) * 28,
+        this.carY + 1.06 + this.bodyPitch * 4,
+        _camPosTarget.z - Math.cos(lookHeading) * 28,
+      );
+
+      this.camera.position.copy(_camPosTarget);
+      this.camera.lookAt(_camLookTarget);
+      const targetFov = 63 + Math.min(7, (speedKmh / 120) * 7);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
+      this.camera.updateProjectionMatrix();
+    } else if (this.cameraMode === 'hood') {
+      _camPosTarget.set(
+        this.carX + fwdX * 0.95,
+        this.carY + 1.24,
+        this.carZ + fwdZ * 0.95,
+      );
+      _camLookTarget.set(
+        this.carX + fwdX * 32,
+        this.carY + 0.95,
+        this.carZ + fwdZ * 32,
+      );
+      this.camera.position.copy(_camPosTarget);
+      this.camera.lookAt(_camLookTarget);
+      const targetFov = 65 + Math.min(8, (speedKmh / 120) * 8);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
+      this.camera.updateProjectionMatrix();
+    } else {
+      // Smooth third-person chase cam
+      const chaseDist = 5.9 + Math.min(1.1, (speedKmh / 110) * 1.1);
+      _camPosTarget.set(
+        this.carX - fwdX * chaseDist,
+        this.carY + 2.35,
+        this.carZ - fwdZ * chaseDist,
+      );
+      _camLookTarget.set(
+        this.carX + fwdX * 14,
+        this.carY + 1.0,
+        this.carZ + fwdZ * 14,
+      );
+      const dampLambda = dt > 1 ? 100 : 10;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camPosTarget.x, dampLambda, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camPosTarget.y, dampLambda, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPosTarget.z, dampLambda, dt);
+      this.camera.lookAt(_camLookTarget);
+
+      const targetFov = 60 + Math.min(9, (speedKmh / 120) * 9);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  private syncSunShadowToPlayer(): void {
+    if (this.isSoftwareGl) return;
+    _sunTargetPos.set(this.carX, this.carY, this.carZ);
+    this.world.sunLight.target.position.copy(_sunTargetPos);
+    const offset = this.timeOfDay === 'sunset' ? [-180, 65, 80] : [130, 190, 110];
+    this.world.sunLight.position.set(
+      this.carX + offset[0],
+      this.carY + offset[1],
+      this.carZ + offset[2],
+    );
+  }
+
+  private publishTelemetry(inputState: ReturnType<InputManager['poll']>): void {
+    const sample = this.road.getSampleAtS(this.currentS);
+    const trafficDots: TrafficDot[] = this.trafficAgents.map((a) => ({
+      x: a.x,
+      z: a.z,
+      heading: a.heading,
+      isStopped: a.speed < 1.2,
+    }));
+
+    this.onTelemetry({
+      speedKmh: Math.round(Math.abs(this.carSpeed) * 3.6),
+      rpm: Math.round(this.rpm),
+      gear: this.gearIndex === 0 ? 'R' : String(this.gearIndex),
+      steerAngle: this.visualSteer,
+      throttle: inputState.throttle,
+      brake: inputState.brake,
+      zone: sample.zone,
+      speedLimitKmh: sample.speedLimitKmh,
+      leftBlinker: this.leftBlinker,
+      rightBlinker: this.rightBlinker,
+      headlights: this.headlights,
+      distanceKm: Number((this.distanceMeters / 1000).toFixed(2)),
+      score: this.score,
+      violationsCount: this.violationsCount,
+      cleanStreakSec: Math.floor(this.cleanStreakSec),
+      playerX: this.carX,
+      playerZ: this.carZ,
+      playerHeading: this.carHeading,
+      laneOffsetMeters: this.currentD,
+      nearestTrafficDist: Math.round(this.getNearestTrafficAhead()),
+      wheelConnected: inputState.usingWheel,
+      wheelName: inputState.wheelName,
+      trafficDots,
+      trafficLights: this.road.trafficLights.map((tl) => ({
+        x: tl.pos.x,
+        z: tl.pos.z,
+        state: tl.state,
+      })),
+    });
+  }
+
+  public getRoadPathPoints(): { x: number; z: number; zone: 'city' | 'countryside' }[] {
+    const pts: { x: number; z: number; zone: 'city' | 'countryside' }[] = [];
+    for (let i = 0; i < this.road.samples.length; i += 6) {
+      const s = this.road.samples[i];
+      pts.push({ x: s.pos.x, z: s.pos.z, zone: s.zone });
+    }
+    return pts;
+  }
+
+  public dispose(): void {
+    this.running = false;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    window.removeEventListener('resize', this.onResizeBound);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
+
+    this.scene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material.dispose();
+        }
+      }
+    });
+
+    this.world.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

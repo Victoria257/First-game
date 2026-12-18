@@ -1,0 +1,335 @@
+import * as THREE from 'three';
+
+export interface RoadTextures {
+  asphaltCity: THREE.CanvasTexture;
+  asphaltHighway: THREE.CanvasTexture;
+  sidewalk: THREE.CanvasTexture;
+  grass: THREE.CanvasTexture;
+  crosswalk: THREE.CanvasTexture;
+  buildingFacades: THREE.CanvasTexture[];
+  signs: {
+    limit50: THREE.CanvasTexture;
+    limit90: THREE.CanvasTexture;
+    limit70: THREE.CanvasTexture;
+    crosswalk: THREE.CanvasTexture;
+    trafficLight: THREE.CanvasTexture;
+    cityEnter: THREE.CanvasTexture;
+    cityExit: THREE.CanvasTexture;
+  };
+}
+
+function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  return [canvas, ctx];
+}
+
+function finalizeTexture(
+  canvas: HTMLCanvasElement,
+  anisotropy: number,
+  repeatX = 1,
+  repeatY = 1,
+): THREE.CanvasTexture {
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  if (repeatX !== 1 || repeatY !== 1) {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+  }
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createAsphaltTexture(isCity: boolean, anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 512);
+  // Base dark tarmac
+  ctx.fillStyle = isCity ? '#2b2e33' : '#26292e';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle tire wear tracks in right & left lanes
+  const gradLeft = ctx.createLinearGradient(80, 0, 210, 0);
+  gradLeft.addColorStop(0, 'rgba(0,0,0,0)');
+  gradLeft.addColorStop(0.5, 'rgba(15,17,20,0.22)');
+  gradLeft.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradLeft;
+  ctx.fillRect(80, 0, 130, 512);
+
+  const gradRight = ctx.createLinearGradient(300, 0, 430, 0);
+  gradRight.addColorStop(0, 'rgba(0,0,0,0)');
+  gradRight.addColorStop(0.5, 'rgba(15,17,20,0.22)');
+  gradRight.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = gradRight;
+  ctx.fillRect(300, 0, 130, 512);
+
+  // Fine aggregate grain
+  for (let i = 0; i < 9000; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const shade = 34 + Math.floor(Math.random() * 34);
+    ctx.fillStyle = `rgb(${shade},${shade + 1},${shade + 3})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Edge solid white lines
+  ctx.fillStyle = '#e5e7eb';
+  ctx.fillRect(16, 0, 10, 512);
+  ctx.fillRect(486, 0, 10, 512);
+
+  // Center dashed line (UV along V repeats every ~12m)
+  ctx.fillStyle = isCity ? '#f4f4f5' : '#facc15';
+  ctx.fillRect(251, 32, 10, 190);
+  ctx.fillRect(251, 288, 10, 190);
+
+  const tex = finalizeTexture(canvas, anisotropy, 1, 1);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createSidewalkTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#8b8f94';
+  ctx.fillRect(0, 0, 256, 256);
+
+  // Concrete paver grid
+  ctx.strokeStyle = '#6c7076';
+  ctx.lineWidth = 2;
+  for (let x = 0; x <= 256; x += 64) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, 256);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= 256; y += 64) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(256, y);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 1600; i++) {
+    const shade = 120 + Math.floor(Math.random() * 40);
+    ctx.fillStyle = `rgba(${shade},${shade},${shade},0.25)`;
+    ctx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  const tex = finalizeTexture(canvas, anisotropy, 1, 1);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createGrassTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 512);
+  ctx.fillStyle = '#3f5f36';
+  ctx.fillRect(0, 0, 512, 512);
+
+  for (let i = 0; i < 7000; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const g = 75 + Math.floor(Math.random() * 42);
+    const r = Math.floor(g * 0.65);
+    const b = Math.floor(g * 0.45);
+    ctx.fillStyle = `rgb(${r},${g},${b})`;
+    ctx.fillRect(x, y, 3, 3);
+  }
+  return finalizeTexture(canvas, anisotropy, 60, 60);
+}
+
+function createCrosswalkTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 256);
+  ctx.clearRect(0, 0, 512, 256);
+  ctx.fillStyle = '#f3f4f6';
+  const stripeW = 28;
+  const gap = 28;
+  for (let x = 28; x < 484; x += stripeW + gap) {
+    ctx.fillRect(x, 20, stripeW, 216);
+  }
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createBuildingFacade(
+  baseColor: string,
+  windowLitColor: string,
+  anisotropy: number,
+  seed: number,
+): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 512);
+  ctx.fillStyle = baseColor;
+  ctx.fillRect(0, 0, 256, 512);
+
+  // Subtle horizontal floor bands
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
+  for (let y = 0; y < 512; y += 64) {
+    ctx.fillRect(0, y, 256, 6);
+  }
+
+  // Windows grid
+  const cols = 4;
+  const rows = 7;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const wx = 18 + c * 58;
+      const wy = 24 + r * 64;
+      const hash = Math.sin((r + 1) * 19.3 + (c + 1) * 7.1 + seed * 13.7);
+      const isLit = hash > 0.2;
+      ctx.fillStyle = '#181e28';
+      ctx.fillRect(wx - 2, wy - 2, 40, 44);
+      ctx.fillStyle = isLit ? windowLitColor : '#2c3d52';
+      ctx.fillRect(wx, wy, 36, 40);
+
+      // Mullion cross
+      ctx.fillStyle = 'rgba(20,25,33,0.7)';
+      ctx.fillRect(wx + 17, wy, 2, 40);
+      ctx.fillRect(wx, wy + 18, 36, 2);
+    }
+  }
+
+  // Ground floor storefront
+  ctx.fillStyle = '#1f2937';
+  ctx.fillRect(14, 456, 228, 56);
+  ctx.fillStyle = '#475569';
+  ctx.fillRect(22, 464, 96, 44);
+  ctx.fillRect(136, 464, 96, 44);
+
+  const tex = finalizeTexture(canvas, anisotropy, 1, 1);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createSpeedSignTexture(limit: string, anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(128, 128, 122, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 24;
+  ctx.beginPath();
+  ctx.arc(128, 128, 106, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.fillStyle = '#09090b';
+  ctx.font = 'bold 116px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(limit, 128, 134);
+
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createWarningTriangleTexture(type: 'crosswalk' | 'trafficLight', anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.clearRect(0, 0, 256, 256);
+
+  // White background triangle
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(128, 18);
+  ctx.lineTo(240, 228);
+  ctx.lineTo(16, 228);
+  ctx.closePath();
+  ctx.fill();
+
+  // Red border
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 20;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+
+  if (type === 'trafficLight') {
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(110, 96, 36, 98);
+    ctx.fillStyle = '#ef4444';
+    ctx.beginPath();
+    ctx.arc(128, 114, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#facc15';
+    ctx.beginPath();
+    ctx.arc(128, 145, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#22c55e';
+    ctx.beginPath();
+    ctx.arc(128, 176, 11, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Pedestrian crosswalk icon
+    ctx.fillStyle = '#18181b';
+    ctx.beginPath();
+    ctx.arc(128, 108, 11, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 8;
+    ctx.strokeStyle = '#18181b';
+    ctx.beginPath();
+    ctx.moveTo(128, 120);
+    ctx.lineTo(124, 154);
+    ctx.lineTo(106, 188);
+    ctx.moveTo(124, 154);
+    ctx.lineTo(146, 188);
+    ctx.moveTo(127, 130);
+    ctx.lineTo(106, 148);
+    ctx.moveTo(127, 130);
+    ctx.lineTo(148, 146);
+    ctx.stroke();
+    // Zebra stripes
+    ctx.fillRect(80, 198, 22, 10);
+    ctx.fillRect(117, 198, 22, 10);
+    ctx.fillRect(154, 198, 22, 10);
+  }
+
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createCitySignTexture(isExit: boolean, anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 192);
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(0, 0, 512, 192);
+  ctx.strokeStyle = '#09090b';
+  ctx.lineWidth = 10;
+  ctx.strokeRect(8, 8, 496, 176);
+
+  ctx.fillStyle = '#09090b';
+  ctx.font = 'bold 64px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('МІСТО', 256, 98);
+
+  if (isExit) {
+    ctx.strokeStyle = '#dc2626';
+    ctx.lineWidth = 20;
+    ctx.beginPath();
+    ctx.moveTo(40, 172);
+    ctx.lineTo(472, 20);
+    ctx.stroke();
+  }
+  return finalizeTexture(canvas, anisotropy);
+}
+
+export function createRoadTextures(anisotropy: number): RoadTextures {
+  return {
+    asphaltCity: createAsphaltTexture(true, anisotropy),
+    asphaltHighway: createAsphaltTexture(false, anisotropy),
+    sidewalk: createSidewalkTexture(anisotropy),
+    grass: createGrassTexture(anisotropy),
+    crosswalk: createCrosswalkTexture(anisotropy),
+    buildingFacades: [
+      createBuildingFacade('#cfd6df', '#fef08a', anisotropy, 1),
+      createBuildingFacade('#b89b82', '#fde68a', anisotropy, 2),
+      createBuildingFacade('#8e9aab', '#dbeafe', anisotropy, 3),
+      createBuildingFacade('#d4c5b2', '#fef3c7', anisotropy, 4),
+    ],
+    signs: {
+      limit50: createSpeedSignTexture('50', anisotropy),
+      limit90: createSpeedSignTexture('90', anisotropy),
+      limit70: createSpeedSignTexture('70', anisotropy),
+      crosswalk: createWarningTriangleTexture('crosswalk', anisotropy),
+      trafficLight: createWarningTriangleTexture('trafficLight', anisotropy),
+      cityEnter: createCitySignTexture(false, anisotropy),
+      cityExit: createCitySignTexture(true, anisotropy),
+    },
+  };
+}

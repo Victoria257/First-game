@@ -1,0 +1,6 @@
+{
+  "name": "АвтоТренажер — Місто і Траса",
+  "description": "3D симулятор реальної їзди з підтримкою комп'ютерного руля, міським трафіком, світлофорами та заміською трасою.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
