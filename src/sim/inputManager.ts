@@ -3,9 +3,35 @@ import type {
   PedalMappingMode,
   RawGamepadSnapshot,
   WheelCalibrationConfig,
+  WheelCommand,
 } from '../types/sim';
 
-const STORAGE_KEY = 'avtotrenazher_wheel_config_v1';
+const STORAGE_KEY = 'avtotrenazher_wheel_config_v2';
+
+export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
+  { value: 'none', label: '— Не призначено —' },
+  { value: 'leftBlinker', label: 'Лівий поворотник' },
+  { value: 'rightBlinker', label: 'Правий поворотник' },
+  { value: 'headlights', label: 'Фари (увімкн./вимкн.)' },
+  { value: 'camera', label: 'Зміна камери' },
+  { value: 'horn', label: 'Клаксон' },
+  { value: 'handbrake', label: 'Ручне гальмо' },
+  { value: 'gearUp', label: 'Передача + / Вперед (D)' },
+  { value: 'gearDown', label: 'Передача - / Задній хід (R)' },
+  { value: 'resetCar', label: 'Повернути авто на смугу' },
+];
+
+export const DEFAULT_BUTTON_BINDINGS: Record<number, WheelCommand> = {
+  0: 'horn', // A / нижня кнопка
+  1: 'handbrake', // B / права кнопка
+  2: 'headlights', // X / ліва кнопка
+  3: 'camera', // Y / верхня кнопка
+  4: 'leftBlinker', // Лівий підрульовий перемикач / LB
+  5: 'rightBlinker', // Правий підрульовий перемикач / RB
+  6: 'gearDown', // - / View
+  7: 'gearUp', // + / Menu
+  8: 'resetCar', // Додаткова кнопка повернення
+};
 
 export const DEFAULT_WHEEL_CONFIG: WheelCalibrationConfig = {
   enabled: true,
@@ -18,19 +44,22 @@ export const DEFAULT_WHEEL_CONFIG: WheelCalibrationConfig = {
   throttleAxis: 1,
   throttleInvert: false,
   throttleMode: 'rest_positive',
-  brakeAxis: 2,
+  throttleCalibrated: false,
+  throttleRestValue: 1,
+  throttleDeadzone: 0.03,
+  throttleMaxPress: 1.0,
+  throttleStiffness: 1.0,
+  brakeAxis: 5,
   brakeInvert: false,
   brakeMode: 'rest_positive',
+  brakeCalibrated: false,
+  brakeRestValue: 1,
+  brakeDeadzone: 0.03,
+  brakeMaxPress: 0.85,
+  brakeStiffness: 1.15,
   mouseSteering: false,
   mouseSensitivity: 1.0,
-  btnLeftBlinker: 4,
-  btnRightBlinker: 5,
-  btnHeadlights: 2,
-  btnCamera: 3,
-  btnHorn: 0,
-  btnGearUp: 6,
-  btnGearDown: 7,
-  btnHandbrake: 1,
+  buttonBindings: { ...DEFAULT_BUTTON_BINDINGS },
 };
 
 export interface DiscreteInputEvents {
@@ -43,10 +72,28 @@ export interface DiscreteInputEvents {
   resetCar: boolean;
 }
 
+export function inferPedalCalibration(
+  restVal: number,
+  movedVal: number,
+): { mode: PedalMappingMode; restValue: number; invert: boolean } {
+  const delta = movedVal - restVal;
+  if (restVal > 0.55 && delta < -0.1) {
+    return { mode: 'rest_positive', restValue: restVal, invert: false };
+  }
+  if (restVal < -0.55 && delta > 0.1) {
+    return { mode: 'rest_negative', restValue: restVal, invert: false };
+  }
+  if (delta >= 0) {
+    return { mode: 'zero_to_one', restValue: restVal, invert: false };
+  }
+  return { mode: 'zero_to_minus_one', restValue: restVal, invert: false };
+}
+
 export class InputManager {
   public config: WheelCalibrationConfig;
   private keys = new Set<string>();
   private prevGamepadButtons: boolean[] = [];
+  private initialAxisRest = new Map<number, number[]>();
   private mouseSteerNormalized = 0;
   private keySteerSmooth = 0;
   private keyThrottleSmooth = 0;
@@ -82,15 +129,34 @@ export class InputManager {
   private loadConfig(): WheelCalibrationConfig {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return { ...DEFAULT_WHEEL_CONFIG };
-      return { ...DEFAULT_WHEEL_CONFIG, ...JSON.parse(raw) };
+      if (!raw) {
+        return {
+          ...DEFAULT_WHEEL_CONFIG,
+          buttonBindings: { ...DEFAULT_BUTTON_BINDINGS },
+        };
+      }
+      const parsed = JSON.parse(raw) as Partial<WheelCalibrationConfig>;
+      return {
+        ...DEFAULT_WHEEL_CONFIG,
+        ...parsed,
+        buttonBindings: {
+          ...DEFAULT_BUTTON_BINDINGS,
+          ...(parsed.buttonBindings ?? {}),
+        },
+      };
     } catch {
-      return { ...DEFAULT_WHEEL_CONFIG };
+      return {
+        ...DEFAULT_WHEEL_CONFIG,
+        buttonBindings: { ...DEFAULT_BUTTON_BINDINGS },
+      };
     }
   }
 
   public saveConfig(next: WheelCalibrationConfig): void {
-    this.config = { ...next };
+    this.config = {
+      ...next,
+      buttonBindings: { ...next.buttonBindings },
+    };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
     } catch {
@@ -99,8 +165,20 @@ export class InputManager {
   }
 
   public resetConfig(): WheelCalibrationConfig {
-    this.saveConfig({ ...DEFAULT_WHEEL_CONFIG });
+    const fresh: WheelCalibrationConfig = {
+      ...DEFAULT_WHEEL_CONFIG,
+      buttonBindings: { ...DEFAULT_BUTTON_BINDINGS },
+    };
+    this.saveConfig(fresh);
     return this.config;
+  }
+
+  public captureRestSnapshot(gamepadIndex: number, axes: number[]): void {
+    this.initialAxisRest.set(gamepadIndex, [...axes]);
+  }
+
+  public getInitialRestAxes(gamepadIndex: number): number[] | undefined {
+    return this.initialAxisRest.get(gamepadIndex);
   }
 
   private handleBlur(): void {
@@ -148,10 +226,14 @@ export class InputManager {
     for (let i = 0; i < pads.length; i++) {
       const gp = pads[i];
       if (!gp || !gp.connected) continue;
+      const axesArr = Array.from(gp.axes);
+      if (!this.initialAxisRest.has(gp.index)) {
+        this.initialAxisRest.set(gp.index, [...axesArr]);
+      }
       list.push({
         index: gp.index,
         id: gp.id,
-        axes: Array.from(gp.axes),
+        axes: axesArr,
         buttons: gp.buttons.map((b) => b.pressed || b.value > 0.5),
       });
     }
@@ -170,7 +252,9 @@ export class InputManager {
       if (
         p &&
         p.connected &&
-        /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|driving|sim/i.test(p.id)
+        /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|tmx|t128|driving|sim|b696/i.test(
+          p.id,
+        )
       ) {
         return p;
       }
@@ -186,20 +270,22 @@ export class InputManager {
     const gp = this.pickActiveGamepadRaw();
     if (!gp) return;
     try {
-      const actuator = (gp as unknown as {
-        vibrationActuator?: {
-          playEffect?: (
-            type: string,
-            params: {
-              startDelay?: number;
-              duration: number;
-              weakMagnitude: number;
-              strongMagnitude: number;
-            },
-          ) => Promise<void>;
-        };
-        hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
-      }).vibrationActuator;
+      const actuator = (
+        gp as unknown as {
+          vibrationActuator?: {
+            playEffect?: (
+              type: string,
+              params: {
+                startDelay?: number;
+                duration: number;
+                weakMagnitude: number;
+                strongMagnitude: number;
+              },
+            ) => Promise<void>;
+          };
+          hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
+        }
+      ).vibrationActuator;
 
       if (actuator?.playEffect) {
         void actuator.playEffect('dual-rumble', {
@@ -211,9 +297,11 @@ export class InputManager {
         return;
       }
 
-      const haptics = (gp as unknown as {
-        hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
-      }).hapticActuators;
+      const haptics = (
+        gp as unknown as {
+          hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
+        }
+      ).hapticActuators;
       if (haptics && haptics[0]?.pulse) {
         void haptics[0].pulse(Math.min(1, Math.max(strong, weak)), durationMs);
       }
@@ -230,41 +318,99 @@ export class InputManager {
       const preferred = list.find((g) => g.index === this.config.preferredGamepadIndex);
       if (preferred) return preferred;
     }
-    // Prefer wheel-named devices if multiple are plugged in
     const wheel = list.find((g) =>
-      /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|driving|sim/i.test(g.id),
+      /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|tmx|t128|driving|sim|b696/i.test(
+        g.id,
+      ),
     );
     return wheel ?? list[0];
   }
 
-  private mapPedal(raw: number, mode: PedalMappingMode, invert: boolean, isThrottle: boolean): number {
-    let val = raw;
-    if (invert) val = -val;
+  private mapPedal(
+    raw: number,
+    mode: PedalMappingMode,
+    invert: boolean,
+    isThrottle: boolean,
+    calibrated: boolean,
+    restValue: number,
+    deadzone: number,
+    maxPress: number,
+    stiffness: number,
+    initialRestVal: number | undefined,
+  ): number {
+    // Ignore DirectInput POV hat float values (e.g. 3.29 on Thrustmaster axis 9)
+    if (!Number.isFinite(raw) || Math.abs(raw) > 1.08) return 0;
+
+    // Safety guard before explicit user calibration:
+    // never read an untouched resting axis (like 0.00 on unused DirectInput axis 2) as 50% pressed!
+    if (!calibrated && initialRestVal !== undefined && Math.abs(initialRestVal) <= 1.08) {
+      const deltaFromInit = Math.abs(raw - initialRestVal);
+      if (deltaFromInit < Math.max(0.05, deadzone)) {
+        return 0;
+      }
+      // If initial rest doesn't match the default mode (e.g. rest is 0.0 instead of +1.0),
+      // evaluate cleanly relative to initialRestVal so pedal still responds without stuck offset.
+      const modeMatchesInit =
+        (mode === 'rest_positive' && initialRestVal > 0.5) ||
+        (mode === 'rest_negative' && initialRestVal < -0.5) ||
+        ((mode === 'zero_to_one' || mode === 'zero_to_minus_one' || mode === 'combined_split') &&
+          Math.abs(initialRestVal) < 0.35);
+
+      if (!modeMatchesInit) {
+        let autoOut = 0;
+        if (initialRestVal > 0.5) autoOut = Math.max(0, (initialRestVal - raw) / (initialRestVal + 1));
+        else if (initialRestVal < -0.5)
+          autoOut = Math.max(0, (raw - initialRestVal) / (1 - initialRestVal));
+        else autoOut = Math.min(1, deltaFromInit);
+
+        if (autoOut <= deadzone) return 0;
+        const span = Math.max(0.08, maxPress - deadzone);
+        const linear = Math.min(1, Math.max(0, (autoOut - deadzone) / span));
+        return Math.pow(linear, Math.max(0.35, Math.min(2.8, stiffness)));
+      }
+    }
+
+    const val = invert ? -raw : raw;
+    const rest = calibrated ? (invert ? -restValue : restValue) : mode === 'rest_positive' ? 1 : mode === 'rest_negative' ? -1 : 0;
 
     let out = 0;
     switch (mode) {
-      case 'rest_positive':
-        // +1 at rest -> -1 full press
-        out = (1 - val) * 0.5;
+      case 'rest_positive': {
+        const denom = Math.max(0.45, rest + 1);
+        out = (rest - val) / denom;
         break;
-      case 'rest_negative':
-        // -1 at rest -> +1 full press
-        out = (val + 1) * 0.5;
+      }
+      case 'rest_negative': {
+        const denom = Math.max(0.45, 1 - rest);
+        out = (val - rest) / denom;
         break;
-      case 'zero_to_one':
-        out = Math.max(0, val);
+      }
+      case 'zero_to_one': {
+        const denom = Math.max(0.35, 1 - rest);
+        out = (val - rest) / denom;
         break;
+      }
+      case 'zero_to_minus_one': {
+        const denom = Math.max(0.35, 1 + rest);
+        out = (rest - val) / denom;
+        break;
+      }
       case 'combined_split':
-        out = isThrottle ? Math.max(0, -val) : Math.max(0, val);
+        out = isThrottle ? Math.max(0, rest - val) : Math.max(0, val - rest);
         break;
     }
-    // Small pedal deadzone
-    if (out < 0.025) return 0;
-    return Math.min(1, Math.max(0, (out - 0.025) / 0.975));
+
+    out = Math.min(1, Math.max(0, out));
+    if (out <= deadzone) return 0;
+
+    const span = Math.max(0.08, maxPress - deadzone);
+    const linear = Math.min(1, Math.max(0, (out - deadzone) / span));
+    return Math.pow(linear, Math.max(0.35, Math.min(2.8, stiffness)));
   }
 
   private mapSteering(raw: number): number {
-    let v = this.config.steerInvert ? -raw : raw;
+    if (!Number.isFinite(raw) || Math.abs(raw) > 1.08) return 0;
+    const v = this.config.steerInvert ? -raw : raw;
     const dz = this.config.steerDeadzone;
     if (Math.abs(v) <= dz) return 0;
     const sign = Math.sign(v);
@@ -285,29 +431,57 @@ export class InputManager {
     return copy;
   }
 
+  private fireDiscreteCommand(cmd: WheelCommand): void {
+    switch (cmd) {
+      case 'leftBlinker':
+        this.pendingEvents.toggleLeftBlinker = true;
+        break;
+      case 'rightBlinker':
+        this.pendingEvents.toggleRightBlinker = true;
+        break;
+      case 'headlights':
+        this.pendingEvents.toggleHeadlights = true;
+        break;
+      case 'camera':
+        this.pendingEvents.cycleCamera = true;
+        break;
+      case 'gearUp':
+        this.pendingEvents.gearUp = true;
+        break;
+      case 'gearDown':
+        this.pendingEvents.gearDown = true;
+        break;
+      case 'resetCar':
+        this.pendingEvents.resetCar = true;
+        break;
+      case 'horn':
+      case 'handbrake':
+      case 'none':
+        break;
+    }
+  }
+
   public poll(dt: number): ControlInputState {
     const gp = this.pickActiveGamepad();
 
-    // Process gamepad rising-edge buttons
+    // Process gamepad buttons via configured buttonBindings
     let gpHorn = false;
     let gpHandbrake = false;
     if (gp) {
-      const checkEdge = (btnIdx: number): boolean => {
-        if (btnIdx < 0 || btnIdx >= gp.buttons.length) return false;
-        const curr = gp.buttons[btnIdx];
-        const prev = this.prevGamepadButtons[btnIdx] ?? false;
-        return curr && !prev;
-      };
+      const bindings = this.config.buttonBindings;
+      for (let idx = 0; idx < gp.buttons.length; idx++) {
+        const curr = gp.buttons[idx];
+        const prev = this.prevGamepadButtons[idx] ?? false;
+        const cmd = bindings[idx] ?? 'none';
+        if (cmd === 'none') continue;
 
-      if (checkEdge(this.config.btnLeftBlinker)) this.pendingEvents.toggleLeftBlinker = true;
-      if (checkEdge(this.config.btnRightBlinker)) this.pendingEvents.toggleRightBlinker = true;
-      if (checkEdge(this.config.btnHeadlights)) this.pendingEvents.toggleHeadlights = true;
-      if (checkEdge(this.config.btnCamera)) this.pendingEvents.cycleCamera = true;
-      if (checkEdge(this.config.btnGearUp)) this.pendingEvents.gearUp = true;
-      if (checkEdge(this.config.btnGearDown)) this.pendingEvents.gearDown = true;
+        if (cmd === 'horn' && curr) gpHorn = true;
+        if (cmd === 'handbrake' && curr) gpHandbrake = true;
 
-      gpHorn = gp.buttons[this.config.btnHorn] ?? false;
-      gpHandbrake = gp.buttons[this.config.btnHandbrake] ?? false;
+        if (curr && !prev) {
+          this.fireDiscreteCommand(cmd);
+        }
+      }
       this.prevGamepadButtons = [...gp.buttons];
     } else {
       this.prevGamepadButtons = [];
@@ -348,6 +522,7 @@ export class InputManager {
 
     if (gp) {
       usingWheel = true;
+      const initRest = this.initialAxisRest.get(gp.index);
       const rawSteer = gp.axes[this.config.steerAxis] ?? 0;
       const gpSteer = this.mapSteering(rawSteer);
       if (Math.abs(gpSteer) > 0.001 || (!kLeft && !kRight && !this.config.mouseSteering)) {
@@ -356,12 +531,34 @@ export class InputManager {
 
       if (gp.axes.length > this.config.throttleAxis) {
         const rawT = gp.axes[this.config.throttleAxis] ?? 0;
-        const gpT = this.mapPedal(rawT, this.config.throttleMode, this.config.throttleInvert, true);
+        const gpT = this.mapPedal(
+          rawT,
+          this.config.throttleMode,
+          this.config.throttleInvert,
+          true,
+          this.config.throttleCalibrated,
+          this.config.throttleRestValue,
+          this.config.throttleDeadzone,
+          this.config.throttleMaxPress,
+          this.config.throttleStiffness,
+          initRest?.[this.config.throttleAxis],
+        );
         if (!kGas) throttle = gpT;
       }
       if (gp.axes.length > this.config.brakeAxis) {
         const rawB = gp.axes[this.config.brakeAxis] ?? 0;
-        const gpB = this.mapPedal(rawB, this.config.brakeMode, this.config.brakeInvert, false);
+        const gpB = this.mapPedal(
+          rawB,
+          this.config.brakeMode,
+          this.config.brakeInvert,
+          false,
+          this.config.brakeCalibrated,
+          this.config.brakeRestValue,
+          this.config.brakeDeadzone,
+          this.config.brakeMaxPress,
+          this.config.brakeStiffness,
+          initRest?.[this.config.brakeAxis],
+        );
         if (!kBrake) brake = gpB;
       }
     }

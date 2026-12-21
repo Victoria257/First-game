@@ -101,6 +101,7 @@ export class DrivingEngine {
   private steerKickVel = 0;
   private impactShake = 0;
   private lastImpactAt = 0;
+  private brakeReleasedSinceStop = false;
 
   // Driving training, score & traffic fines state
   private distanceMeters = 0;
@@ -293,6 +294,10 @@ export class DrivingEngine {
     this.bodyRoll = 0;
     this.bodyPitch = 0;
     this.visualSteer = 0;
+    this.steerKickOffset = 0;
+    this.steerKickVel = 0;
+    this.impactShake = 0;
+    this.brakeReleasedSinceStop = false;
 
     this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
     this.playerRig.root.rotation.set(0, this.carHeading, 0);
@@ -499,6 +504,14 @@ export class DrivingEngine {
       if (this.transmission === 'manual') {
         if (events.gearUp && this.gearIndex < 6) this.gearIndex++;
         if (events.gearDown && this.gearIndex > 0) this.gearIndex--;
+      } else {
+        // In auto mode, allow paddle/button gearDown when stopped to shift into Reverse (R), and gearUp back to D(1)
+        if (events.gearDown && Math.abs(this.carSpeed) < 0.8 && this.gearIndex >= 1) {
+          this.gearIndex = 0;
+        } else if (events.gearUp && this.gearIndex === 0 && this.carSpeed > -0.8) {
+          this.gearIndex = 1;
+          this.brakeReleasedSinceStop = false;
+        }
       }
 
       this.driveActiveSec += dt;
@@ -536,11 +549,18 @@ export class DrivingEngine {
     let effectiveBrake = brakeInput;
 
     if (this.transmission === 'auto') {
+      if (this.carSpeed > 0.45) {
+        this.brakeReleasedSinceStop = false;
+      } else if (Math.abs(this.carSpeed) <= 0.45 && brakeInput < 0.08) {
+        this.brakeReleasedSinceStop = true;
+      }
+
       if (this.gearIndex === 0) {
         // In reverse: Brake pedal accelerates backward, Gas pedal brakes & shifts to 1
         if (throttleInput > 0.1) {
           if (this.carSpeed > -0.6) {
             this.gearIndex = 1;
+            this.brakeReleasedSinceStop = false;
           } else {
             effectiveBrake = throttleInput;
             effectiveThrottle = 0;
@@ -550,8 +570,13 @@ export class DrivingEngine {
           effectiveBrake = 0;
         }
       } else {
-        if (this.carSpeed <= 0.35 && brakeInput > 0.25 && throttleInput < 0.05) {
-          this.gearIndex = 0; // Shift into Reverse
+        if (
+          this.carSpeed <= 0.35 &&
+          this.brakeReleasedSinceStop &&
+          brakeInput > 0.28 &&
+          throttleInput < 0.05
+        ) {
+          this.gearIndex = 0; // Shift into Reverse only after releasing brake at a stop
           effectiveThrottle = brakeInput;
           effectiveBrake = 0;
         } else {

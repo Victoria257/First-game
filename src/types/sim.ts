@@ -7,7 +7,20 @@ export type PedalMappingMode =
   | 'rest_positive' // DirectInput wheels: +1 released -> -1 pressed
   | 'rest_negative' // XInput triggers/wheels: -1 released -> +1 pressed
   | 'zero_to_one' // 0 released -> +1 pressed
+  | 'zero_to_minus_one' // 0 released -> -1 pressed
   | 'combined_split'; // One axis: negative = throttle, positive = brake
+
+export type WheelCommand =
+  | 'none'
+  | 'leftBlinker'
+  | 'rightBlinker'
+  | 'headlights'
+  | 'camera'
+  | 'horn'
+  | 'handbrake'
+  | 'gearUp'
+  | 'gearDown'
+  | 'resetCar';
 
 export interface WheelCalibrationConfig {
   enabled: boolean;
@@ -20,20 +33,23 @@ export interface WheelCalibrationConfig {
   throttleAxis: number;
   throttleInvert: boolean;
   throttleMode: PedalMappingMode;
+  throttleCalibrated: boolean;
+  throttleRestValue: number;
+  throttleDeadzone: number; // 0 .. 0.15
+  throttleMaxPress: number; // 0.35 .. 1.0 (travel needed for 100%)
+  throttleStiffness: number; // 0.45 .. 2.4 (response curve exponent)
   brakeAxis: number;
   brakeInvert: boolean;
   brakeMode: PedalMappingMode;
+  brakeCalibrated: boolean;
+  brakeRestValue: number;
+  brakeDeadzone: number; // 0 .. 0.15
+  brakeMaxPress: number; // 0.35 .. 1.0 (travel needed for 100%)
+  brakeStiffness: number; // 0.45 .. 2.4 (response curve exponent)
   mouseSteering: boolean;
   mouseSensitivity: number;
-  // Button indices on wheel/gamepad
-  btnLeftBlinker: number;
-  btnRightBlinker: number;
-  btnHeadlights: number;
-  btnCamera: number;
-  btnHorn: number;
-  btnGearUp: number;
-  btnGearDown: number;
-  btnHandbrake: number;
+  // Dynamic button index -> command mapping
+  buttonBindings: Record<number, WheelCommand>;
 }
 
 export interface RawGamepadSnapshot {
