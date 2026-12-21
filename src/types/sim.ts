@@ -3,7 +3,15 @@ export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type TransmissionMode = 'auto' | 'manual';
 export type ZoneType = 'city' | 'countryside';
 
-export type CarModelType = 'sedan' | 'sport' | 'suv' | 'hatchback';
+export type CarModelType =
+  | 'sedan'
+  | 'sport'
+  | 'suv'
+  | 'hatchback'
+  | 'pickup'
+  | 'police'
+  | 'taxi'
+  | 'bus';
 export type WheelStyleType = 'classic' | 'sport' | 'chrome' | 'offroad';
 
 export interface CarCustomization {

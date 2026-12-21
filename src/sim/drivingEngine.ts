@@ -370,6 +370,33 @@ export class DrivingEngine {
     });
   }
 
+  private clearTrafficAroundPlayer(backMeters = 36, forwardMeters = 52): void {
+    for (const a of this.trafficAgents) {
+      if (Math.abs(a.d - this.currentD) > 4.6) continue;
+      const delta = this.road.signedDeltaS(this.currentS, a.s);
+      if (delta >= -backMeters && delta <= forwardMeters) {
+        const shiftOffset =
+          delta >= 0
+            ? forwardMeters + 18 + (a.id % 5) * 10
+            : -(backMeters + 22 + (a.id % 5) * 10);
+        a.s = this.road.wrapS(this.currentS + shiftOffset);
+        const factor = this.road.getNarrowingFactorAtS(a.s);
+        a.d = THREE.MathUtils.lerp(a.baseD, Math.sign(a.baseD) * LANE_OFFSET, factor);
+        const sample = this.road.getSampleAtS(a.s);
+        const pos = sample.pos.clone().addScaledVector(sample.right, a.d);
+        const fwd = a.dir === 1 ? sample.tangent : sample.tangent.clone().negate();
+        const heading = Math.atan2(-fwd.x, -fwd.z);
+        a.x = pos.x;
+        a.y = pos.y;
+        a.z = pos.z;
+        a.heading = heading;
+        a.speed = sample.zone === 'city' ? 8.5 : 14.0;
+        a.rig.root.position.set(a.x, a.y, a.z);
+        a.rig.root.rotation.set(Math.asin(THREE.MathUtils.clamp(fwd.y, -0.25, 0.25)), heading, 0);
+      }
+    }
+  }
+
   public resetPlayerCar(): void {
     const startS = this.road.playerStartS;
     const sample = this.road.getSampleAtS(startS);
@@ -393,13 +420,17 @@ export class DrivingEngine {
 
     this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
     this.playerRig.root.rotation.set(0, this.carHeading, 0);
+    this.clearTrafficAroundPlayer(36, 52);
     this.snapCameraImmediate();
   }
 
   public setPaused(paused: boolean): void {
+    const wasPaused = this.paused;
     this.paused = paused;
     if (paused) {
       this.audio.update(800, 0, 0, false);
+    } else if (wasPaused) {
+      this.clearTrafficAroundPlayer(34, 48);
     }
   }
 
@@ -538,7 +569,7 @@ export class DrivingEngine {
     this.lastImpactAt = Date.now();
 
     const rumbleLevel = Math.min(1, 0.55 + absImp * 0.045);
-    this.input.triggerForceFeedback(rumbleLevel, rumbleLevel * 0.9, 360);
+    this.input.triggerForceFeedback(rumbleLevel, rumbleLevel * 0.9, 360, sgn);
     this.audio.playBump(rumbleLevel);
 
     if (this.collisionCooldown <= 0 && speedKmh > 4) {
@@ -620,15 +651,18 @@ export class DrivingEngine {
       this.mirrorFrameCounter++;
       const renderAll = !this.isSoftwareGl;
 
+      const eyeY = this.playerRig.cockpitEyeY ?? 1.18;
+      const sideW = Math.max(1.12, this.playerRig.chassisWidth * 0.56);
+
       if (renderAll || this.mirrorFrameCounter % 2 === 0) {
         this.mirrorCenterCam.position.set(
-          this.carX - fwdX * 1.45,
-          this.carY + 1.56,
-          this.carZ - fwdZ * 1.45,
+          this.carX - fwdX * (this.playerRig.chassisLength * 0.35),
+          this.carY + eyeY + 0.38,
+          this.carZ - fwdZ * (this.playerRig.chassisLength * 0.35),
         );
         this.mirrorCenterCam.lookAt(
           this.carX - fwdX * 48,
-          this.carY + 1.05,
+          this.carY + eyeY - 0.12,
           this.carZ - fwdZ * 48,
         );
         this.renderer.setRenderTarget(this.mirrorCenterRT);
@@ -638,13 +672,13 @@ export class DrivingEngine {
 
       if (wideScreen && (renderAll || this.mirrorFrameCounter % 3 === 1)) {
         this.mirrorLeftCam.position.set(
-          this.carX - rightX * 1.12 - fwdX * 0.45,
-          this.carY + 1.02,
-          this.carZ - rightZ * 1.12 - fwdZ * 0.45,
+          this.carX - rightX * sideW - fwdX * 0.35,
+          this.carY + eyeY - 0.16,
+          this.carZ - rightZ * sideW - fwdZ * 0.35,
         );
         this.mirrorLeftCam.lookAt(
           this.carX - rightX * 4.8 - fwdX * 36,
-          this.carY + 0.85,
+          this.carY + eyeY - 0.3,
           this.carZ - rightZ * 4.8 - fwdZ * 36,
         );
         this.renderer.setRenderTarget(this.mirrorLeftRT);
@@ -654,13 +688,13 @@ export class DrivingEngine {
 
       if (wideScreen && (renderAll || this.mirrorFrameCounter % 3 === 2)) {
         this.mirrorRightCam.position.set(
-          this.carX + rightX * 1.12 - fwdX * 0.45,
-          this.carY + 1.02,
-          this.carZ + rightZ * 1.12 - fwdZ * 0.45,
+          this.carX + rightX * sideW - fwdX * 0.35,
+          this.carY + eyeY - 0.16,
+          this.carZ + rightZ * sideW - fwdZ * 0.35,
         );
         this.mirrorRightCam.lookAt(
           this.carX + rightX * 4.8 - fwdX * 36,
-          this.carY + 0.85,
+          this.carY + eyeY - 0.3,
           this.carZ + rightZ * 4.8 - fwdZ * 36,
         );
         this.renderer.setRenderTarget(this.mirrorRightRT);
@@ -1001,7 +1035,7 @@ export class DrivingEngine {
     }
 
     // Static obstacles (buildings, garage walls, parked cars, mall, cones, poles, trees)
-    const carRadius = 1.24;
+    const carRadius = Math.max(1.2, this.playerRig.chassisWidth * 0.56);
     for (const obs of this.world.obstacles) {
       if (obs.kind === 'circle') {
         const dx = this.carX - obs.x;
@@ -1012,20 +1046,23 @@ export class DrivingEngine {
           const dist = Math.sqrt(distSq) || 0.01;
           const nx = dx / dist;
           const nz = dz / dist;
-          const push = minR - dist;
+          const push = minR - dist + 0.08;
           this.carX += nx * push;
           this.carZ += nz * push;
-          const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
-          const sideSign = lateralDot >= 0 ? -1 : 1;
-          this.triggerImpactFeedback(
-            this.carSpeed,
-            sideSign,
-            sd.sample.zone,
-            `Зіткнення з перешкодою (${obs.label})`,
-            'ст. 124 КУпАП',
-            850,
-            10,
-          );
+          const movingInto = this.carSpeed * (fwdX * nx + fwdZ * nz) < 0.05;
+          if (movingInto) {
+            const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
+            const sideSign = lateralDot >= 0 ? -1 : 1;
+            this.triggerImpactFeedback(
+              this.carSpeed,
+              sideSign,
+              sd.sample.zone,
+              `Зіткнення з перешкодою (${obs.label})`,
+              'ст. 124 КУпАП',
+              850,
+              10,
+            );
+          }
         }
       } else {
         const dx = this.carX - obs.x;
@@ -1040,21 +1077,27 @@ export class DrivingEngine {
           const penZ = ez - Math.abs(lz);
           let pushLx = 0;
           let pushLz = 0;
-          if (penX < penZ) pushLx = (Math.sign(lx) || 1) * penX;
-          else pushLz = (Math.sign(lz) || 1) * penZ;
-          this.carX += pushLx * obs.cos + pushLz * obs.sin;
-          this.carZ += -pushLx * obs.sin + pushLz * obs.cos;
-          const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
-          const sideSign = lateralDot >= 0 ? -1 : 1;
-          this.triggerImpactFeedback(
-            this.carSpeed,
-            sideSign,
-            sd.sample.zone,
-            `Зіткнення (${obs.label})`,
-            'ст. 124 КУпАП',
-            850,
-            10,
-          );
+          if (penX < penZ) pushLx = (Math.sign(lx) || 1) * (penX + 0.08);
+          else pushLz = (Math.sign(lz) || 1) * (penZ + 0.08);
+          const wx = pushLx * obs.cos + pushLz * obs.sin;
+          const wz = -pushLx * obs.sin + pushLz * obs.cos;
+          this.carX += wx;
+          this.carZ += wz;
+          const sepLen = Math.hypot(wx, wz) || 1;
+          const movingInto = this.carSpeed * ((fwdX * wx + fwdZ * wz) / sepLen) < 0.05;
+          if (movingInto) {
+            const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
+            const sideSign = lateralDot >= 0 ? -1 : 1;
+            this.triggerImpactFeedback(
+              this.carSpeed,
+              sideSign,
+              sd.sample.zone,
+              `Зіткнення (${obs.label})`,
+              'ст. 124 КУпАП',
+              850,
+              10,
+            );
+          }
         }
       }
     }
@@ -1110,12 +1153,15 @@ export class DrivingEngine {
       : this.road.groundHeightAt(this.carX, this.carZ);
     this.carY = THREE.MathUtils.damp(this.carY, targetY, 18, dt);
 
-    // Collisions with AI traffic
+    // Collisions with AI traffic (non-sticky separation + dynamic player size)
+    const pHalfL = (this.playerRig.chassisLength || 4.44) * 0.5;
+    const pHalfW = (this.playerRig.chassisWidth || 1.96) * 0.5;
     for (const agent of this.trafficAgents) {
       const dx = this.carX - agent.x;
       const dz = this.carZ - agent.z;
       const distSq = dx * dx + dz * dz;
-      if (distSq < 28) {
+      const maxCheckR = agent.rig.length * 0.5 + pHalfL + 2.5;
+      if (distSq < maxCheckR * maxCheckR) {
         const aFwdX = -Math.sin(agent.heading);
         const aFwdZ = -Math.cos(agent.heading);
         const aRightX = Math.cos(agent.heading);
@@ -1123,34 +1169,46 @@ export class DrivingEngine {
 
         const localZ = dx * aFwdX + dz * aFwdZ;
         const localX = dx * aRightX + dz * aRightZ;
-        const minZ = agent.rig.length * 0.5 + 2.22;
-        const minX = agent.rig.width * 0.5 + 0.98;
+        const minZ = agent.rig.length * 0.5 + pHalfL;
+        const minX = agent.rig.width * 0.5 + pHalfW;
 
         if (Math.abs(localZ) < minZ && Math.abs(localX) < minX) {
           const overlapX = minX - Math.abs(localX);
           const overlapZ = minZ - Math.abs(localZ);
+          let sepX = 0;
+          let sepZ = 0;
           if (overlapX < overlapZ) {
             const sgn = Math.sign(localX) || 1;
-            this.carX += aRightX * sgn * overlapX * 0.95;
-            this.carZ += aRightZ * sgn * overlapX * 0.95;
+            const push = overlapX * 1.08 + 0.14;
+            sepX = aRightX * sgn;
+            sepZ = aRightZ * sgn;
+            this.carX += sepX * push;
+            this.carZ += sepZ * push;
           } else {
             const sgn = Math.sign(localZ) || 1;
-            this.carX += aFwdX * sgn * overlapZ * 0.95;
-            this.carZ += aFwdZ * sgn * overlapZ * 0.95;
+            const push = overlapZ * 1.08 + 0.14;
+            sepX = aFwdX * sgn;
+            sepZ = aFwdZ * sgn;
+            this.carX += sepX * push;
+            this.carZ += sepZ * push;
           }
-          const impactSpd = Math.abs(this.carSpeed) + Math.abs(agent.speed) * 0.4;
-          agent.speed = 0;
-          const lateralDot = (agent.x - this.carX) * rightX + (agent.z - this.carZ) * rightZ;
-          const sideSign = lateralDot >= 0 ? -1 : 1;
-          this.triggerImpactFeedback(
-            impactSpd,
-            sideSign,
-            sd.sample.zone,
-            'ДТП! Зіткнення з транспортом',
-            'ст. 124 КУпАП',
-            850,
-            10,
-          );
+
+          const closingVel = -(this.carSpeed * (fwdX * sepX + fwdZ * sepZ));
+          if (closingVel > -0.15) {
+            const impactSpd = Math.abs(this.carSpeed) + Math.abs(agent.speed) * 0.4;
+            agent.speed = 0;
+            const lateralDot = (agent.x - this.carX) * rightX + (agent.z - this.carZ) * rightZ;
+            const sideSign = lateralDot >= 0 ? -1 : 1;
+            this.triggerImpactFeedback(
+              impactSpd,
+              sideSign,
+              sd.sample.zone,
+              'ДТП! Зіткнення з транспортом',
+              'ст. 124 КУпАП',
+              850,
+              10,
+            );
+          }
         }
       }
     }
@@ -1240,33 +1298,44 @@ export class DrivingEngine {
 
       // 1. Distance to vehicle ahead in same direction & overlapping lateral path
       let minGap = 999;
+      let aheadHalfLen = 2.6;
       for (let j = 0; j < this.trafficAgents.length; j++) {
         if (i === j) continue;
         const b = this.trafficAgents[j];
         if (b.dir !== a.dir) continue;
-        if (Math.abs(a.d - b.d) > 2.25) continue;
+        if (Math.abs(a.d - b.d) > 2.45) continue;
         const rawDelta =
           a.dir === 1
             ? this.road.signedDeltaS(a.s, b.s)
             : this.road.signedDeltaS(b.s, a.s);
         if (rawDelta > 0 && rawDelta < minGap) {
           minGap = rawDelta;
+          aheadHalfLen = b.rig.length * 0.5;
         }
       }
 
-      if (Math.abs(this.currentD - a.d) < 2.2) {
-        const pDelta =
-          a.dir === 1
-            ? this.road.signedDeltaS(a.s, this.currentS)
-            : this.road.signedDeltaS(this.currentS, a.s);
-        if (pDelta > 0 && pDelta < minGap) {
-          minGap = pDelta;
-        }
+      const playerDeltaAhead =
+        a.dir === 1
+          ? this.road.signedDeltaS(a.s, this.currentS)
+          : this.road.signedDeltaS(this.currentS, a.s);
+      if (Math.abs(this.currentD - a.d) < 2.6 && playerDeltaAhead > 0 && playerDeltaAhead < minGap) {
+        minGap = playerDeltaAhead;
+        aheadHalfLen = (this.playerRig.chassisLength || 4.44) * 0.5;
       }
 
-      if (minGap < 28) {
-        const safeFactor = Math.max(0, (minGap - (a.rig.length * 0.5 + 6.5)) / 18.5);
+      const stopGap = a.rig.length * 0.5 + aheadHalfLen + 4.2;
+      if (minGap < 64) {
+        const safeFactor = Math.max(0, (minGap - stopGap) / 42);
         targetSpeed = Math.min(targetSpeed, zoneMaxMs * safeFactor);
+      }
+
+      // While paused on Start Screen, keep AI traffic safely clear of player's start zone
+      if (this.paused && a.dir === 1 && Math.abs(this.currentD - a.d) < 3.6) {
+        const relToPlayer = this.road.signedDeltaS(this.currentS, a.s);
+        if (relToPlayer > -38 && relToPlayer < 45) {
+          targetSpeed = 0;
+          a.speed = 0;
+        }
       }
 
       // 2. Upcoming traffic lights
@@ -1277,8 +1346,8 @@ export class DrivingEngine {
           a.dir === 1
             ? this.road.signedDeltaS(a.s, stopS)
             : this.road.signedDeltaS(stopS, a.s);
-        if (distToStop > 0.5 && distToStop < 44) {
-          const stopFactor = Math.max(0, (distToStop - 3.8) / 36);
+        if (distToStop > 0.5 && distToStop < 48) {
+          const stopFactor = Math.max(0, (distToStop - 3.8) / 38);
           targetSpeed = Math.min(targetSpeed, zoneMaxMs * stopFactor);
         }
       }
@@ -1290,19 +1359,25 @@ export class DrivingEngine {
           a.dir === 1
             ? this.road.signedDeltaS(a.s, railStopS)
             : this.road.signedDeltaS(railStopS, a.s);
-        if (distToRail > 0.5 && distToRail < 55) {
-          const stopFactor = Math.max(0, (distToRail - 3.5) / 42);
+        if (distToRail > 0.5 && distToRail < 58) {
+          const stopFactor = Math.max(0, (distToRail - 3.5) / 44);
           targetSpeed = Math.min(targetSpeed, zoneMaxMs * stopFactor);
         }
       }
 
       const prevSpeed = a.speed;
       if (targetSpeed < a.speed) {
-        a.speed = Math.max(targetSpeed, a.speed - 7.5 * dt);
+        a.speed = Math.max(targetSpeed, a.speed - 16.5 * dt);
         a.isBraking = a.speed < prevSpeed - 0.02 || a.speed < 0.8;
       } else {
         a.speed = Math.min(targetSpeed, a.speed + 3.8 * dt);
         a.isBraking = a.speed < 0.5;
+      }
+
+      // Hard safety clamp so AI never overlaps a stopped car or the player
+      if (minGap <= stopGap) {
+        a.speed = 0;
+        a.isBraking = true;
       }
 
       a.s = (a.s + a.dir * a.speed * dt + totalLen) % totalLen;
@@ -1521,17 +1596,21 @@ export class DrivingEngine {
     const joltY =
       this.impactShake > 0 ? Math.cos(this.elapsedSimSec * 52) * 0.065 * this.impactShake : 0;
 
+    const eyeY = this.playerRig.cockpitEyeY ?? 1.18;
+    const eyeFwdZ = this.playerRig.cockpitFwdZ ?? -0.05;
+    const driverXOffset = this.carCustomization.model === 'bus' ? 0.52 : 0.36;
+
     if (this.cameraMode === 'cockpit') {
       this.camYawOffset = THREE.MathUtils.damp(this.camYawOffset, -steerInput * 0.11, 7, dt);
       _camPosTarget.set(
-        this.carX - rightX * 0.36 + fwdX * -0.05 + joltX,
-        this.carY + 1.18 + joltY,
-        this.carZ - rightZ * 0.36 + fwdZ * -0.05,
+        this.carX - rightX * driverXOffset + fwdX * eyeFwdZ + joltX,
+        this.carY + eyeY + joltY,
+        this.carZ - rightZ * driverXOffset + fwdZ * eyeFwdZ,
       );
       const lookHeading = this.carHeading + this.camYawOffset;
       _camLookTarget.set(
         _camPosTarget.x - Math.sin(lookHeading) * 28,
-        this.carY + 1.06 + this.bodyPitch * 4,
+        this.carY + eyeY - 0.12 + this.bodyPitch * 4,
         _camPosTarget.z - Math.cos(lookHeading) * 28,
       );
 
@@ -1541,14 +1620,15 @@ export class DrivingEngine {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
     } else if (this.cameraMode === 'hood') {
+      const hoodFwd = Math.max(0.95, (this.playerRig.chassisLength || 4.4) * 0.38);
       _camPosTarget.set(
-        this.carX + fwdX * 0.95 + joltX,
-        this.carY + 1.24 + joltY,
-        this.carZ + fwdZ * 0.95,
+        this.carX + fwdX * hoodFwd + joltX,
+        this.carY + eyeY + 0.06 + joltY,
+        this.carZ + fwdZ * hoodFwd,
       );
       _camLookTarget.set(
         this.carX + fwdX * 32,
-        this.carY + 0.95,
+        this.carY + eyeY - 0.22,
         this.carZ + fwdZ * 32,
       );
       this.camera.position.copy(_camPosTarget);
@@ -1576,15 +1656,17 @@ export class DrivingEngine {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 58, 6, dt);
       this.camera.updateProjectionMatrix();
     } else {
-      const chaseDist = 5.9 + Math.min(1.1, (speedKmh / 110) * 1.1);
+      const lenBonus = Math.max(0, (this.playerRig.chassisLength || 4.44) - 4.5) * 0.65;
+      const chaseDist = 5.9 + lenBonus + Math.min(1.1, (speedKmh / 110) * 1.1);
+      const chaseHeight = 2.35 + (this.carCustomization.model === 'bus' ? 1.15 : 0);
       _camPosTarget.set(
         this.carX - fwdX * chaseDist + joltX * 1.5,
-        this.carY + 2.35 + joltY * 1.5,
+        this.carY + chaseHeight + joltY * 1.5,
         this.carZ - fwdZ * chaseDist,
       );
       _camLookTarget.set(
         this.carX + fwdX * 14,
-        this.carY + 1.0,
+        this.carY + (this.carCustomization.model === 'bus' ? 1.55 : 1.0),
         this.carZ + fwdZ * 14,
       );
       const dampLambda = dt > 1 ? 100 : 10;

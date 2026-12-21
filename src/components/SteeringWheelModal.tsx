@@ -10,6 +10,7 @@ import {
   Palette,
   RotateCcw,
   Sliders,
+  Usb,
   X,
   Zap,
 } from 'lucide-react';
@@ -96,6 +97,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   const [axisActivity, setAxisActivity] = useState<Record<number, AxisActivityInfo>>({});
   const [lastPressedBtn, setLastPressedBtn] = useState<number | null>(null);
   const [ffbStatus, setFfbStatus] = useState<string | null>(null);
+  const [hidName, setHidName] = useState<string | null>(() => inputManager.getWebHidDeviceName());
 
   const activityRef = useRef<Record<number, AxisActivityInfo>>({});
   const prevButtonsRef = useRef<boolean[]>([]);
@@ -456,25 +458,42 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                 </div>
 
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
-                  <div className="text-xs text-zinc-400">
+                  <div className="max-w-xl text-xs leading-relaxed text-zinc-400">
                     {ffbStatus ??
-                      'При зіткненні кермо в кабіні різко смикається, а браузер надсилає вібрацію на руль.'}
+                      (hidName
+                        ? `WebHID підключено (${hidName}). Натисніть «Перевірити віддачу руля», щоб перевірити імпульс.`
+                        : 'Для рулів Thrustmaster T248 у браузері потрібне WebHID-підключення (звичайні ПК-ігри використовують DirectInput).')}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const ok = inputManager.triggerForceFeedback(1.0, 0.95, 420);
-                      setFfbStatus(
-                        ok
-                          ? 'Сигнал вібрації (FFB) надіслано на пристрій!'
-                          : 'Драйвер руля не передає вібрацію через браузер — працює візуальний і фізичний удар у симуляторі.',
-                      );
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-400/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 transition-colors"
-                  >
-                    <Zap className="h-3.5 w-3.5" />
-                    <span>Перевірити віддачу руля</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {inputManager.isWebHidSupported() && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const res = await inputManager.connectWebHidFfb();
+                          setHidName(res.deviceName);
+                          setFfbStatus(res.message);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-400/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-400/25 transition-colors"
+                      >
+                        <Usb className="h-3.5 w-3.5" />
+                        <span>
+                          {hidName ? `WebHID: ${hidName.slice(0, 20)}` : 'Підключити руль (WebHID / T248)'}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const res = await inputManager.triggerForceFeedbackDetailed(1.0, 0.95, 420, 1);
+                        setFfbStatus(res.message);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-400/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 transition-colors"
+                    >
+                      <Zap className="h-3.5 w-3.5" />
+                      <span>Перевірити віддачу руля</span>
+                    </button>
+                  </div>
                 </div>
               </div>
 

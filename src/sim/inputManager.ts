@@ -108,11 +108,49 @@ export function inferPedalCalibration(
   return { mode: 'zero_to_minus_one', restValue: restVal, invert: false };
 }
 
+interface HIDReportInfoLike {
+  reportId?: number;
+}
+
+interface HIDCollectionInfoLike {
+  usagePage?: number;
+  usage?: number;
+  outputReports?: HIDReportInfoLike[];
+  featureReports?: HIDReportInfoLike[];
+}
+
+interface HIDDeviceLike {
+  opened: boolean;
+  vendorId: number;
+  productId: number;
+  productName?: string;
+  collections?: HIDCollectionInfoLike[];
+  open(): Promise<void>;
+  close(): Promise<void>;
+  sendReport(reportId: number, data: BufferSource): Promise<void>;
+}
+
+interface NavigatorWithHID extends Navigator {
+  hid?: {
+    requestDevice(options: {
+      filters: Array<{ vendorId?: number; productId?: number; usagePage?: number }>;
+    }): Promise<HIDDeviceLike[]>;
+    getDevices(): Promise<HIDDeviceLike[]>;
+  };
+}
+
+export interface ForceFeedbackResult {
+  ok: boolean;
+  method: 'webhid' | 'gamepad' | 'none';
+  message: string;
+}
+
 export class InputManager {
   public config: WheelCalibrationConfig;
   private keys = new Set<string>();
   private prevGamepadButtons: boolean[] = [];
   private initialAxisRest = new Map<number, number[]>();
+  private hidDevice: HIDDeviceLike | null = null;
   private mouseSteerNormalized = 0;
   private keySteerSmooth = 0;
   private keyThrottleSmooth = 0;
@@ -293,94 +331,285 @@ export class InputManager {
     return null;
   }
 
-  public triggerForceFeedback(strong = 0.95, weak = 0.75, durationMs = 320): boolean {
-    if (!navigator.getGamepads) return false;
-    const pads = navigator.getGamepads();
-    const candidates: Gamepad[] = [];
-    const primary = this.pickActiveGamepadRaw();
-    if (primary) candidates.push(primary);
-    for (let i = 0; i < pads.length; i++) {
-      const p = pads[i];
-      if (p && p.connected && !candidates.includes(p)) {
-        candidates.push(p);
+  public isWebHidSupported(): boolean {
+    return typeof navigator !== 'undefined' && Boolean((navigator as NavigatorWithHID).hid);
+  }
+
+  public getWebHidDeviceName(): string | null {
+    if (!this.hidDevice) return null;
+    const vid = this.hidDevice.vendorId.toString(16).padStart(4, '0');
+    const pid = this.hidDevice.productId.toString(16).padStart(4, '0');
+    return this.hidDevice.productName || `HID ${vid}:${pid}`;
+  }
+
+  public async connectWebHidFfb(): Promise<{
+    ok: boolean;
+    deviceName: string | null;
+    message: string;
+  }> {
+    const nav = navigator as NavigatorWithHID;
+    if (!nav.hid) {
+      return {
+        ok: false,
+        deviceName: null,
+        message: 'WebHID недоступний у цьому браузері (потрібен Chrome або Edge по HTTPS).',
+      };
+    }
+
+    try {
+      const devices = await nav.hid.requestDevice({
+        filters: [
+          { vendorId: 0x044f, productId: 0xb696 }, // Thrustmaster T248
+          { vendorId: 0x044f }, // Thrustmaster wheels
+          { vendorId: 0x046d }, // Logitech wheels
+          { usagePage: 0x0f }, // USB HID Physical Interface Device (PID FFB)
+        ],
+      });
+
+      const dev = devices[0];
+      if (!dev) {
+        return {
+          ok: false,
+          deviceName: null,
+          message: 'Пристрій не обрано у вікні браузера.',
+        };
+      }
+
+      if (!dev.opened) {
+        await dev.open();
+      }
+      this.hidDevice = dev;
+
+      const collections = dev.collections ?? [];
+      const hasPid = collections.some((c) => c.usagePage === 0x0f);
+      const outputReportCount = collections.reduce(
+        (acc, c) => acc + (c.outputReports?.length ?? 0),
+        0,
+      );
+
+      const devName = this.getWebHidDeviceName();
+      if (outputReportCount === 0) {
+        return {
+          ok: true,
+          deviceName: devName,
+          message: `Підключено ${devName}, але обраний HID-інтерфейс не має FFB-каналів виводу (Windows-драйвер DirectInput блокує FFB від браузера).`,
+        };
+      }
+
+      return {
+        ok: true,
+        deviceName: devName,
+        message: hasPid
+          ? `Підключено ${devName} (HID PID FFB знайдено, звітів: ${outputReportCount}). Натисніть «Перевірити віддачу руля».`
+          : `Підключено ${devName} (вихідних HID-звітів: ${outputReportCount}). Натисніть «Перевірити віддачу руля».`,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        ok: false,
+        deviceName: null,
+        message: `Не вдалося відкрити WebHID: ${msg}`,
+      };
+    }
+  }
+
+  private async trySendWebHidPulse(
+    strength: number,
+    durationMs: number,
+    dirSign: number,
+  ): Promise<{ sent: boolean; reason?: string }> {
+    let dev = this.hidDevice;
+    const nav = navigator as NavigatorWithHID;
+    if (!dev && nav.hid?.getDevices) {
+      try {
+        const granted = await nav.hid.getDevices();
+        if (granted.length > 0) {
+          dev = granted[0];
+          this.hidDevice = dev;
+        }
+      } catch {
+        // Ignore auto-probe error
       }
     }
 
-    let triggered = false;
+    if (!dev) {
+      return { sent: false, reason: 'no_hid' };
+    }
+
+    try {
+      if (!dev.opened) {
+        await dev.open();
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { sent: false, reason: `open_failed:${msg}` };
+    }
+
+    const collections = dev.collections ?? [];
+    const pidCollection = collections.find((c) => c.usagePage === 0x0f);
+    const outReports = [
+      ...(pidCollection?.outputReports ?? []),
+      ...collections.flatMap((c) => (c === pidCollection ? [] : c.outputReports ?? [])),
+    ];
+
+    if (outReports.length === 0) {
+      return { sent: false, reason: 'no_output_reports' };
+    }
+
+    const sgn = dirSign >= 0 ? 1 : -1;
+    const mag = Math.round(Math.min(127, Math.max(24, strength * 127))) * sgn;
+    const lo = mag & 0xff;
+    const hi = (mag >> 8) & 0xff;
+    const gainByte = Math.round(Math.min(255, Math.max(80, strength * 255)));
+
+    let anySent = false;
+    let lastError = '';
+
+    // Send HID PID / Thrustmaster short tactile impulse across detected output report IDs
+    const triedIds = new Set<number>();
+    for (const rep of outReports) {
+      const rid = rep.reportId ?? 0;
+      if (triedIds.has(rid)) continue;
+      triedIds.add(rid);
+
+      try {
+        // Attempt compact PID Device Gain / Constant Force style payload
+        const payload =
+          rid === 0x0d || rid === 0x0a
+            ? new Uint8Array([gainByte])
+            : new Uint8Array([0x01, lo, hi, 0x00, 0x00, 0x00, 0x00]);
+        await dev.sendReport(rid, payload);
+        anySent = true;
+
+        // Release torque cleanly after pulse duration
+        window.setTimeout(() => {
+          const stopPayload =
+            rid === 0x0d || rid === 0x0a
+              ? new Uint8Array([0x00])
+              : new Uint8Array([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
+          void dev?.sendReport(rid, stopPayload).catch(() => {});
+        }, durationMs);
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    if (anySent) {
+      return { sent: true };
+    }
+    return { sent: false, reason: lastError || 'blocked_by_os_driver' };
+  }
+
+  public async triggerForceFeedbackDetailed(
+    strong = 0.95,
+    weak = 0.75,
+    durationMs = 320,
+    dirSign = 1,
+  ): Promise<ForceFeedbackResult> {
     const sVal = Math.min(1, Math.max(0.15, strong));
     const wVal = Math.min(1, Math.max(0.1, weak));
 
-    for (const gp of candidates) {
-      try {
-        const gpAny = gp as unknown as {
-          vibrationActuator?: {
-            effects?: string[];
-            playEffect?: (
-              type: string,
-              params: {
-                startDelay?: number;
-                duration: number;
-                weakMagnitude: number;
-                strongMagnitude: number;
-                leftTrigger?: number;
-                rightTrigger?: number;
-              },
-            ) => Promise<string | void>;
-          };
-          hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
-        };
+    // 1. Try direct WebHID Force Feedback first (needed for Thrustmaster T248 / steering wheels)
+    const hidRes = await this.trySendWebHidPulse(sVal, durationMs, dirSign);
+    if (hidRes.sent) {
+      return {
+        ok: true,
+        method: 'webhid',
+        message: `Сигнал віддачі (WebHID) надіслано на ${this.getWebHidDeviceName() ?? 'руль'}!`,
+      };
+    }
 
-        const actuator = gpAny.vibrationActuator;
-        if (actuator?.playEffect) {
-          triggered = true;
-          void actuator
-            .playEffect('dual-rumble', {
+    // 2. Fallback to standard browser Gamepad API vibrationActuator (XInput / DualSense / some wheels)
+    if (navigator.getGamepads) {
+      const pads = navigator.getGamepads();
+      const candidates: Gamepad[] = [];
+      const primary = this.pickActiveGamepadRaw();
+      if (primary) candidates.push(primary);
+      for (let i = 0; i < pads.length; i++) {
+        const p = pads[i];
+        if (p && p.connected && !candidates.includes(p)) {
+          candidates.push(p);
+        }
+      }
+
+      for (const gp of candidates) {
+        try {
+          const gpAny = gp as unknown as {
+            vibrationActuator?: {
+              effects?: string[];
+              playEffect?: (
+                type: string,
+                params: {
+                  startDelay?: number;
+                  duration: number;
+                  weakMagnitude: number;
+                  strongMagnitude: number;
+                  leftTrigger?: number;
+                  rightTrigger?: number;
+                },
+              ) => Promise<string | void>;
+            };
+            hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
+          };
+
+          const actuator = gpAny.vibrationActuator;
+          if (actuator?.playEffect) {
+            await actuator.playEffect('dual-rumble', {
               startDelay: 0,
               duration: durationMs,
               weakMagnitude: wVal,
               strongMagnitude: sVal,
-            })
-            .catch(() => {});
-
-          if (!actuator.effects || actuator.effects.includes('trigger-rumble')) {
-            void actuator
-              .playEffect('trigger-rumble', {
-                startDelay: 0,
-                duration: Math.round(durationMs * 0.75),
-                weakMagnitude: wVal,
-                strongMagnitude: sVal,
-                leftTrigger: sVal,
-                rightTrigger: wVal,
-              })
-              .catch(() => {});
+            });
+            return {
+              ok: true,
+              method: 'gamepad',
+              message: 'Сигнал вібрації (Gamepad API) надіслано на пристрій!',
+            };
           }
 
-          // Secondary kick shudder for stronger tactile collision bump
-          window.setTimeout(() => {
-            void actuator
-              .playEffect?.('dual-rumble', {
-                startDelay: 0,
-                duration: Math.round(durationMs * 0.45),
-                weakMagnitude: Math.min(1, wVal * 0.8),
-                strongMagnitude: Math.min(1, sVal * 0.7),
-              })
-              .catch(() => {});
-          }, 80);
-        }
-
-        if (gpAny.hapticActuators && gpAny.hapticActuators.length > 0) {
-          for (const ha of gpAny.hapticActuators) {
-            if (ha?.pulse) {
-              triggered = true;
-              void ha.pulse(sVal, durationMs).catch(() => {});
+          if (gpAny.hapticActuators && gpAny.hapticActuators.length > 0) {
+            for (const ha of gpAny.hapticActuators) {
+              if (ha?.pulse) {
+                await ha.pulse(sVal, durationMs);
+                return {
+                  ok: true,
+                  method: 'gamepad',
+                  message: 'Сигнал вібрації (Haptic API) надіслано на пристрій!',
+                };
+              }
             }
           }
+        } catch {
+          // Gamepad actuator unsupported or declined
         }
-      } catch {
-        // Hardware FFB unsupported by driver
       }
     }
-    return triggered;
+
+    if (hidRes.reason && hidRes.reason !== 'no_hid') {
+      return {
+        ok: false,
+        method: 'none',
+        message:
+          'Драйвер Thrustmaster на Windows утримує ексклюзивний DirectInput-доступ до моторів FFB і блокує запис із браузера. У звичайних іграх віддача працює напряму через DirectInput, а в браузері працює візуальний і звуковий удар.',
+      };
+    }
+
+    return {
+      ok: false,
+      method: 'none',
+      message:
+        'Браузер Chrome не передає DirectInput-віддачу Thrustmaster T248 автоматично (на відміну від ПК-ігор). Спробуйте натиснути «Підключити руль через WebHID (T248)».',
+    };
+  }
+
+  public triggerForceFeedback(
+    strong = 0.95,
+    weak = 0.75,
+    durationMs = 320,
+    dirSign = 1,
+  ): boolean {
+    void this.triggerForceFeedbackDetailed(strong, weak, durationMs, dirSign);
+    return this.hidDevice !== null;
   }
 
   private pickActiveGamepad(): RawGamepadSnapshot | null {
