@@ -43,6 +43,7 @@ interface TrafficAgent {
   z: number;
   heading: number;
   isBraking: boolean;
+  hitPauseTimer: number;
 }
 
 const _camPosTarget = new THREE.Vector3();
@@ -306,6 +307,7 @@ export class DrivingEngine {
   private spawnTraffic(): void {
     const kinds: TrafficVehicleKind[] = [
       'sedan',
+      'supercar',
       'hatchback',
       'suv',
       'taxi',
@@ -367,6 +369,7 @@ export class DrivingEngine {
       z: pos.z,
       heading,
       isBraking: false,
+      hitPauseTimer: 0,
     });
   }
 
@@ -805,14 +808,36 @@ export class DrivingEngine {
       }
 
       if (this.transmission === 'manual') {
-        if (events.gearUp && this.gearIndex < 6) this.gearIndex++;
-        if (events.gearDown && this.gearIndex > 0) this.gearIndex--;
+        if (events.gearUp && this.gearIndex < 6) {
+          this.gearIndex++;
+          if (this.gearIndex === 1) this.emitNotice('Увімкнено 1-шу передачу (вперед)', 'info');
+        }
+        if (events.gearDown && this.gearIndex > 0) {
+          if (this.gearIndex === 1 && this.carSpeed > 1.8) {
+            this.emitNotice('Пригальмуйте перед увімкненням заднього ходу (R)', 'warning');
+          } else {
+            this.gearIndex--;
+            if (this.gearIndex === 0) {
+              this.emitNotice('Увімкнено задній хід (R) — натисніть газ для руху назад', 'info');
+            }
+          }
+        }
       } else {
-        if (events.gearDown && Math.abs(this.carSpeed) < 0.8 && this.gearIndex >= 1) {
-          this.gearIndex = 0;
-        } else if (events.gearUp && this.gearIndex === 0 && this.carSpeed > -0.8) {
-          this.gearIndex = 1;
-          this.brakeReleasedSinceStop = false;
+        if (events.gearDown && this.gearIndex >= 1) {
+          if (this.carSpeed < 1.8) {
+            this.gearIndex = 0;
+            this.emitNotice('Увімкнено задній хід (R) — натисніть газ для руху назад', 'info');
+          } else {
+            this.emitNotice('Зупиніться, щоб увімкнути задній хід (R)', 'warning');
+          }
+        } else if (events.gearUp && this.gearIndex === 0) {
+          if (this.carSpeed > -1.8) {
+            this.gearIndex = 1;
+            this.brakeReleasedSinceStop = false;
+            this.emitNotice('Увімкнено передній хід (D)', 'info');
+          } else {
+            this.emitNotice('Пригальмуйте перед перемиканням уперед (D)', 'warning');
+          }
         }
       }
 
@@ -851,48 +876,17 @@ export class DrivingEngine {
     const absSpeed = Math.abs(this.carSpeed);
     const speedKmh = absSpeed * 3.6;
 
-    let effectiveThrottle = throttleInput;
-    let effectiveBrake = brakeInput;
+    // Throttle ALWAYS drives (forward in 1..6, reverse in R). Brake ALWAYS slows/stops.
+    const effectiveThrottle = throttleInput;
+    const effectiveBrake = brakeInput;
 
-    if (this.transmission === 'auto') {
-      if (this.carSpeed > 0.45) {
-        this.brakeReleasedSinceStop = false;
-      } else if (Math.abs(this.carSpeed) <= 0.45 && brakeInput < 0.08) {
-        this.brakeReleasedSinceStop = true;
-      }
-
-      if (this.gearIndex === 0) {
-        if (throttleInput > 0.1) {
-          if (this.carSpeed > -0.6) {
-            this.gearIndex = 1;
-            this.brakeReleasedSinceStop = false;
-          } else {
-            effectiveBrake = throttleInput;
-            effectiveThrottle = 0;
-          }
-        } else {
-          effectiveThrottle = brakeInput;
-          effectiveBrake = 0;
-        }
-      } else {
-        if (
-          this.carSpeed <= 0.35 &&
-          this.brakeReleasedSinceStop &&
-          brakeInput > 0.28 &&
-          throttleInput < 0.05
-        ) {
-          this.gearIndex = 0;
-          effectiveThrottle = brakeInput;
-          effectiveBrake = 0;
-        } else {
-          if (speedKmh < 22) this.gearIndex = 1;
-          else if (speedKmh < 42) this.gearIndex = 2;
-          else if (speedKmh < 68) this.gearIndex = 3;
-          else if (speedKmh < 96) this.gearIndex = 4;
-          else if (speedKmh < 126) this.gearIndex = 5;
-          else this.gearIndex = 6;
-        }
-      }
+    if (this.transmission === 'auto' && this.gearIndex >= 1) {
+      if (speedKmh < 22) this.gearIndex = 1;
+      else if (speedKmh < 42) this.gearIndex = 2;
+      else if (speedKmh < 68) this.gearIndex = 3;
+      else if (speedKmh < 96) this.gearIndex = 4;
+      else if (speedKmh < 126) this.gearIndex = 5;
+      else this.gearIndex = 6;
     }
 
     const maxSpeedKmhCfg = THREE.MathUtils.clamp(this.input.config.maxSpeedKmh || 140, 40, 220);
@@ -900,9 +894,20 @@ export class DrivingEngine {
 
     let accel = 0;
     if (this.gearIndex === 0) {
-      accel -= effectiveThrottle * 5.4;
-      if (this.carSpeed < -8.5) accel += 4.5;
-      if (effectiveBrake > 0) accel += Math.min(absSpeed * 6, effectiveBrake * 14);
+      // Reverse gear (R): Gas accelerates backward, Brake decelerates toward stop
+      if (effectiveThrottle > 0.015) {
+        const targetRevMs = -Math.pow(effectiveThrottle, 0.85) * 10.5;
+        if (this.carSpeed > targetRevMs) {
+          accel -= effectiveThrottle * 5.8 + Math.min(2.5, (this.carSpeed - targetRevMs) * 0.4);
+        } else {
+          accel += Math.min(3.0, (targetRevMs - this.carSpeed) * 0.9);
+        }
+      }
+      if (effectiveBrake > 0.01) {
+        const brakeDecel = effectiveBrake * 15.0;
+        if (this.carSpeed < -0.08) accel += brakeDecel;
+        else if (this.carSpeed > 0.08) accel -= brakeDecel;
+      }
     } else {
       const ratio = GEAR_RATIOS[this.gearIndex - 1] ?? 1.0;
       if (effectiveThrottle > 0.015) {
@@ -916,10 +921,10 @@ export class DrivingEngine {
         }
       }
 
-      if (effectiveBrake > 0) {
+      if (effectiveBrake > 0.01) {
         const brakeDecel = effectiveBrake * 14.5;
-        if (this.carSpeed > 0.1) accel -= brakeDecel;
-        else if (this.carSpeed < -0.1) accel += brakeDecel;
+        if (this.carSpeed > 0.08) accel -= brakeDecel;
+        else if (this.carSpeed < -0.08) accel += brakeDecel;
       }
     }
 
@@ -1034,69 +1039,111 @@ export class DrivingEngine {
       }
     }
 
-    // Static obstacles (buildings, garage walls, parked cars, mall, cones, poles, trees)
-    const carRadius = Math.max(1.2, this.playerRig.chassisWidth * 0.56);
+    // Static obstacles (tight 3-circle vehicle spine + smooth sliding escape)
+    const pHalfL = (this.playerRig.chassisLength || 4.44) * 0.5;
+    const pHalfW = (this.playerRig.chassisWidth || 1.92) * 0.5;
+    const pCircleR = Math.max(0.76, pHalfW * 0.86);
+    const pSpineSpan = Math.max(0.35, pHalfL - pCircleR * 0.92);
+    const spineOffsets = [-pSpineSpan, 0, pSpineSpan];
+
     for (const obs of this.world.obstacles) {
       if (obs.kind === 'circle') {
-        const dx = this.carX - obs.x;
-        const dz = this.carZ - obs.z;
-        const minR = obs.radius + carRadius;
-        const distSq = dx * dx + dz * dz;
-        if (distSq < minR * minR) {
-          const dist = Math.sqrt(distSq) || 0.01;
-          const nx = dx / dist;
-          const nz = dz / dist;
-          const push = minR - dist + 0.08;
-          this.carX += nx * push;
-          this.carZ += nz * push;
-          const movingInto = this.carSpeed * (fwdX * nx + fwdZ * nz) < 0.05;
-          if (movingInto) {
-            const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
-            const sideSign = lateralDot >= 0 ? -1 : 1;
-            this.triggerImpactFeedback(
-              this.carSpeed,
-              sideSign,
-              sd.sample.zone,
-              `Зіткнення з перешкодою (${obs.label})`,
-              'ст. 124 КУпАП',
-              850,
-              10,
-            );
+        const maxDist = obs.radius + pHalfL + 0.5;
+        const cdx = this.carX - obs.x;
+        const cdz = this.carZ - obs.z;
+        if (cdx * cdx + cdz * cdz > maxDist * maxDist) continue;
+
+        for (const off of spineOffsets) {
+          const px = this.carX + fwdX * off;
+          const pz = this.carZ + fwdZ * off;
+          const dx = px - obs.x;
+          const dz = pz - obs.z;
+          const minR = obs.radius + pCircleR;
+          const distSq = dx * dx + dz * dz;
+          if (distSq < minR * minR) {
+            const dist = Math.sqrt(distSq) || 0.01;
+            const nx = dx / dist;
+            const nz = dz / dist;
+            const push = minR - dist + 0.025;
+            this.carX += nx * push;
+            this.carZ += nz * push;
+            const vn = this.carSpeed * (fwdX * nx + fwdZ * nz);
+            if (vn < -1.25) {
+              const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
+              const sideSign = lateralDot >= 0 ? -1 : 1;
+              this.triggerImpactFeedback(
+                this.carSpeed,
+                sideSign,
+                sd.sample.zone,
+                `Зіткнення з перешкодою (${obs.label})`,
+                'ст. 124 КУпАП',
+                850,
+                10,
+              );
+            } else if (vn < 0) {
+              this.carSpeed *= 0.96;
+            }
           }
         }
       } else {
-        const dx = this.carX - obs.x;
-        const dz = this.carZ - obs.z;
-        if (dx * dx + dz * dz > 1600) continue;
-        const lx = dx * obs.cos - dz * obs.sin;
-        const lz = dx * obs.sin + dz * obs.cos;
-        const ex = obs.halfW + carRadius;
-        const ez = obs.halfD + carRadius;
-        if (Math.abs(lx) < ex && Math.abs(lz) < ez) {
-          const penX = ex - Math.abs(lx);
-          const penZ = ez - Math.abs(lz);
-          let pushLx = 0;
-          let pushLz = 0;
-          if (penX < penZ) pushLx = (Math.sign(lx) || 1) * (penX + 0.08);
-          else pushLz = (Math.sign(lz) || 1) * (penZ + 0.08);
-          const wx = pushLx * obs.cos + pushLz * obs.sin;
-          const wz = -pushLx * obs.sin + pushLz * obs.cos;
-          this.carX += wx;
-          this.carZ += wz;
-          const sepLen = Math.hypot(wx, wz) || 1;
-          const movingInto = this.carSpeed * ((fwdX * wx + fwdZ * wz) / sepLen) < 0.05;
-          if (movingInto) {
-            const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
-            const sideSign = lateralDot >= 0 ? -1 : 1;
-            this.triggerImpactFeedback(
-              this.carSpeed,
-              sideSign,
-              sd.sample.zone,
-              `Зіткнення (${obs.label})`,
-              'ст. 124 КУпАП',
-              850,
-              10,
-            );
+        const dxCenter = this.carX - obs.x;
+        const dzCenter = this.carZ - obs.z;
+        if (dxCenter * dxCenter + dzCenter * dzCenter > 1600) continue;
+
+        for (const off of spineOffsets) {
+          const px = this.carX + fwdX * off;
+          const pz = this.carZ + fwdZ * off;
+          const dx = px - obs.x;
+          const dz = pz - obs.z;
+          const lx = dx * obs.cos - dz * obs.sin;
+          const lz = dx * obs.sin + dz * obs.cos;
+          const clampedX = THREE.MathUtils.clamp(lx, -obs.halfW, obs.halfW);
+          const clampedZ = THREE.MathUtils.clamp(lz, -obs.halfD, obs.halfD);
+          const diffLx = lx - clampedX;
+          const diffLz = lz - clampedZ;
+          const distSq = diffLx * diffLx + diffLz * diffLz;
+
+          if (distSq < pCircleR * pCircleR) {
+            let sepLx = 0;
+            let sepLz = 0;
+            let push = 0;
+            if (distSq > 0.0001) {
+              const dist = Math.sqrt(distSq);
+              sepLx = diffLx / dist;
+              sepLz = diffLz / dist;
+              push = pCircleR - dist + 0.025;
+            } else {
+              const penX = obs.halfW - Math.abs(lx);
+              const penZ = obs.halfD - Math.abs(lz);
+              if (penX < penZ) {
+                sepLx = Math.sign(lx) || 1;
+                push = penX + pCircleR + 0.025;
+              } else {
+                sepLz = Math.sign(lz) || 1;
+                push = penZ + pCircleR + 0.025;
+              }
+            }
+            const nx = sepLx * obs.cos + sepLz * obs.sin;
+            const nz = -sepLx * obs.sin + sepLz * obs.cos;
+            this.carX += nx * push;
+            this.carZ += nz * push;
+
+            const vn = this.carSpeed * (fwdX * nx + fwdZ * nz);
+            if (vn < -1.25) {
+              const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
+              const sideSign = lateralDot >= 0 ? -1 : 1;
+              this.triggerImpactFeedback(
+                this.carSpeed,
+                sideSign,
+                sd.sample.zone,
+                `Зіткнення (${obs.label})`,
+                'ст. 124 КУпАП',
+                850,
+                10,
+              );
+            } else if (vn < 0) {
+              this.carSpeed *= 0.96;
+            }
           }
         }
       }
@@ -1153,61 +1200,66 @@ export class DrivingEngine {
       : this.road.groundHeightAt(this.carX, this.carZ);
     this.carY = THREE.MathUtils.damp(this.carY, targetY, 18, dt);
 
-    // Collisions with AI traffic (non-sticky separation + dynamic player size)
-    const pHalfL = (this.playerRig.chassisLength || 4.44) * 0.5;
-    const pHalfW = (this.playerRig.chassisWidth || 1.96) * 0.5;
+    // Collisions with AI traffic (tight multi-circle spine matching real fender contours + smooth bypass)
     for (const agent of this.trafficAgents) {
       const dx = this.carX - agent.x;
       const dz = this.carZ - agent.z;
-      const distSq = dx * dx + dz * dz;
-      const maxCheckR = agent.rig.length * 0.5 + pHalfL + 2.5;
-      if (distSq < maxCheckR * maxCheckR) {
-        const aFwdX = -Math.sin(agent.heading);
-        const aFwdZ = -Math.cos(agent.heading);
-        const aRightX = Math.cos(agent.heading);
-        const aRightZ = -Math.sin(agent.heading);
+      const maxCheckR = agent.rig.length * 0.5 + pHalfL + 1.2;
+      if (dx * dx + dz * dz >= maxCheckR * maxCheckR) continue;
 
-        const localZ = dx * aFwdX + dz * aFwdZ;
-        const localX = dx * aRightX + dz * aRightZ;
-        const minZ = agent.rig.length * 0.5 + pHalfL;
-        const minX = agent.rig.width * 0.5 + pHalfW;
+      const aFwdX = -Math.sin(agent.heading);
+      const aFwdZ = -Math.cos(agent.heading);
+      const aR = Math.max(0.74, agent.rig.width * 0.43);
+      const aHalfL = agent.rig.length * 0.5;
+      const aSpan = Math.max(0.35, aHalfL - aR * 0.92);
+      const aOffsets =
+        agent.rig.length > 6.5 ? [-aSpan, -aSpan * 0.34, aSpan * 0.34, aSpan] : [-aSpan, 0, aSpan];
 
-        if (Math.abs(localZ) < minZ && Math.abs(localX) < minX) {
-          const overlapX = minX - Math.abs(localX);
-          const overlapZ = minZ - Math.abs(localZ);
-          let sepX = 0;
-          let sepZ = 0;
-          if (overlapX < overlapZ) {
-            const sgn = Math.sign(localX) || 1;
-            const push = overlapX * 1.08 + 0.14;
-            sepX = aRightX * sgn;
-            sepZ = aRightZ * sgn;
-            this.carX += sepX * push;
-            this.carZ += sepZ * push;
-          } else {
-            const sgn = Math.sign(localZ) || 1;
-            const push = overlapZ * 1.08 + 0.14;
-            sepX = aFwdX * sgn;
-            sepZ = aFwdZ * sgn;
-            this.carX += sepX * push;
-            this.carZ += sepZ * push;
-          }
+      const minR = pCircleR + aR;
+      const minRSq = minR * minR;
 
-          const closingVel = -(this.carSpeed * (fwdX * sepX + fwdZ * sepZ));
-          if (closingVel > -0.15) {
-            const impactSpd = Math.abs(this.carSpeed) + Math.abs(agent.speed) * 0.4;
-            agent.speed = 0;
-            const lateralDot = (agent.x - this.carX) * rightX + (agent.z - this.carZ) * rightZ;
-            const sideSign = lateralDot >= 0 ? -1 : 1;
-            this.triggerImpactFeedback(
-              impactSpd,
-              sideSign,
-              sd.sample.zone,
-              'ДТП! Зіткнення з транспортом',
-              'ст. 124 КУпАП',
-              850,
-              10,
-            );
+      for (const pOff of spineOffsets) {
+        const px = this.carX + fwdX * pOff;
+        const pz = this.carZ + fwdZ * pOff;
+
+        for (const aOff of aOffsets) {
+          const ax = agent.x + aFwdX * aOff;
+          const az = agent.z + aFwdZ * aOff;
+          const cdx = px - ax;
+          const cdz = pz - az;
+          const dSq = cdx * cdx + cdz * cdz;
+          if (dSq < minRSq) {
+            const d = Math.sqrt(dSq) || 0.01;
+            const nx = cdx / d;
+            const nz = cdz / d;
+            const push = minR - d + 0.03;
+            this.carX += nx * push;
+            this.carZ += nz * push;
+
+            const relVn =
+              this.carSpeed * (fwdX * nx + fwdZ * nz) -
+              agent.speed * (aFwdX * nx + aFwdZ * nz);
+
+            if (relVn < -1.25) {
+              const impactSpd = Math.abs(this.carSpeed) + Math.abs(agent.speed) * 0.4;
+              agent.speed = 0;
+              agent.hitPauseTimer = 1.8;
+              const lateralDot = (agent.x - this.carX) * rightX + (agent.z - this.carZ) * rightZ;
+              const sideSign = lateralDot >= 0 ? -1 : 1;
+              this.triggerImpactFeedback(
+                impactSpd,
+                sideSign,
+                sd.sample.zone,
+                'ДТП! Зіткнення з транспортом',
+                'ст. 124 КУпАП',
+                850,
+                10,
+              );
+            } else if (relVn < 0) {
+              // Gentle grazing / sliding past — do not lock speed to zero
+              agent.hitPauseTimer = Math.max(agent.hitPauseTimer, 0.8);
+              this.carSpeed *= 0.96;
+            }
           }
         }
       }
@@ -1374,8 +1426,13 @@ export class DrivingEngine {
         a.isBraking = a.speed < 0.5;
       }
 
-      // Hard safety clamp so AI never overlaps a stopped car or the player
-      if (minGap <= stopGap) {
+      // Hard safety clamp & post-collision brief pause
+      if (a.hitPauseTimer > 0) {
+        a.hitPauseTimer = Math.max(0, a.hitPauseTimer - dt);
+        targetSpeed = 0;
+        a.speed = 0;
+        a.isBraking = true;
+      } else if (minGap <= stopGap) {
         a.speed = 0;
         a.isBraking = true;
       }

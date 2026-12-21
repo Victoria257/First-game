@@ -4,6 +4,7 @@ export type TransmissionMode = 'auto' | 'manual';
 export type ZoneType = 'city' | 'countryside';
 
 export type CarModelType =
+  | 'supercar'
   | 'sedan'
   | 'sport'
   | 'suv'

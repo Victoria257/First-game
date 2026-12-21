@@ -108,8 +108,14 @@ export function inferPedalCalibration(
   return { mode: 'zero_to_minus_one', restValue: restVal, invert: false };
 }
 
+interface HIDReportItemLike {
+  reportSize?: number;
+  reportCount?: number;
+}
+
 interface HIDReportInfoLike {
   reportId?: number;
+  items?: HIDReportItemLike[];
 }
 
 interface HIDCollectionInfoLike {
@@ -342,6 +348,15 @@ export class InputManager {
     return this.hidDevice.productName || `HID ${vid}:${pid}`;
   }
 
+  private getReportByteLength(rep: HIDReportInfoLike): number {
+    const bits = (rep.items ?? []).reduce(
+      (sum, item) => sum + (item.reportSize ?? 8) * (item.reportCount ?? 1),
+      0,
+    );
+    if (bits > 0) return Math.max(1, Math.ceil(bits / 8));
+    return rep.reportId === 0x60 ? 63 : 8;
+  }
+
   public async connectWebHidFfb(): Promise<{
     ok: boolean;
     deviceName: string | null;
@@ -382,26 +397,31 @@ export class InputManager {
 
       const collections = dev.collections ?? [];
       const hasPid = collections.some((c) => c.usagePage === 0x0f);
-      const outputReportCount = collections.reduce(
-        (acc, c) => acc + (c.outputReports?.length ?? 0),
-        0,
-      );
-
+      const outReports = collections.flatMap((c) => c.outputReports ?? []);
+      const hasTm60 = outReports.some((r) => r.reportId === 0x60);
       const devName = this.getWebHidDeviceName();
-      if (outputReportCount === 0) {
+
+      if (outReports.length === 0) {
         return {
           ok: true,
           deviceName: devName,
-          message: `Підключено ${devName}, але обраний HID-інтерфейс не має FFB-каналів виводу (Windows-драйвер DirectInput блокує FFB від браузера).`,
+          message: `Підключено ${devName}, але Windows не відкрив жодного вихідного FFB-каналу для браузера (DirectInput-драйвер Thrustmaster працює лише в нативних ПК-іграх).`,
         };
       }
 
+      if (hasPid || hasTm60) {
+        return {
+          ok: true,
+          deviceName: devName,
+          message: `Підключено ${devName} (знайдено FFB-канал: ${hasPid ? 'HID PID' : 'Thrustmaster 0x60'}). Натисніть «Перевірити віддачу руля».`,
+        };
+      }
+
+      const ids = outReports.map((r) => `0x${(r.reportId ?? 0).toString(16)}`).join(', ');
       return {
         ok: true,
         deviceName: devName,
-        message: hasPid
-          ? `Підключено ${devName} (HID PID FFB знайдено, звітів: ${outputReportCount}). Натисніть «Перевірити віддачу руля».`
-          : `Підключено ${devName} (вихідних HID-звітів: ${outputReportCount}). Натисніть «Перевірити віддачу руля».`,
+        message: `Підключено ${devName} (звіти ${ids}), але без каналу моторів (HID PID / 0x60). Драйвер Thrustmaster на Windows блокує FFB у браузері — у звичайних ПК-іграх використовується DirectInput.`,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -417,7 +437,7 @@ export class InputManager {
     strength: number,
     durationMs: number,
     dirSign: number,
-  ): Promise<{ sent: boolean; reason?: string }> {
+  ): Promise<{ sent: boolean; hasFfbChannel: boolean; summary?: string; reason?: string }> {
     let dev = this.hidDevice;
     const nav = navigator as NavigatorWithHID;
     if (!dev && nav.hid?.getDevices) {
@@ -433,7 +453,7 @@ export class InputManager {
     }
 
     if (!dev) {
-      return { sent: false, reason: 'no_hid' };
+      return { sent: false, hasFfbChannel: false, reason: 'no_hid' };
     }
 
     try {
@@ -442,7 +462,7 @@ export class InputManager {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      return { sent: false, reason: `open_failed:${msg}` };
+      return { sent: false, hasFfbChannel: false, reason: `open_failed:${msg}` };
     }
 
     const collections = dev.collections ?? [];
@@ -453,51 +473,72 @@ export class InputManager {
     ];
 
     if (outReports.length === 0) {
-      return { sent: false, reason: 'no_output_reports' };
+      return { sent: false, hasFfbChannel: false, reason: 'no_output_reports' };
     }
 
+    const hasPid = Boolean(pidCollection && (pidCollection.outputReports?.length ?? 0) > 0);
+    const hasTm60 = outReports.some((r) => r.reportId === 0x60);
+    const hasFfbChannel = hasPid || hasTm60;
+
     const sgn = dirSign >= 0 ? 1 : -1;
-    const mag = Math.round(Math.min(127, Math.max(24, strength * 127))) * sgn;
+    const mag = Math.round(Math.min(127, Math.max(28, strength * 127))) * sgn;
     const lo = mag & 0xff;
     const hi = (mag >> 8) & 0xff;
-    const gainByte = Math.round(Math.min(255, Math.max(80, strength * 255)));
+    const gainByte = Math.round(Math.min(255, Math.max(110, strength * 255)));
 
     let anySent = false;
     let lastError = '';
+    const sentDetails: string[] = [];
 
-    // Send HID PID / Thrustmaster short tactile impulse across detected output report IDs
     const triedIds = new Set<number>();
     for (const rep of outReports) {
       const rid = rep.reportId ?? 0;
       if (triedIds.has(rid)) continue;
       triedIds.add(rid);
 
-      try {
-        // Attempt compact PID Device Gain / Constant Force style payload
-        const payload =
-          rid === 0x0d || rid === 0x0a
-            ? new Uint8Array([gainByte])
-            : new Uint8Array([0x01, lo, hi, 0x00, 0x00, 0x00, 0x00]);
-        await dev.sendReport(rid, payload);
-        anySent = true;
+      const byteLen = this.getReportByteLength(rep);
+      const makeBuf = (bytes: number[]): Uint8Array<ArrayBuffer> => {
+        const buf = new Uint8Array(new ArrayBuffer(byteLen));
+        for (let k = 0; k < Math.min(bytes.length, byteLen); k++) {
+          buf[k] = bytes[k];
+        }
+        return buf;
+      };
 
-        // Release torque cleanly after pulse duration
-        window.setTimeout(() => {
-          const stopPayload =
+      try {
+        if (dev.vendorId === 0x044f && rid === 0x60) {
+          // Thrustmaster vendor FFB report 0x60 (gain + open + constant-force pulse)
+          await dev.sendReport(rid, makeBuf([0x43, gainByte]));
+          await dev.sendReport(rid, makeBuf([0x01, 0x05]));
+          await dev.sendReport(rid, makeBuf([0x00, 0x01, lo, hi, 0x00, 0x00]));
+          window.setTimeout(() => {
+            void dev?.sendReport(rid, makeBuf([0x00, 0x01, 0x00, 0x00, 0x00, 0x00])).catch(() => {});
+          }, durationMs);
+        } else {
+          const startBytes =
             rid === 0x0d || rid === 0x0a
-              ? new Uint8Array([0x00])
-              : new Uint8Array([0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-          void dev?.sendReport(rid, stopPayload).catch(() => {});
-        }, durationMs);
+              ? [gainByte]
+              : [0x01, lo, hi, 0x00, 0x00, 0x00, 0x00];
+          await dev.sendReport(rid, makeBuf(startBytes));
+          window.setTimeout(() => {
+            const stopBytes =
+              rid === 0x0d || rid === 0x0a
+                ? [0x00]
+                : [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+            void dev?.sendReport(rid, makeBuf(stopBytes)).catch(() => {});
+          }, durationMs);
+        }
+        anySent = true;
+        sentDetails.push(`0x${rid.toString(16)}(${byteLen}B)`);
       } catch (err) {
         lastError = err instanceof Error ? err.message : String(err);
       }
     }
 
     if (anySent) {
-      return { sent: true };
+      return { sent: true, hasFfbChannel, summary: sentDetails.join(', ') };
     }
-    return { sent: false, reason: lastError || 'blocked_by_os_driver' };
+    return { sent: false, hasFfbChannel, reason: lastError || 'blocked_by_os_driver' };
   }
 
   public async triggerForceFeedbackDetailed(
@@ -512,10 +553,18 @@ export class InputManager {
     // 1. Try direct WebHID Force Feedback first (needed for Thrustmaster T248 / steering wheels)
     const hidRes = await this.trySendWebHidPulse(sVal, durationMs, dirSign);
     if (hidRes.sent) {
+      const devLabel = this.getWebHidDeviceName() ?? 'B696';
+      if (hidRes.hasFfbChannel) {
+        return {
+          ok: true,
+          method: 'webhid',
+          message: `Імпульс (${hidRes.summary}) надіслано на ${devLabel}. Якщо фізичний руль мовчить — Windows блокує мотори (DirectInput), адже в браузерах на Windows Thrustmaster FFB не передається без окремого ПК-драйвера/мосту.`,
+        };
+      }
       return {
-        ok: true,
-        method: 'webhid',
-        message: `Сигнал віддачі (WebHID) надіслано на ${this.getWebHidDeviceName() ?? 'руль'}!`,
+        ok: false,
+        method: 'none',
+        message: `${devLabel} приймає лише загальний звіт (${hidRes.summary}) без FFB-каналу моторів. На Windows драйвер Thrustmaster блокує віддачу для браузера Chrome (на відміну від нативних ПК-ігор через DirectInput).`,
       };
     }
 
