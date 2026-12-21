@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type {
   CameraMode,
+  CarCustomization,
   DrivingTelemetry,
   InstructorNotice,
   TimeOfDay,
@@ -16,6 +17,7 @@ import { createRoadTextures } from './textures';
 import {
   createPlayerVehicle,
   createTrafficVehicle,
+  DEFAULT_CAR_CUSTOMIZATION,
   type PlayerVehicleRig,
   type TrafficVehicleKind,
   type TrafficVehicleRig,
@@ -53,6 +55,10 @@ export class DrivingEngine {
   private onNotice: (n: InstructorNotice) => void;
   private onContextLostChange?: (lost: boolean) => void;
   private onCameraChange?: (cam: CameraMode) => void;
+  private onTimeOfDayChange?: (tod: TimeOfDay) => void;
+  private onTransmissionChange?: (tr: TransmissionMode) => void;
+  private onMirrorsChange?: (enabled: boolean) => void;
+  private onToggleMute?: () => void;
 
   private renderer!: THREE.WebGLRenderer;
   private scene!: THREE.Scene;
@@ -60,7 +66,22 @@ export class DrivingEngine {
   private road!: RoadNetwork;
   private world!: WorldEnvironment;
   private playerRig!: PlayerVehicleRig;
+  private carCustomization: CarCustomization = { ...DEFAULT_CAR_CUSTOMIZATION };
   private trafficAgents: TrafficAgent[] = [];
+
+  // Rearview mirrors (left, center, right)
+  private mirrorsEnabled = true;
+  private hudActive = false;
+  private mirrorFrameCounter = 0;
+  private mirrorLeftCam!: THREE.PerspectiveCamera;
+  private mirrorCenterCam!: THREE.PerspectiveCamera;
+  private mirrorRightCam!: THREE.PerspectiveCamera;
+  private mirrorLeftRT!: THREE.WebGLRenderTarget;
+  private mirrorCenterRT!: THREE.WebGLRenderTarget;
+  private mirrorRightRT!: THREE.WebGLRenderTarget;
+  private mirrorBlitScene!: THREE.Scene;
+  private mirrorBlitCam!: THREE.OrthographicCamera;
+  private mirrorBlitMat!: THREE.MeshBasicMaterial;
 
   private isSoftwareGl = false;
   private frameId = 0;
@@ -130,18 +151,30 @@ export class DrivingEngine {
     container: HTMLElement;
     input: InputManager;
     audio: AudioEngine;
+    initialCarCustomization?: CarCustomization;
     onTelemetry: (t: DrivingTelemetry) => void;
     onNotice: (n: InstructorNotice) => void;
     onContextLostChange?: (lost: boolean) => void;
     onCameraChange?: (cam: CameraMode) => void;
+    onTimeOfDayChange?: (tod: TimeOfDay) => void;
+    onTransmissionChange?: (tr: TransmissionMode) => void;
+    onMirrorsChange?: (enabled: boolean) => void;
+    onToggleMute?: () => void;
   }) {
     this.container = opts.container;
     this.input = opts.input;
     this.audio = opts.audio;
+    if (opts.initialCarCustomization) {
+      this.carCustomization = { ...opts.initialCarCustomization };
+    }
     this.onTelemetry = opts.onTelemetry;
     this.onNotice = opts.onNotice;
     this.onContextLostChange = opts.onContextLostChange;
     this.onCameraChange = opts.onCameraChange;
+    this.onTimeOfDayChange = opts.onTimeOfDayChange;
+    this.onTransmissionChange = opts.onTransmissionChange;
+    this.onMirrorsChange = opts.onMirrorsChange;
+    this.onToggleMute = opts.onToggleMute;
 
     this.onResizeBound = this.handleResize.bind(this);
     this.onContextLostBound = (e: Event) => {
@@ -195,6 +228,46 @@ export class DrivingEngine {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(64, width / height, 0.12, 950);
 
+    // Initialize Rearview Mirror cameras & render targets
+    const rtOpts: THREE.RenderTargetOptions = {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+    };
+    this.mirrorCenterCam = new THREE.PerspectiveCamera(62, 240 / 76, 0.3, 420);
+    this.mirrorLeftCam = new THREE.PerspectiveCamera(54, 122 / 66, 0.3, 320);
+    this.mirrorRightCam = new THREE.PerspectiveCamera(54, 122 / 66, 0.3, 320);
+    this.mirrorCenterRT = new THREE.WebGLRenderTarget(
+      this.isSoftwareGl ? 240 : 360,
+      this.isSoftwareGl ? 76 : 114,
+      rtOpts,
+    );
+    this.mirrorLeftRT = new THREE.WebGLRenderTarget(
+      this.isSoftwareGl ? 120 : 196,
+      this.isSoftwareGl ? 66 : 106,
+      rtOpts,
+    );
+    this.mirrorRightRT = new THREE.WebGLRenderTarget(
+      this.isSoftwareGl ? 120 : 196,
+      this.isSoftwareGl ? 66 : 106,
+      rtOpts,
+    );
+
+    const blitQuadGeo = new THREE.PlaneGeometry(2, 2);
+    const uvAttr = blitQuadGeo.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < uvAttr.count; i++) {
+      uvAttr.setX(i, 1 - uvAttr.getX(i)); // Horizontal mirror flip
+    }
+    uvAttr.needsUpdate = true;
+    this.mirrorBlitMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      depthTest: false,
+      depthWrite: false,
+    });
+    this.mirrorBlitScene = new THREE.Scene();
+    this.mirrorBlitScene.add(new THREE.Mesh(blitQuadGeo, this.mirrorBlitMat));
+    this.mirrorBlitCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
     this.road = new RoadNetwork();
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const textures = createRoadTextures(maxAniso);
@@ -202,7 +275,7 @@ export class DrivingEngine {
     this.world = buildWorld(this.scene, this.renderer, this.road, textures, this.isSoftwareGl);
 
     // Player car
-    this.playerRig = createPlayerVehicle();
+    this.playerRig = createPlayerVehicle(this.carCustomization);
     this.scene.add(this.playerRig.root);
 
     // Spawn AI traffic
@@ -309,6 +382,39 @@ export class DrivingEngine {
     if (paused) {
       this.audio.update(800, 0, 0, false);
     }
+  }
+
+  public setHudActive(active: boolean): void {
+    this.hudActive = active;
+  }
+
+  public setMirrorsEnabled(enabled: boolean): void {
+    this.mirrorsEnabled = enabled;
+    this.onMirrorsChange?.(enabled);
+  }
+
+  public setCarCustomization(custom: CarCustomization): void {
+    this.carCustomization = { ...custom };
+    if (!this.scene || !this.playerRig) return;
+
+    const oldRoot = this.playerRig.root;
+    this.scene.remove(oldRoot);
+    oldRoot.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material.dispose();
+        }
+      }
+    });
+
+    this.playerRig = createPlayerVehicle(this.carCustomization);
+    this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
+    this.playerRig.root.rotation.set(0, this.carHeading, 0);
+    this.scene.add(this.playerRig.root);
+    this.setHeadlights(this.headlights);
   }
 
   public setCameraMode(mode: CameraMode): void {
@@ -467,7 +573,7 @@ export class DrivingEngine {
     const dt = Math.min(rawDelta, 0.05);
 
     this.stepSimulation(dt);
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -475,6 +581,120 @@ export class DrivingEngine {
       this.frameId = requestAnimationFrame(this.tick);
     }
   };
+
+  private renderFrame(): void {
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    const showMirrors = this.mirrorsEnabled && this.hudActive && !this.paused;
+
+    if (showMirrors) {
+      const fwdX = -Math.sin(this.carHeading);
+      const fwdZ = -Math.cos(this.carHeading);
+      const rightX = Math.cos(this.carHeading);
+      const rightZ = -Math.sin(this.carHeading);
+      const wideScreen = w >= 1120;
+
+      this.mirrorFrameCounter++;
+      const renderAll = !this.isSoftwareGl;
+
+      // Update Center rearview camera (behind roof line looking straight back)
+      if (renderAll || this.mirrorFrameCounter % 2 === 0) {
+        this.mirrorCenterCam.position.set(
+          this.carX - fwdX * 1.45,
+          this.carY + 1.56,
+          this.carZ - fwdZ * 1.45,
+        );
+        this.mirrorCenterCam.lookAt(
+          this.carX - fwdX * 48,
+          this.carY + 1.05,
+          this.carZ - fwdZ * 48,
+        );
+        this.renderer.setRenderTarget(this.mirrorCenterRT);
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.mirrorCenterCam);
+      }
+
+      if (wideScreen && (renderAll || this.mirrorFrameCounter % 3 === 1)) {
+        this.mirrorLeftCam.position.set(
+          this.carX - rightX * 1.12 - fwdX * 0.45,
+          this.carY + 1.02,
+          this.carZ - rightZ * 1.12 - fwdZ * 0.45,
+        );
+        this.mirrorLeftCam.lookAt(
+          this.carX - rightX * 4.8 - fwdX * 36,
+          this.carY + 0.85,
+          this.carZ - rightZ * 4.8 - fwdZ * 36,
+        );
+        this.renderer.setRenderTarget(this.mirrorLeftRT);
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.mirrorLeftCam);
+      }
+
+      if (wideScreen && (renderAll || this.mirrorFrameCounter % 3 === 2)) {
+        this.mirrorRightCam.position.set(
+          this.carX + rightX * 1.12 - fwdX * 0.45,
+          this.carY + 1.02,
+          this.carZ + rightZ * 1.12 - fwdZ * 0.45,
+        );
+        this.mirrorRightCam.lookAt(
+          this.carX + rightX * 4.8 - fwdX * 36,
+          this.carY + 0.85,
+          this.carZ + rightZ * 4.8 - fwdZ * 36,
+        );
+        this.renderer.setRenderTarget(this.mirrorRightRT);
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.mirrorRightCam);
+      }
+
+      this.renderer.setRenderTarget(null);
+    }
+
+    // Main camera render
+    this.renderer.setScissorTest(false);
+    this.renderer.setViewport(0, 0, w, h);
+    this.renderer.render(this.scene, this.camera);
+
+    // Blit rearview mirrors on top-center matching CockpitHud frames
+    if (showMirrors) {
+      this.renderer.autoClear = false;
+      this.renderer.setScissorTest(true);
+
+      const blitMirror = (
+        rt: THREE.WebGLRenderTarget,
+        cssX: number,
+        cssTop: number,
+        cssW: number,
+        cssH: number,
+      ) => {
+        const glY = h - cssTop - cssH;
+        this.renderer.setViewport(cssX, glY, cssW, cssH);
+        this.renderer.setScissor(cssX, glY, cssW, cssH);
+        this.mirrorBlitMat.map = rt.texture;
+        this.renderer.clearDepth();
+        this.renderer.render(this.mirrorBlitScene, this.mirrorBlitCam);
+      };
+
+      if (w >= 1120) {
+        const centerW = 240;
+        const centerH = 76;
+        const sideW = 122;
+        const sideH = 66;
+        const centerX = Math.round((w - centerW) * 0.5);
+        blitMirror(this.mirrorLeftRT, centerX - sideW - 10, 19, sideW, sideH);
+        blitMirror(this.mirrorCenterRT, centerX, 14, centerW, centerH);
+        blitMirror(this.mirrorRightRT, centerX + centerW + 10, 19, sideW, sideH);
+      } else {
+        const centerW = 216;
+        const centerH = 68;
+        const centerX = Math.round((w - centerW) * 0.5);
+        blitMirror(this.mirrorCenterRT, centerX, 14, centerW, centerH);
+      }
+
+      this.renderer.setScissorTest(false);
+      this.renderer.setViewport(0, 0, w, h);
+      this.renderer.autoClear = true;
+    }
+  }
 
   private stepSimulation(dt: number): void {
     this.elapsedSimSec += dt;
@@ -491,10 +711,34 @@ export class DrivingEngine {
       if (events.toggleLeftBlinker) this.toggleLeftBlinker();
       if (events.toggleRightBlinker) this.toggleRightBlinker();
       if (events.toggleHeadlights) this.setHeadlights(!this.headlights);
-      if (events.cycleCamera) {
-        const order: CameraMode[] = ['cockpit', 'hood', 'chase'];
+      if (events.toggleMirrors) {
+        const nextMirrors = !this.mirrorsEnabled;
+        this.setMirrorsEnabled(nextMirrors);
+        this.emitNotice(
+          nextMirrors ? 'Дзеркала заднього виду увімкнено' : 'Дзеркала заднього виду вимкнено',
+          'info',
+        );
+      }
+      if (events.setCamera) {
+        this.setCameraMode(events.setCamera);
+      } else if (events.cycleCamera) {
+        const order: CameraMode[] = ['cockpit', 'hood', 'chase', 'topdown'];
         const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
         this.setCameraMode(next);
+      }
+      if (events.cycleTimeOfDay) {
+        const order: TimeOfDay[] = ['day', 'sunset', 'night'];
+        const nextTod = order[(order.indexOf(this.timeOfDay) + 1) % order.length];
+        this.setTimeOfDay(nextTod);
+        this.onTimeOfDayChange?.(nextTod);
+      }
+      if (events.toggleTransmission) {
+        const nextTr: TransmissionMode = this.transmission === 'auto' ? 'manual' : 'auto';
+        this.setTransmission(nextTr);
+        this.onTransmissionChange?.(nextTr);
+      }
+      if (events.toggleMute) {
+        this.onToggleMute?.();
       }
       if (events.resetCar) {
         this.resetPlayerCar();
@@ -592,20 +836,33 @@ export class DrivingEngine {
     }
 
     // Engine & braking longitudinal acceleration
+    // Pressing gas harder directly increases both acceleration AND target speed up to maxSpeedKmh
+    const maxSpeedKmhCfg = THREE.MathUtils.clamp(this.input.config.maxSpeedKmh || 140, 40, 220);
+    const maxSpeedMs = maxSpeedKmhCfg / 3.6;
+
     let accel = 0;
     if (this.gearIndex === 0) {
       // Reverse
-      accel -= effectiveThrottle * 5.2;
-      if (this.carSpeed < -8.5) accel += 4.5; // Limit reverse speed ~30 km/h
+      accel -= effectiveThrottle * 5.4;
+      if (this.carSpeed < -8.5) accel += 4.5;
       if (effectiveBrake > 0) accel += Math.min(absSpeed * 6, effectiveBrake * 14);
     } else {
       const ratio = GEAR_RATIOS[this.gearIndex - 1] ?? 1.0;
-      const engineForce = effectiveThrottle * (3.15 * ratio);
-      accel += Math.min(8.2, engineForce);
+      if (effectiveThrottle > 0.015) {
+        const targetCruiseMs = Math.pow(effectiveThrottle, 0.88) * maxSpeedMs;
+        if (this.carSpeed < targetCruiseMs) {
+          const speedGap = Math.max(0.2, (targetCruiseMs - this.carSpeed) / Math.max(5, maxSpeedMs));
+          const baseForce = effectiveThrottle * (2.6 + ratio * 1.45) + speedGap * effectiveThrottle * 4.2;
+          accel += Math.min(10.5, baseForce);
+        } else {
+          // Gentle engine braking above the throttle pedal's cruise speed
+          accel -= Math.min(2.6, (this.carSpeed - targetCruiseMs) * 0.85);
+        }
+      }
 
       // Braking
       if (effectiveBrake > 0) {
-        const brakeDecel = effectiveBrake * 13.8;
+        const brakeDecel = effectiveBrake * 14.5;
         if (this.carSpeed > 0.1) accel -= brakeDecel;
         else if (this.carSpeed < -0.1) accel += brakeDecel;
       }
@@ -619,7 +876,7 @@ export class DrivingEngine {
     }
 
     // Rolling resistance + aerodynamic drag + engine braking
-    const drag = 0.0018 * this.carSpeed * absSpeed + 0.34 * this.carSpeed;
+    const drag = 0.0014 * this.carSpeed * absSpeed + 0.26 * this.carSpeed;
     accel -= drag;
 
     this.carSpeed += accel * dt;
@@ -630,8 +887,7 @@ export class DrivingEngine {
     ) {
       this.carSpeed = 0;
     }
-    // Top speed cap ~145 km/h (40 m/s)
-    this.carSpeed = Math.max(-9.5, Math.min(40.5, this.carSpeed));
+    this.carSpeed = Math.max(-9.5, Math.min(maxSpeedMs, this.carSpeed));
 
     // Calculate RPM
     const gearRatio = this.gearIndex === 0 ? 3.5 : GEAR_RATIOS[this.gearIndex - 1];
@@ -840,7 +1096,8 @@ export class DrivingEngine {
     }
 
     // Visual wheel rotation & steering wheel spin (includes physical kickback!)
-    this.wheelSpinAngle += (this.carSpeed / 0.34) * dt;
+    const wRadius = this.playerRig.wheelRadius || 0.34;
+    this.wheelSpinAngle += (this.carSpeed / wRadius) * dt;
     for (const w of this.playerRig.wheels) {
       w.rotation.x = -this.wheelSpinAngle;
     }
@@ -1169,6 +1426,26 @@ export class DrivingEngine {
       const targetFov = 65 + Math.min(8, (speedKmh / 120) * 8);
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
+    } else if (this.cameraMode === 'topdown') {
+      // Overhead / bird's-eye view
+      const heightOffset = 24 + Math.min(8, (speedKmh / 120) * 8);
+      _camPosTarget.set(
+        this.carX - fwdX * 4.5,
+        this.carY + heightOffset,
+        this.carZ - fwdZ * 4.5,
+      );
+      _camLookTarget.set(
+        this.carX + fwdX * 7.5,
+        this.carY,
+        this.carZ + fwdZ * 7.5,
+      );
+      const dampLambda = dt > 1 ? 100 : 8;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camPosTarget.x, dampLambda, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camPosTarget.y, dampLambda, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPosTarget.z, dampLambda, dt);
+      this.camera.lookAt(_camLookTarget);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 58, 6, dt);
+      this.camera.updateProjectionMatrix();
     } else {
       // Smooth third-person chase cam
       const chaseDist = 5.9 + Math.min(1.1, (speedKmh / 110) * 1.1);
@@ -1224,9 +1501,11 @@ export class DrivingEngine {
       brake: inputState.brake,
       zone: sample.zone,
       speedLimitKmh: sample.speedLimitKmh,
+      maxSpeedKmh: this.input.config.maxSpeedKmh || 140,
       leftBlinker: this.leftBlinker,
       rightBlinker: this.rightBlinker,
       headlights: this.headlights,
+      mirrorsEnabled: this.mirrorsEnabled,
       distanceKm: Number((this.distanceMeters / 1000).toFixed(2)),
       score: this.score,
       violationsCount: this.violationsCount,
@@ -1277,6 +1556,16 @@ export class DrivingEngine {
         }
       }
     });
+    this.mirrorBlitScene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
+    this.mirrorLeftRT.dispose();
+    this.mirrorCenterRT.dispose();
+    this.mirrorRightRT.dispose();
 
     this.world.dispose();
     this.renderer.dispose();

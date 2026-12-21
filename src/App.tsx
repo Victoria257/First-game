@@ -1,17 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 import { CarFront, Play, Sliders } from 'lucide-react';
 import { CockpitHud } from './components/CockpitHud';
-import { SteeringWheelModal } from './components/SteeringWheelModal';
+import { SteeringWheelModal, type ModalTab } from './components/SteeringWheelModal';
 import { AudioEngine } from './sim/audioEngine';
 import { DrivingEngine } from './sim/drivingEngine';
 import { InputManager } from './sim/inputManager';
+import { DEFAULT_CAR_CUSTOMIZATION } from './sim/vehicleModels';
 import type {
   CameraMode,
+  CarCustomization,
   DrivingTelemetry,
   InstructorNotice,
   TimeOfDay,
   TransmissionMode,
 } from './types/sim';
+
+const CAR_STORAGE_KEY = 'avtotrenazher_car_custom_v1';
+
+function loadCarCustomization(): CarCustomization {
+  try {
+    const raw = localStorage.getItem(CAR_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_CAR_CUSTOMIZATION };
+    return { ...DEFAULT_CAR_CUSTOMIZATION, ...JSON.parse(raw) };
+  } catch {
+    return { ...DEFAULT_CAR_CUSTOMIZATION };
+  }
+}
 
 const INITIAL_TELEMETRY: DrivingTelemetry = {
   speedKmh: 0,
@@ -22,9 +36,11 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   brake: 0,
   zone: 'city',
   speedLimitKmh: 50,
+  maxSpeedKmh: 140,
   leftBlinker: false,
   rightBlinker: false,
   headlights: false,
+  mirrorsEnabled: true,
   distanceKm: 0,
   score: 100,
   violationsCount: 0,
@@ -51,6 +67,7 @@ export default function App() {
 
   const [started, setStarted] = useState(false);
   const [wheelModalOpen, setWheelModalOpen] = useState(false);
+  const [modalTab, setModalTab] = useState<ModalTab>('wheel');
   const [contextLost, setContextLost] = useState(false);
 
   const [telemetry, setTelemetry] = useState<DrivingTelemetry>(INITIAL_TELEMETRY);
@@ -62,7 +79,9 @@ export default function App() {
   const [cameraMode, setCameraMode] = useState<CameraMode>('cockpit');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
   const [transmission, setTransmission] = useState<TransmissionMode>('auto');
+  const [mirrorsEnabled, setMirrorsEnabled] = useState(true);
   const [muted, setMuted] = useState(false);
+  const [carCustomization, setCarCustomization] = useState<CarCustomization>(loadCarCustomization);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -73,16 +92,29 @@ export default function App() {
     inputRef.current = input;
     audioRef.current = audio;
 
+    const initialCar = loadCarCustomization();
+
     const engine = new DrivingEngine({
       container,
       input,
       audio,
+      initialCarCustomization: initialCar,
       onTelemetry: (t) => setTelemetry(t),
       onNotice: (n) => {
         setNotices((prev) => [...prev.slice(-3), n]);
       },
       onContextLostChange: (lost) => setContextLost(lost),
       onCameraChange: (cam) => setCameraMode(cam),
+      onTimeOfDayChange: (tod) => setTimeOfDay(tod),
+      onTransmissionChange: (tr) => setTransmission(tr),
+      onMirrorsChange: (en) => setMirrorsEnabled(en),
+      onToggleMute: () => {
+        setMuted((prev) => {
+          const next = !prev;
+          audio.setMuted(next);
+          return next;
+        });
+      },
     });
 
     engineRef.current = engine;
@@ -108,9 +140,10 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [notices.length]);
 
-  // Keep engine paused when start overlay or wheel modal is open
+  // Keep engine paused when start overlay or wheel modal is open, and sync mirror visibility
   useEffect(() => {
     engineRef.current?.setPaused(!started || wheelModalOpen);
+    engineRef.current?.setHudActive(started && !wheelModalOpen);
   }, [started, wheelModalOpen]);
 
   const handleStartDrive = () => {
@@ -133,10 +166,32 @@ export default function App() {
     engineRef.current?.setTransmission(tr);
   };
 
+  const handleToggleMirrors = () => {
+    const next = !mirrorsEnabled;
+    setMirrorsEnabled(next);
+    engineRef.current?.setMirrorsEnabled(next);
+  };
+
   const handleToggleMute = () => {
     const next = !muted;
     setMuted(next);
     audioRef.current?.setMuted(next);
+  };
+
+  const handleCarCustomizationChange = (next: CarCustomization) => {
+    setCarCustomization(next);
+    try {
+      localStorage.setItem(CAR_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore quota errors
+    }
+    engineRef.current?.setCarCustomization(next);
+  };
+
+  const openModal = (tab: ModalTab = 'wheel') => {
+    audioRef.current?.init();
+    setModalTab(tab);
+    setWheelModalOpen(true);
   };
 
   return (
@@ -145,7 +200,7 @@ export default function App() {
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
       {/* Active Driving HUD */}
-      {started && (
+      {started && !wheelModalOpen && (
         <CockpitHud
           telemetry={telemetry}
           notices={notices}
@@ -153,15 +208,17 @@ export default function App() {
           cameraMode={cameraMode}
           timeOfDay={timeOfDay}
           transmission={transmission}
+          mirrorsEnabled={mirrorsEnabled}
           muted={muted}
           onCameraChange={handleCameraChange}
           onTimeChange={handleTimeChange}
           onTransmissionChange={handleTransmissionChange}
+          onToggleMirrors={handleToggleMirrors}
           onToggleMute={handleToggleMute}
           onToggleHeadlights={() => engineRef.current?.setHeadlights(!telemetry.headlights)}
           onToggleLeftBlinker={() => engineRef.current?.toggleLeftBlinker()}
           onToggleRightBlinker={() => engineRef.current?.toggleRightBlinker()}
-          onOpenWheelSetup={() => setWheelModalOpen(true)}
+          onOpenWheelSetup={(tab) => openModal(tab ?? 'wheel')}
           onResetCar={() => engineRef.current?.resetPlayerCar()}
           onClearFines={() => engineRef.current?.clearFines()}
         />
@@ -185,7 +242,7 @@ export default function App() {
             <p className="mt-3 text-sm leading-relaxed text-zinc-300">
               Кільцевий маршрут із міською вулицею (ліміт 50 км/год, перехрестя зі світлофорами та
               зебрами) і заміською трасою (90 км/год) з попутним і зустрічним трафіком. Підтримує
-              комп&apos;ютерний руль з педалями, мишу або клавіатуру.
+              комп&apos;ютерний руль з педалями, вибір авто, дзеркала заднього виду та табло штрафів.
             </p>
 
             {/* Quick Wheel Connection Status */}
@@ -215,25 +272,42 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => {
-                  audioRef.current?.init();
-                  setWheelModalOpen(true);
-                }}
-                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-5 py-3 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+                onClick={() => openModal('wheel')}
+                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
               >
                 <Sliders className="h-4 w-4 text-amber-400" />
                 <span>Налаштувати руль і педалі</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openModal('car')}
+                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <CarFront className="h-4 w-4 text-amber-400" />
+                <span>Авто, колір і колеса</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Steering Wheel Calibration Modal */}
+      {/* Steering Wheel Calibration, Button Binding & Car Customization Modal */}
       {inputRef.current && (
         <SteeringWheelModal
           open={wheelModalOpen}
+          initialTab={modalTab}
           inputManager={inputRef.current}
+          carCustomization={carCustomization}
+          cameraMode={cameraMode}
+          timeOfDay={timeOfDay}
+          transmission={transmission}
+          mirrorsEnabled={mirrorsEnabled}
+          onChangeCarCustomization={handleCarCustomizationChange}
+          onCameraChange={handleCameraChange}
+          onTimeChange={handleTimeChange}
+          onTransmissionChange={handleTransmissionChange}
+          onToggleMirrors={handleToggleMirrors}
           onClose={() => setWheelModalOpen(false)}
         />
       )}

@@ -48,12 +48,12 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     const pL = sample.pos.clone().addScaledVector(sample.right, -ROAD_HALF_WIDTH);
     const pR = sample.pos.clone().addScaledVector(sample.right, ROAD_HALF_WIDTH);
 
-    positions.push(pL.x, pL.y + 0.08, pL.z);
-    positions.push(pR.x, pR.y + 0.08, pR.z);
+    positions.push(pL.x, pL.y + 0.1, pL.z);
+    positions.push(pR.x, pR.y + 0.1, pR.z);
 
     normals.push(0, 1, 0, 0, 1, 0);
 
-    const vCoord = (i / N) * (road.totalLength / 14);
+    const vCoord = (i / N) * (road.totalLength / 11);
     uvs.push(0, vCoord, 1, vCoord);
   }
 
@@ -63,7 +63,7 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     const c = a + 2;
     const d = a + 3;
     const target = road.samples[i].zone === 'city' ? cityIndices : highwayIndices;
-    target.push(a, c, b, b, c, d);
+    target.push(a, b, c, b, d, c);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -80,6 +80,7 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     map: textures.asphaltCity,
     roughness: 0.84,
     metalness: 0.05,
+    side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -88,6 +89,7 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     map: textures.asphaltHighway,
     roughness: 0.86,
     metalness: 0.04,
+    side: THREE.DoubleSide,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
@@ -124,9 +126,9 @@ function buildHighwayShoulders(road: RoadNetwork): THREE.Mesh {
       const c = a + 2;
       const d = a + 3;
       if (sideSign > 0) {
-        indices.push(a, c, b, b, c, d);
-      } else {
         indices.push(a, b, c, b, d, c);
+      } else {
+        indices.push(a, c, b, b, c, d);
       }
     }
   };
@@ -144,6 +146,7 @@ function buildHighwayShoulders(road: RoadNetwork): THREE.Mesh {
     color: 0x57534e,
     roughness: 0.95,
     metalness: 0.0,
+    side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -189,9 +192,9 @@ function buildSidewalks(road: RoadNetwork, textures: RoadTextures): THREE.Mesh {
       const c = a + 2;
       const d = a + 3;
       if (sideSign > 0) {
-        indices.push(a, c, b, b, c, d);
-      } else {
         indices.push(a, b, c, b, d, c);
+      } else {
+        indices.push(a, c, b, b, c, d);
       }
     }
   };
@@ -209,6 +212,7 @@ function buildSidewalks(road: RoadNetwork, textures: RoadTextures): THREE.Mesh {
     map: textures.sidewalk,
     roughness: 0.9,
     metalness: 0.02,
+    side: THREE.DoubleSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
@@ -216,7 +220,7 @@ function buildSidewalks(road: RoadNetwork, textures: RoadTextures): THREE.Mesh {
 }
 
 function buildTerrain(road: RoadNetwork, textures: RoadTextures): THREE.Mesh {
-  const geo = new THREE.PlaneGeometry(1600, 1300, 135, 110);
+  const geo = new THREE.PlaneGeometry(1600, 1300, 200, 165);
   geo.rotateX(-Math.PI / 2);
 
   const pos = geo.attributes.position;
@@ -523,7 +527,7 @@ export function buildWorld(
     const crossGeo = new THREE.PlaneGeometry(10, 190);
     crossGeo.rotateX(-Math.PI / 2);
     const crossMesh = new THREE.Mesh(crossGeo, crossStreetMat);
-    crossMesh.position.set(tl.pos.x, tl.pos.y + 0.072, tl.pos.z);
+    crossMesh.position.set(tl.pos.x, tl.pos.y + 0.092, tl.pos.z);
     crossMesh.rotation.y = Math.atan2(-tl.tangent.x, -tl.tangent.z);
     crossMesh.receiveShadow = true;
     scene.add(crossMesh);
@@ -551,7 +555,7 @@ export function buildWorld(
     const cw = new THREE.Mesh(new THREE.PlaneGeometry(9.2, 3.6), crossMat);
     cw.rotation.x = -Math.PI / 2;
     cw.rotation.z = -Math.atan2(sample.tangent.x, sample.tangent.z);
-    cw.position.copy(sample.pos).setY(sample.pos.y + 0.095);
+    cw.position.copy(sample.pos).setY(sample.pos.y + 0.118);
     scene.add(cw);
   }
 
@@ -561,7 +565,7 @@ export function buildWorld(
     lineFwd.rotation.x = -Math.PI / 2;
     lineFwd.rotation.z = -Math.atan2(sFwd.tangent.x, sFwd.tangent.z);
     lineFwd.position.copy(sFwd.pos).addScaledVector(sFwd.right, 2.25);
-    lineFwd.position.y += 0.098;
+    lineFwd.position.y += 0.122;
     scene.add(lineFwd);
 
     const sOpp = road.getSampleAtS(tl.oppStopLineS);
@@ -569,7 +573,7 @@ export function buildWorld(
     lineOpp.rotation.x = -Math.PI / 2;
     lineOpp.rotation.z = -Math.atan2(sOpp.tangent.x, sOpp.tangent.z);
     lineOpp.position.copy(sOpp.pos).addScaledVector(sOpp.right, -2.25);
-    lineOpp.position.y += 0.098;
+    lineOpp.position.y += 0.122;
     scene.add(lineOpp);
   }
 

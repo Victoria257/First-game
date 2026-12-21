@@ -13,12 +13,20 @@ export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
   { value: 'leftBlinker', label: 'Лівий поворотник' },
   { value: 'rightBlinker', label: 'Правий поворотник' },
   { value: 'headlights', label: 'Фари (увімкн./вимкн.)' },
-  { value: 'camera', label: 'Зміна камери' },
+  { value: 'toggleMirrors', label: 'Дзеркала заднього виду (вкл/викл)' },
+  { value: 'camera', label: 'Перемикати вид камери (по колу)' },
+  { value: 'cameraCockpit', label: 'Вид: Зсередини (Кабіна)' },
+  { value: 'cameraHood', label: 'Вид: Капот' },
+  { value: 'cameraChase', label: 'Вид: Зовні (За авто)' },
+  { value: 'cameraTopDown', label: 'Вид: Зверху' },
+  { value: 'cycleTimeOfDay', label: 'Час доби (День / Вечір / Ніч)' },
+  { value: 'toggleTransmission', label: 'Коробка передач (Автомат / Ручна)' },
+  { value: 'toggleMute', label: 'Звук (увімкн./вимкн.)' },
   { value: 'horn', label: 'Клаксон' },
   { value: 'handbrake', label: 'Ручне гальмо' },
   { value: 'gearUp', label: 'Передача + / Вперед (D)' },
   { value: 'gearDown', label: 'Передача - / Задній хід (R)' },
-  { value: 'resetCar', label: 'Повернути авто на смугу' },
+  { value: 'resetCar', label: 'Повернути авто на старт' },
 ];
 
 export const DEFAULT_BUTTON_BINDINGS: Record<number, WheelCommand> = {
@@ -31,6 +39,9 @@ export const DEFAULT_BUTTON_BINDINGS: Record<number, WheelCommand> = {
   6: 'gearDown', // - / View
   7: 'gearUp', // + / Menu
   8: 'resetCar', // Додаткова кнопка повернення
+  9: 'toggleMirrors', // Дзеркала заднього виду
+  10: 'cycleTimeOfDay', // Час доби
+  11: 'toggleTransmission', // Автомат / Ручна КП
 };
 
 export const DEFAULT_WHEEL_CONFIG: WheelCalibrationConfig = {
@@ -41,6 +52,7 @@ export const DEFAULT_WHEEL_CONFIG: WheelCalibrationConfig = {
   steerDeadzone: 0.03,
   steerLinearity: 1.35,
   steerMaxAngleDeg: 540,
+  maxSpeedKmh: 140,
   throttleAxis: 1,
   throttleInvert: false,
   throttleMode: 'rest_positive',
@@ -66,7 +78,12 @@ export interface DiscreteInputEvents {
   toggleLeftBlinker: boolean;
   toggleRightBlinker: boolean;
   toggleHeadlights: boolean;
+  toggleMirrors: boolean;
   cycleCamera: boolean;
+  setCamera: 'cockpit' | 'hood' | 'chase' | 'topdown' | null;
+  cycleTimeOfDay: boolean;
+  toggleTransmission: boolean;
+  toggleMute: boolean;
   gearUp: boolean;
   gearDown: boolean;
   resetCar: boolean;
@@ -102,7 +119,12 @@ export class InputManager {
     toggleLeftBlinker: false,
     toggleRightBlinker: false,
     toggleHeadlights: false,
+    toggleMirrors: false,
     cycleCamera: false,
+    setCamera: null,
+    cycleTimeOfDay: false,
+    toggleTransmission: false,
+    toggleMute: false,
     gearUp: false,
     gearDown: false,
     resetCar: false,
@@ -194,6 +216,7 @@ export class InputManager {
       if (code === 'KeyQ') this.pendingEvents.toggleLeftBlinker = true;
       if (code === 'KeyE') this.pendingEvents.toggleRightBlinker = true;
       if (code === 'KeyL') this.pendingEvents.toggleHeadlights = true;
+      if (code === 'KeyM') this.pendingEvents.toggleMirrors = true;
       if (code === 'KeyC') this.pendingEvents.cycleCamera = true;
       if (code === 'KeyX' || code === 'BracketRight' || code === 'Period') {
         this.pendingEvents.gearUp = true;
@@ -338,18 +361,13 @@ export class InputManager {
     stiffness: number,
     initialRestVal: number | undefined,
   ): number {
-    // Ignore DirectInput POV hat float values (e.g. 3.29 on Thrustmaster axis 9)
     if (!Number.isFinite(raw) || Math.abs(raw) > 1.08) return 0;
 
-    // Safety guard before explicit user calibration:
-    // never read an untouched resting axis (like 0.00 on unused DirectInput axis 2) as 50% pressed!
     if (!calibrated && initialRestVal !== undefined && Math.abs(initialRestVal) <= 1.08) {
       const deltaFromInit = Math.abs(raw - initialRestVal);
       if (deltaFromInit < Math.max(0.05, deadzone)) {
         return 0;
       }
-      // If initial rest doesn't match the default mode (e.g. rest is 0.0 instead of +1.0),
-      // evaluate cleanly relative to initialRestVal so pedal still responds without stuck offset.
       const modeMatchesInit =
         (mode === 'rest_positive' && initialRestVal > 0.5) ||
         (mode === 'rest_negative' && initialRestVal < -0.5) ||
@@ -371,7 +389,15 @@ export class InputManager {
     }
 
     const val = invert ? -raw : raw;
-    const rest = calibrated ? (invert ? -restValue : restValue) : mode === 'rest_positive' ? 1 : mode === 'rest_negative' ? -1 : 0;
+    const rest = calibrated
+      ? invert
+        ? -restValue
+        : restValue
+      : mode === 'rest_positive'
+        ? 1
+        : mode === 'rest_negative'
+          ? -1
+          : 0;
 
     let out = 0;
     switch (mode) {
@@ -424,7 +450,12 @@ export class InputManager {
     this.pendingEvents.toggleLeftBlinker = false;
     this.pendingEvents.toggleRightBlinker = false;
     this.pendingEvents.toggleHeadlights = false;
+    this.pendingEvents.toggleMirrors = false;
     this.pendingEvents.cycleCamera = false;
+    this.pendingEvents.setCamera = null;
+    this.pendingEvents.cycleTimeOfDay = false;
+    this.pendingEvents.toggleTransmission = false;
+    this.pendingEvents.toggleMute = false;
     this.pendingEvents.gearUp = false;
     this.pendingEvents.gearDown = false;
     this.pendingEvents.resetCar = false;
@@ -442,8 +473,32 @@ export class InputManager {
       case 'headlights':
         this.pendingEvents.toggleHeadlights = true;
         break;
+      case 'toggleMirrors':
+        this.pendingEvents.toggleMirrors = true;
+        break;
       case 'camera':
         this.pendingEvents.cycleCamera = true;
+        break;
+      case 'cameraCockpit':
+        this.pendingEvents.setCamera = 'cockpit';
+        break;
+      case 'cameraHood':
+        this.pendingEvents.setCamera = 'hood';
+        break;
+      case 'cameraChase':
+        this.pendingEvents.setCamera = 'chase';
+        break;
+      case 'cameraTopDown':
+        this.pendingEvents.setCamera = 'topdown';
+        break;
+      case 'cycleTimeOfDay':
+        this.pendingEvents.cycleTimeOfDay = true;
+        break;
+      case 'toggleTransmission':
+        this.pendingEvents.toggleTransmission = true;
+        break;
+      case 'toggleMute':
+        this.pendingEvents.toggleMute = true;
         break;
       case 'gearUp':
         this.pendingEvents.gearUp = true;
@@ -464,7 +519,6 @@ export class InputManager {
   public poll(dt: number): ControlInputState {
     const gp = this.pickActiveGamepad();
 
-    // Process gamepad buttons via configured buttonBindings
     let gpHorn = false;
     let gpHandbrake = false;
     if (gp) {
@@ -487,7 +541,6 @@ export class InputManager {
       this.prevGamepadButtons = [];
     }
 
-    // Keyboard target values
     const kLeft = this.keys.has('KeyA') || this.keys.has('ArrowLeft');
     const kRight = this.keys.has('KeyD') || this.keys.has('ArrowRight');
     const kGas = this.keys.has('KeyW') || this.keys.has('ArrowUp');
@@ -510,7 +563,6 @@ export class InputManager {
     this.keyBrakeSmooth +=
       (kBrakeTarget - this.keyBrakeSmooth) * Math.min(1, dt * 10);
 
-    // Combine wheel + keyboard + optional mouse steering
     let steer = this.keySteerSmooth;
     let throttle = this.keyThrottleSmooth;
     let brake = this.keyBrakeSmooth;

@@ -277,7 +277,7 @@ export class RoadNetwork {
     let roadY = 0;
     let inCity = false;
 
-    for (let i = 0; i < this.samples.length; i += 3) {
+    for (let i = 0; i < this.samples.length; i++) {
       const s = this.samples[i];
       const dx = x - s.pos.x;
       const dz = z - s.pos.z;
@@ -290,17 +290,18 @@ export class RoadNetwork {
     }
 
     const dist = Math.sqrt(bestDistSq);
-    if (dist <= ROAD_HALF_WIDTH + 9.5) {
-      return roadY - 0.65;
+    const corridorHalf = ROAD_HALF_WIDTH + 11.5;
+    if (dist <= corridorHalf) {
+      return roadY - 1.25;
     }
 
-    const blend = Math.min(1, (dist - (ROAD_HALF_WIDTH + 9.5)) / 44);
+    const blend = Math.min(1, (dist - corridorHalf) / 48);
     const hill = inCity
       ? 0
       : Math.sin(x * 0.011) * Math.cos(z * 0.011) * 9.5 +
         Math.sin(x * 0.025 + z * 0.018) * 3.5;
 
-    return roadY - 0.65 + hill * blend;
+    return roadY - 1.25 + hill * blend;
   }
 
   public updateTrafficLights(elapsedSec: number): void {

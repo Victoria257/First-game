@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   Camera,
+  CarFront,
   ChevronDown,
   ChevronUp,
+  Eye,
+  EyeOff,
   Lightbulb,
   Moon,
   ReceiptText,
@@ -29,15 +32,17 @@ interface CockpitHudProps {
   cameraMode: CameraMode;
   timeOfDay: TimeOfDay;
   transmission: TransmissionMode;
+  mirrorsEnabled: boolean;
   muted: boolean;
   onCameraChange: (cam: CameraMode) => void;
   onTimeChange: (tod: TimeOfDay) => void;
   onTransmissionChange: (t: TransmissionMode) => void;
+  onToggleMirrors: () => void;
   onToggleMute: () => void;
   onToggleHeadlights: () => void;
   onToggleLeftBlinker: () => void;
   onToggleRightBlinker: () => void;
-  onOpenWheelSetup: () => void;
+  onOpenWheelSetup: (tab?: 'wheel' | 'buttons' | 'car') => void;
   onResetCar: () => void;
   onClearFines: () => void;
 }
@@ -49,10 +54,12 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   cameraMode,
   timeOfDay,
   transmission,
+  mirrorsEnabled,
   muted,
   onCameraChange,
   onTimeChange,
   onTransmissionChange,
+  onToggleMirrors,
   onToggleMute,
   onToggleHeadlights,
   onToggleLeftBlinker,
@@ -74,7 +81,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     return () => window.clearTimeout(t);
   }, [telemetry.lastImpactAt]);
 
-  // Render crisp GPS mini-map
+  // Render larger crisp GPS mini-map
   useEffect(() => {
     const canvas = mapCanvasRef.current;
     if (!canvas || roadPath.length === 0) return;
@@ -86,9 +93,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     ctx.clearRect(0, 0, w, h);
 
     // Map bounds: x in [-560, 560], z in [-420, 290]
-    const scale = 0.128;
+    const scale = 0.202;
     const cx = w * 0.5;
-    const cy = h * 0.5 + 8;
+    const cy = h * 0.5 + 14;
 
     const toMap = (wx: number, wz: number): [number, number] => [
       cx + wx * scale,
@@ -96,7 +103,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     ];
 
     // Draw road loop
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 5.5;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (let i = 0; i < roadPath.length; i++) {
@@ -104,7 +111,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       const b = roadPath[(i + 1) % roadPath.length];
       const [ax, ay] = toMap(a.x, a.z);
       const [bx, by] = toMap(b.x, b.z);
-      ctx.strokeStyle = a.zone === 'city' ? '#60a5fa' : '#71717a';
+      ctx.strokeStyle = a.zone === 'city' ? '#60a5fa' : '#94a3b8';
       ctx.beginPath();
       ctx.moveTo(ax, ay);
       ctx.lineTo(bx, by);
@@ -117,16 +124,16 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       ctx.fillStyle =
         tl.state === 'red' ? '#ef4444' : tl.state === 'yellow' ? '#facc15' : '#22c55e';
       ctx.beginPath();
-      ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
+      ctx.arc(tx, ty, 4, 0, Math.PI * 2);
       ctx.fill();
     }
 
     // Traffic vehicles
     for (const td of telemetry.trafficDots) {
       const [tx, ty] = toMap(td.x, td.z);
-      ctx.fillStyle = td.isStopped ? '#f97316' : '#e4e4e7';
+      ctx.fillStyle = td.isStopped ? '#f97316' : '#f4f4f5';
       ctx.beginPath();
-      ctx.arc(tx, ty, 2.2, 0, Math.PI * 2);
+      ctx.arc(tx, ty, 2.8, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -134,14 +141,13 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     const [px, py] = toMap(telemetry.playerX, telemetry.playerZ);
     ctx.save();
     ctx.translate(px, py);
-    // heading = 0 is -Z (up on map), clockwise is negative heading
     ctx.rotate(-telemetry.playerHeading);
     ctx.fillStyle = '#f59e0b';
     ctx.beginPath();
-    ctx.moveTo(0, -6);
-    ctx.lineTo(4.2, 5);
-    ctx.lineTo(0, 2.8);
-    ctx.lineTo(-4.2, 5);
+    ctx.moveTo(0, -8);
+    ctx.lineTo(5.5, 6);
+    ctx.lineTo(0, 3.4);
+    ctx.lineTo(-5.5, 6);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -158,6 +164,32 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
         <div className="pointer-events-none fixed inset-0 z-40 border-4 border-rose-500/80 bg-rose-600/15 transition-opacity duration-150" />
       )}
 
+      {/* Rearview Mirrors Overlay Bezels (transparent centers reveal live 3D WebGL mirror viewports) */}
+      {mirrorsEnabled && (
+        <div className="pointer-events-none fixed top-[14px] left-1/2 z-10 -translate-x-1/2 flex items-start gap-[10px]">
+          {/* Left Side Mirror (visible on wide screens >= 1120px) */}
+          <div className="hidden min-[1120px]:flex relative mt-[5px] h-[66px] w-[122px] items-end justify-center rounded-xl border-2 border-zinc-700/90 bg-transparent shadow-2xl overflow-hidden">
+            <span className="mb-0.5 rounded bg-black/65 px-1.5 py-0.2 text-[9px] font-semibold tracking-wide text-zinc-200">
+              ЛІВЕ
+            </span>
+          </div>
+
+          {/* Center Interior Rearview Mirror */}
+          <div className="relative flex h-[68px] w-[216px] min-[1120px]:h-[76px] min-[1120px]:w-[240px] items-end justify-center rounded-xl border-2 border-zinc-700/95 bg-transparent shadow-2xl overflow-hidden">
+            <span className="mb-0.5 rounded bg-black/65 px-2 py-0.2 text-[9px] font-semibold tracking-wide text-zinc-200">
+              ДЗЕРКАЛО ЗАДНЬОГО ВИДУ
+            </span>
+          </div>
+
+          {/* Right Side Mirror (visible on wide screens >= 1120px) */}
+          <div className="hidden min-[1120px]:flex relative mt-[5px] h-[66px] w-[122px] items-end justify-center rounded-xl border-2 border-zinc-700/90 bg-transparent shadow-2xl overflow-hidden">
+            <span className="mb-0.5 rounded bg-black/65 px-1.5 py-0.2 text-[9px] font-semibold tracking-wide text-zinc-200">
+              ПРАВЕ
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Top Row: Left Cluster + Center Instructor Toast + Right GPS Map & Fines Board */}
       <div className="flex items-start justify-between gap-4">
         {/* Top-Left Automotive Speed & Rule Cluster */}
@@ -166,7 +198,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
             {/* Speed Limit Road Sign */}
             <div
               className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-4 border-red-600 bg-white font-display text-lg font-bold text-zinc-950"
-              title="Дозволена швидкість"
+              title="Дозволена швидкість на ділянці"
             >
               {telemetry.speedLimitKmh}
             </div>
@@ -180,7 +212,12 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               >
                 {telemetry.speedKmh}
               </span>
-              <span className="text-xs font-medium text-zinc-400">км/год</span>
+              <span className="text-xs font-medium text-zinc-400">
+                км/год
+                <span className="block font-mono-num text-[10px] text-zinc-500">
+                  макс {telemetry.maxSpeedKmh}
+                </span>
+              </span>
             </div>
 
             <div className="h-9 w-px bg-white/10" />
@@ -204,7 +241,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
             />
           </div>
 
-          {/* Clean unboxed inline metadata + quick blinker/headlight toggles */}
+          {/* Clean inline metadata + blinker/headlight toggles */}
           <div className="mt-2.5 flex items-center justify-between gap-3 text-xs text-zinc-400">
             <div className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="font-medium text-zinc-200">
@@ -270,8 +307,8 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           </div>
         </div>
 
-        {/* Top-Center Calm Instructor Notification */}
-        <div className="flex flex-1 justify-center pt-1">
+        {/* Top-Center Calm Instructor Notification (positioned below mirror) */}
+        <div className={`flex flex-1 justify-center ${mirrorsEnabled ? 'mt-[86px]' : 'pt-1'}`}>
           {latestNotice && (
             <div
               className={`rounded-xl border px-4 py-2 text-sm font-medium shadow-lg transition-opacity duration-200 ${
@@ -289,12 +326,12 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           )}
         </div>
 
-        {/* Top-Right Column: GPS Mini-Map + Табло штрафів ПДР */}
+        {/* Top-Right Column: Enlarged GPS Mini-Map + Табло штрафів ПДР */}
         <div className="pointer-events-auto flex flex-col items-end gap-2">
           <div className="hidden sm:flex flex-col items-end rounded-2xl border border-white/10 bg-zinc-950/90 p-2.5 shadow-xl">
-            <canvas ref={mapCanvasRef} width={164} height={118} className="rounded-lg bg-zinc-900/80" />
+            <canvas ref={mapCanvasRef} width={256} height={184} className="rounded-lg bg-zinc-900/80" />
             <div className="mt-1.5 flex w-full items-center justify-between px-1 text-[11px] text-zinc-400">
-              <span className="truncate max-w-[118px]">
+              <span className="truncate max-w-[140px]">
                 {telemetry.wheelConnected ? 'Руль активний' : 'Клавіатура'}
               </span>
               <span className="font-mono-num text-zinc-300">
@@ -304,7 +341,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           </div>
 
           {/* Табло штрафів ПДР */}
-          <div className="w-64 rounded-2xl border border-white/10 bg-zinc-950/92 shadow-xl overflow-hidden">
+          <div className="w-72 rounded-2xl border border-white/10 bg-zinc-950/92 shadow-xl overflow-hidden">
             <button
               type="button"
               onClick={() => setFinesExpanded((v) => !v)}
@@ -349,7 +386,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                   </div>
                 ) : (
                   <>
-                    <div className="max-h-40 space-y-1.5 overflow-y-auto pr-0.5">
+                    <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
                       {telemetry.fines.map((fine) => (
                         <div
                           key={fine.id}
@@ -410,7 +447,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
         {!dockCollapsed && (
           <div className="pointer-events-auto max-w-[96vw] rounded-2xl border border-white/10 bg-zinc-950/92 px-3 py-2.5 shadow-2xl">
             <div className="flex flex-wrap items-center justify-center gap-2">
-              {/* Camera Switcher */}
+              {/* Camera Switcher (with Topdown) */}
               <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
                 <Camera className="ml-1.5 mr-1 h-3.5 w-3.5 text-zinc-400" />
                 {(
@@ -418,6 +455,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                     ['cockpit', 'Кабіна'],
                     ['hood', 'Капот'],
                     ['chase', 'Зовні'],
+                    ['topdown', 'Зверху'],
                   ] as [CameraMode, string][]
                 ).map(([mode, label]) => (
                   <button
@@ -434,6 +472,25 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                   </button>
                 ))}
               </div>
+
+              {/* Rearview Mirrors Toggle */}
+              <button
+                type="button"
+                onClick={onToggleMirrors}
+                title="Дзеркала заднього виду (M)"
+                className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                  mirrorsEnabled
+                    ? 'bg-sky-500/20 border border-sky-400/40 text-sky-300'
+                    : 'bg-zinc-900 text-zinc-400 hover:text-white'
+                }`}
+              >
+                {mirrorsEnabled ? (
+                  <Eye className="h-3.5 w-3.5" />
+                ) : (
+                  <EyeOff className="h-3.5 w-3.5" />
+                )}
+                <span>Дзеркала</span>
+              </button>
 
               {/* Time of Day */}
               <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
@@ -486,7 +543,16 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               {/* Utility Buttons */}
               <button
                 type="button"
-                onClick={onOpenWheelSetup}
+                onClick={() => onOpenWheelSetup('car')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap transition-colors"
+              >
+                <CarFront className="h-3.5 w-3.5 text-amber-400" />
+                <span>Авто і колеса</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenWheelSetup('wheel')}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400/15 border border-amber-400/30 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 whitespace-nowrap transition-colors"
               >
                 <Sliders className="h-3.5 w-3.5" />

@@ -1,7 +1,16 @@
-export type CameraMode = 'cockpit' | 'hood' | 'chase';
+export type CameraMode = 'cockpit' | 'hood' | 'chase' | 'topdown';
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type TransmissionMode = 'auto' | 'manual';
 export type ZoneType = 'city' | 'countryside';
+
+export type CarModelType = 'sedan' | 'sport' | 'suv' | 'hatchback';
+export type WheelStyleType = 'classic' | 'sport' | 'chrome' | 'offroad';
+
+export interface CarCustomization {
+  model: CarModelType;
+  color: string; // Hex color string, e.g. '#254b7c'
+  wheelStyle: WheelStyleType;
+}
 
 export type PedalMappingMode =
   | 'rest_positive' // DirectInput wheels: +1 released -> -1 pressed
@@ -15,7 +24,15 @@ export type WheelCommand =
   | 'leftBlinker'
   | 'rightBlinker'
   | 'headlights'
+  | 'toggleMirrors'
   | 'camera'
+  | 'cameraCockpit'
+  | 'cameraHood'
+  | 'cameraChase'
+  | 'cameraTopDown'
+  | 'cycleTimeOfDay'
+  | 'toggleTransmission'
+  | 'toggleMute'
   | 'horn'
   | 'handbrake'
   | 'gearUp'
@@ -30,6 +47,7 @@ export interface WheelCalibrationConfig {
   steerDeadzone: number; // 0 .. 0.2
   steerLinearity: number; // 1.0 (linear) .. 2.2 (smooth center for 900deg)
   steerMaxAngleDeg: number; // Visual wheel rotation: 270 .. 900
+  maxSpeedKmh: number; // 40 .. 200 km/h configurable top speed
   throttleAxis: number;
   throttleInvert: boolean;
   throttleMode: PedalMappingMode;
@@ -108,9 +126,11 @@ export interface DrivingTelemetry {
   brake: number; // 0 .. 1
   zone: ZoneType;
   speedLimitKmh: number;
+  maxSpeedKmh: number;
   leftBlinker: boolean;
   rightBlinker: boolean;
   headlights: boolean;
+  mirrorsEnabled: boolean;
   distanceKm: number;
   score: number; // 0 .. 100
   violationsCount: number;
