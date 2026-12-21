@@ -29,6 +29,9 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   score: 100,
   violationsCount: 0,
   cleanStreakSec: 0,
+  totalFinesUah: 0,
+  fines: [],
+  lastImpactAt: 0,
   playerX: 0,
   playerZ: 0,
   playerHeading: 0,
@@ -160,6 +163,7 @@ export default function App() {
           onToggleRightBlinker={() => engineRef.current?.toggleRightBlinker()}
           onOpenWheelSetup={() => setWheelModalOpen(true)}
           onResetCar={() => engineRef.current?.resetPlayerCar()}
+          onClearFines={() => engineRef.current?.clearFines()}
         />
       )}
 

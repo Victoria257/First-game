@@ -5,7 +5,9 @@ import type {
   InstructorNotice,
   TimeOfDay,
   TrafficDot,
+  TrafficFineRecord,
   TransmissionMode,
+  ZoneType,
 } from '../types/sim';
 import type { AudioEngine } from './audioEngine';
 import type { InputManager } from './inputManager';
@@ -89,19 +91,27 @@ export class DrivingEngine {
   private blinkerPhaseOn = false;
   private headlights = false;
 
-  // Visual suspension/wheel smoothing
+  // Visual suspension/wheel smoothing & steering kickback
   private visualSteer = 0;
   private wheelSpinAngle = 0;
   private bodyRoll = 0;
   private bodyPitch = 0;
   private camYawOffset = 0;
+  private steerKickOffset = 0;
+  private steerKickVel = 0;
+  private impactShake = 0;
+  private lastImpactAt = 0;
 
-  // Driving training & score state
+  // Driving training, score & traffic fines state
   private distanceMeters = 0;
+  private driveActiveSec = 0;
   private score = 100;
   private violationsCount = 0;
   private cleanStreakSec = 0;
   private noticeIdSeq = 1;
+  private fineIdSeq = 1;
+  private fines: TrafficFineRecord[] = [];
+  private totalFinesUah = 0;
   private speedViolationTimer = 0;
   private oncomingViolationTimer = 0;
   private tailgateCooldown = 0;
@@ -337,6 +347,76 @@ export class DrivingEngine {
     if (this.rightBlinker) this.audio.playBlinkerTick(true);
   }
 
+  public clearFines(): void {
+    this.fines = [];
+    this.totalFinesUah = 0;
+    this.violationsCount = 0;
+    this.score = 100;
+    this.cleanStreakSec = 0;
+    this.emitNotice('Табло штрафів очищено — чистий старт', 'good');
+  }
+
+  private formatDriveTime(): string {
+    const total = Math.floor(this.driveActiveSec);
+    const m = Math.floor(total / 60);
+    const s = total % 60;
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  private addFine(
+    code: string,
+    title: string,
+    amountUah: number,
+    zone: ZoneType,
+    speedKmh: number,
+  ): void {
+    const rec: TrafficFineRecord = {
+      id: this.fineIdSeq++,
+      code,
+      title,
+      amountUah,
+      zone,
+      speedKmh: Math.round(speedKmh),
+      timeLabel: this.formatDriveTime(),
+    };
+    this.fines = [rec, ...this.fines].slice(0, 40);
+    this.totalFinesUah += amountUah;
+  }
+
+  private triggerImpactFeedback(
+    impactSpeed: number,
+    sideSign: number,
+    zone: ZoneType,
+    reason: string,
+    fineCode: string,
+    fineAmount: number,
+    scorePenalty: number,
+  ): void {
+    const speedKmh = Math.abs(impactSpeed) * 3.6;
+    // Hard stop vehicle immediately on collision
+    this.carSpeed = 0;
+    this.bodyPitch = THREE.MathUtils.clamp(-0.075 * Math.sign(impactSpeed || 1), -0.08, 0.08);
+
+    // Steering rack kickback impulse (jerks cockpit wheel & triggers physical FFB)
+    const kickStrength = 10 + Math.min(16, Math.abs(impactSpeed) * 1.1);
+    this.steerKickVel += (sideSign || 1) * kickStrength;
+    this.impactShake = Math.min(1.0, 0.35 + Math.abs(impactSpeed) * 0.045);
+    this.lastImpactAt = Date.now();
+
+    const rumbleLevel = Math.min(1, 0.45 + Math.abs(impactSpeed) * 0.04);
+    this.input.triggerForceFeedback(rumbleLevel, rumbleLevel * 0.85, 280);
+    this.audio.playBump(rumbleLevel);
+
+    if (this.collisionCooldown <= 0 && speedKmh > 4) {
+      this.collisionCooldown = 2.0;
+      this.violationsCount++;
+      this.score = Math.max(0, this.score - scorePenalty);
+      this.cleanStreakSec = 0;
+      this.addFine(fineCode, reason, fineAmount, zone, speedKmh);
+      this.emitNotice(`${reason} · Штраф ${fineAmount} ₴`, 'violation');
+    }
+  }
+
   private emitNotice(message: string, severity: InstructorNotice['severity']): void {
     this.onNotice({
       id: this.noticeIdSeq++,
@@ -421,6 +501,7 @@ export class DrivingEngine {
         if (events.gearDown && this.gearIndex > 0) this.gearIndex--;
       }
 
+      this.driveActiveSec += dt;
       this.updatePlayerPhysics(dt, inputState.steer, inputState.throttle, inputState.brake, inputState.handbrake);
       this.updateBlinkers(dt);
       this.evaluateDrivingRules(dt);
@@ -535,10 +616,20 @@ export class DrivingEngine {
     );
     this.rpm = THREE.MathUtils.damp(this.rpm, targetRpm, 9, dt);
 
+    // Steering wheel spring kickback decay
+    const kickAccel = -125 * this.steerKickOffset - 12.5 * this.steerKickVel;
+    this.steerKickVel += kickAccel * dt;
+    this.steerKickOffset += this.steerKickVel * dt;
+    if (Math.abs(this.steerKickOffset) < 0.0005 && Math.abs(this.steerKickVel) < 0.005) {
+      this.steerKickOffset = 0;
+      this.steerKickVel = 0;
+    }
+    this.impactShake = Math.max(0, this.impactShake - dt * 2.8);
+
     // Speed-sensitive steering (smooth at highway speed, nimble in city)
     this.visualSteer = THREE.MathUtils.damp(this.visualSteer, steerInput, 12, dt);
     const maxSteerAngle = THREE.MathUtils.lerp(0.54, 0.22, Math.min(1, speedKmh / 105));
-    const frontWheelAngle = -this.visualSteer * maxSteerAngle; // +Y left, -Y right
+    const frontWheelAngle = -this.visualSteer * maxSteerAngle + this.steerKickOffset * 0.28;
 
     // Ackermann bicycle turning
     const wheelbase = 2.72;
@@ -547,27 +638,127 @@ export class DrivingEngine {
 
     const fwdX = -Math.sin(this.carHeading);
     const fwdZ = -Math.cos(this.carHeading);
+    const rightX = Math.cos(this.carHeading);
+    const rightZ = -Math.sin(this.carHeading);
     this.carX += fwdX * this.carSpeed * dt;
     this.carZ += fwdZ * this.carSpeed * dt;
     this.distanceMeters += Math.abs(this.carSpeed) * dt;
 
-    // Track coordinate projection & guardrail clamping
+    // Track coordinate projection & guardrail / curb barrier collision
     const sd = this.road.worldToTrackSD(this.carX, this.carZ, this.currentS);
     this.currentS = sd.s;
     this.currentD = sd.d;
 
-    const maxLateral = sd.sample.zone === 'city' ? ROAD_HALF_WIDTH + 2.8 : ROAD_HALF_WIDTH + 1.4;
-    if (Math.abs(sd.d) > maxLateral) {
-      const sign = Math.sign(sd.d);
-      const excess = Math.abs(sd.d) - maxLateral;
-      this.carX -= sd.sample.right.x * sign * excess;
-      this.carZ -= sd.sample.right.z * sign * excess;
-      this.currentD = sign * maxLateral;
-      this.carSpeed *= 0.85;
-      if (this.collisionCooldown <= 0 && Math.abs(this.carSpeed) > 3.5) {
-        this.audio.playBump();
-        this.collisionCooldown = 1.0;
-        this.emitNotice('Наїзд на узбіччя / відбійник', 'warning');
+    this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
+
+    // Countryside steel guardrails sit at ±(ROAD_HALF_WIDTH + 0.65); car half-width is ~0.95
+    if (sd.sample.zone === 'countryside') {
+      const guardrailLimit = ROAD_HALF_WIDTH - 0.15;
+      if (Math.abs(sd.d) > guardrailLimit) {
+        const sign = Math.sign(sd.d);
+        const excess = Math.abs(sd.d) - guardrailLimit;
+        this.carX -= sd.sample.right.x * sign * excess;
+        this.carZ -= sd.sample.right.z * sign * excess;
+        this.currentD = sign * guardrailLimit;
+        const impactSpd = this.carSpeed;
+        if (Math.abs(impactSpd) > 1.8) {
+          this.triggerImpactFeedback(
+            impactSpd,
+            -sign,
+            'countryside',
+            'Удар у дорожній відбійник',
+            'ст. 124 КУпАП',
+            255,
+            5,
+          );
+        } else {
+          this.carSpeed = 0;
+        }
+      }
+    } else {
+      // City sidewalk outer curb limit
+      const maxCityLateral = ROAD_HALF_WIDTH + 2.8;
+      if (Math.abs(sd.d) > maxCityLateral) {
+        const sign = Math.sign(sd.d);
+        const excess = Math.abs(sd.d) - maxCityLateral;
+        this.carX -= sd.sample.right.x * sign * excess;
+        this.carZ -= sd.sample.right.z * sign * excess;
+        this.currentD = sign * maxCityLateral;
+        if (Math.abs(this.carSpeed) > 2.2) {
+          this.triggerImpactFeedback(
+            this.carSpeed,
+            -sign,
+            'city',
+            'Наїзд на бордюр / тротуар',
+            'ст. 122 ч.1 КУпАП',
+            255,
+            4,
+          );
+        } else {
+          this.carSpeed = 0;
+        }
+      }
+    }
+
+    // Check collisions against static obstacles (buildings, trees, lamp poles, traffic lights, road signs)
+    const carRadius = 1.28;
+    for (const obs of this.world.obstacles) {
+      if (obs.kind === 'circle') {
+        const dx = this.carX - obs.x;
+        const dz = this.carZ - obs.z;
+        const minR = obs.radius + carRadius;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minR * minR) {
+          const dist = Math.sqrt(distSq) || 0.01;
+          const nx = dx / dist;
+          const nz = dz / dist;
+          const push = minR - dist;
+          this.carX += nx * push;
+          this.carZ += nz * push;
+          const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
+          const sideSign = lateralDot >= 0 ? -1 : 1;
+          this.triggerImpactFeedback(
+            this.carSpeed,
+            sideSign,
+            sd.sample.zone,
+            `Зіткнення з перешкодою (${obs.label})`,
+            'ст. 124 КУпАП',
+            850,
+            10,
+          );
+        }
+      } else {
+        // Oriented bounding box for city buildings
+        const dx = this.carX - obs.x;
+        const dz = this.carZ - obs.z;
+        if (dx * dx + dz * dz > 900) continue;
+        // Rotate into building local frame
+        const lx = dx * obs.cos - dz * obs.sin;
+        const lz = dx * obs.sin + dz * obs.cos;
+        const ex = obs.halfW + carRadius;
+        const ez = obs.halfD + carRadius;
+        if (Math.abs(lx) < ex && Math.abs(lz) < ez) {
+          const penX = ex - Math.abs(lx);
+          const penZ = ez - Math.abs(lz);
+          let pushLx = 0;
+          let pushLz = 0;
+          if (penX < penZ) pushLx = (Math.sign(lx) || 1) * penX;
+          else pushLz = (Math.sign(lz) || 1) * penZ;
+          // Rotate push back to world
+          this.carX += pushLx * obs.cos + pushLz * obs.sin;
+          this.carZ += -pushLx * obs.sin + pushLz * obs.cos;
+          const lateralDot = (obs.x - this.carX) * rightX + (obs.z - this.carZ) * rightZ;
+          const sideSign = lateralDot >= 0 ? -1 : 1;
+          this.triggerImpactFeedback(
+            this.carSpeed,
+            sideSign,
+            sd.sample.zone,
+            'Зіткнення з будівлею',
+            'ст. 124 КУпАП',
+            850,
+            10,
+          );
+        }
       }
     }
 
@@ -578,14 +769,12 @@ export class DrivingEngine {
       : this.road.groundHeightAt(this.carX, this.carZ);
     this.carY = THREE.MathUtils.damp(this.carY, targetY, 18, dt);
 
-    // Check collisions with AI traffic
-    this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
+    // Check collisions with AI traffic (hard stop + steering kickback)
     for (const agent of this.trafficAgents) {
       const dx = this.carX - agent.x;
       const dz = this.carZ - agent.z;
       const distSq = dx * dx + dz * dz;
-      if (distSq < 11.5) {
-        // Compute oriented distance in traffic car frame
+      if (distSq < 12.5) {
         const aFwdX = -Math.sin(agent.heading);
         const aFwdZ = -Math.cos(agent.heading);
         const aRightX = Math.cos(agent.heading);
@@ -593,37 +782,39 @@ export class DrivingEngine {
 
         const localZ = dx * aFwdX + dz * aFwdZ;
         const localX = dx * aRightX + dz * aRightZ;
-        const minZ = agent.rig.length * 0.5 + 2.15;
-        const minX = 1.85;
+        const minZ = agent.rig.length * 0.5 + 2.22;
+        const minX = 1.92;
 
         if (Math.abs(localZ) < minZ && Math.abs(localX) < minX) {
-          // Push out gently and dampen speeds
           const overlapX = minX - Math.abs(localX);
           const overlapZ = minZ - Math.abs(localZ);
           if (overlapX < overlapZ) {
             const sgn = Math.sign(localX) || 1;
-            this.carX += aRightX * sgn * overlapX * 0.65;
-            this.carZ += aRightZ * sgn * overlapX * 0.65;
+            this.carX += aRightX * sgn * overlapX * 0.95;
+            this.carZ += aRightZ * sgn * overlapX * 0.95;
           } else {
             const sgn = Math.sign(localZ) || 1;
-            this.carX += aFwdX * sgn * overlapZ * 0.65;
-            this.carZ += aFwdZ * sgn * overlapZ * 0.65;
+            this.carX += aFwdX * sgn * overlapZ * 0.95;
+            this.carZ += aFwdZ * sgn * overlapZ * 0.95;
           }
-          this.carSpeed *= 0.35;
-          agent.speed *= 0.35;
-          if (this.collisionCooldown <= 0) {
-            this.audio.playBump();
-            this.collisionCooldown = 2.2;
-            this.violationsCount++;
-            this.score = Math.max(0, this.score - 10);
-            this.cleanStreakSec = 0;
-            this.emitNotice('ДТП! Зіткнення з транспортом (-10 балів)', 'violation');
-          }
+          const impactSpd = Math.abs(this.carSpeed) + Math.abs(agent.speed) * 0.4;
+          agent.speed = 0;
+          const lateralDot = (agent.x - this.carX) * rightX + (agent.z - this.carZ) * rightZ;
+          const sideSign = lateralDot >= 0 ? -1 : 1;
+          this.triggerImpactFeedback(
+            impactSpd,
+            sideSign,
+            sd.sample.zone,
+            'ДТП! Зіткнення з транспортом',
+            'ст. 124 КУпАП',
+            850,
+            10,
+          );
         }
       }
     }
 
-    // Visual wheel rotation & steering wheel spin
+    // Visual wheel rotation & steering wheel spin (includes physical kickback!)
     this.wheelSpinAngle += (this.carSpeed / 0.34) * dt;
     for (const w of this.playerRig.wheels) {
       w.rotation.x = -this.wheelSpinAngle;
@@ -632,7 +823,8 @@ export class DrivingEngine {
     this.playerRig.frontRightPivot.rotation.y = frontWheelAngle;
 
     const maxWheelRad = THREE.MathUtils.degToRad(this.input.config.steerMaxAngleDeg * 0.5);
-    this.playerRig.steeringWheel.rotation.z = -this.visualSteer * maxWheelRad;
+    this.playerRig.steeringWheel.rotation.z =
+      -this.visualSteer * maxWheelRad + this.steerKickOffset * 1.45;
 
     // Suspension roll & pitch
     const targetRoll = THREE.MathUtils.clamp(-angularVel * (absSpeed * 0.008), -0.055, 0.055);
@@ -801,13 +993,16 @@ export class DrivingEngine {
         this.speedViolationTimer = 0;
         this.speedNoticeCooldown = 6.5;
         this.violationsCount++;
-        this.score = Math.max(0, this.score - 3);
-        this.emitNotice(
+        const over = speedKmh - limit;
+        const fineAmt = over > 50 ? 1700 : 340;
+        const fineCode = over > 50 ? 'ст. 122 ч.4 КУпАП' : 'ст. 122 ч.1 КУпАП';
+        const title =
           sample.zone === 'city'
             ? `Перевищення швидкості в місті (ліміт ${limit} км/год)`
-            : `Перевищення швидкості на трасі (ліміт ${limit} км/год)`,
-          'violation',
-        );
+            : `Перевищення швидкості на трасі (ліміт ${limit} км/год)`;
+        this.score = Math.max(0, this.score - (over > 50 ? 6 : 3));
+        this.addFine(fineCode, title, fineAmt, sample.zone, speedKmh);
+        this.emitNotice(`${title} · Штраф ${fineAmt} ₴`, 'violation');
       }
     } else {
       this.speedViolationTimer = Math.max(0, this.speedViolationTimer - dt);
@@ -822,7 +1017,8 @@ export class DrivingEngine {
         this.oncomingNoticeCooldown = 5.5;
         this.violationsCount++;
         this.score = Math.max(0, this.score - 4);
-        this.emitNotice('Виїзд на смугу зустрічного руху!', 'violation');
+        this.addFine('ст. 122 ч.2 КУпАП', 'Виїзд на смугу зустрічного руху', 510, sample.zone, speedKmh);
+        this.emitNotice('Виїзд на зустрічну смугу! · Штраф 510 ₴', 'violation');
       }
     } else {
       this.oncomingViolationTimer = 0;
@@ -856,7 +1052,8 @@ export class DrivingEngine {
           hasActiveViolation = true;
           this.violationsCount++;
           this.score = Math.max(0, this.score - 8);
-          this.emitNotice('Проїзд на червоне світло світлофора! (-8 балів)', 'violation');
+          this.addFine('ст. 122 ч.2 КУпАП', 'Проїзд на червоне світло світлофора', 510, sample.zone, speedKmh);
+          this.emitNotice('Проїзд на червоне світло! · Штраф 510 ₴', 'violation');
         }
       }
       this.passedStopLines.set(tl.id, deltaStop);
@@ -866,8 +1063,10 @@ export class DrivingEngine {
     const nearestAhead = this.getNearestTrafficAhead();
     if (nearestAhead < 7.0 && speedKmh > 36 && this.tailgateCooldown <= 0) {
       hasActiveViolation = true;
-      this.tailgateCooldown = 6.0;
-      this.emitNotice('Тримайте безпечну дистанцію до авто попереду', 'warning');
+      this.tailgateCooldown = 6.5;
+      this.violationsCount++;
+      this.addFine('ст. 122 ч.1 КУпАП', 'Порушення безпечної дистанції', 170, sample.zone, speedKmh);
+      this.emitNotice('Небезпечна дистанція · Штраф 170 ₴', 'warning');
     }
 
     // Clean driving streak recovery
@@ -908,11 +1107,13 @@ export class DrivingEngine {
     const speedKmh = Math.abs(this.carSpeed) * 3.6;
 
     if (this.cameraMode === 'cockpit') {
-      // Driver eye position inside left-hand drive cabin (-0.36 X)
+      // Driver eye position inside left-hand drive cabin (-0.36 X) with impact jolt
       this.camYawOffset = THREE.MathUtils.damp(this.camYawOffset, -steerInput * 0.11, 7, dt);
+      const joltX = this.impactShake > 0 ? (Math.sin(this.elapsedSimSec * 65) * 0.055 * this.impactShake) : 0;
+      const joltY = this.impactShake > 0 ? (Math.cos(this.elapsedSimSec * 52) * 0.045 * this.impactShake) : 0;
       _camPosTarget.set(
-        this.carX - rightX * 0.36 + fwdX * -0.05,
-        this.carY + 1.18,
+        this.carX - rightX * 0.36 + fwdX * -0.05 + joltX,
+        this.carY + 1.18 + joltY,
         this.carZ - rightZ * 0.36 + fwdZ * -0.05,
       );
       const lookHeading = this.carHeading + this.camYawOffset;
@@ -1005,6 +1206,9 @@ export class DrivingEngine {
       score: this.score,
       violationsCount: this.violationsCount,
       cleanStreakSec: Math.floor(this.cleanStreakSec),
+      totalFinesUah: this.totalFinesUah,
+      fines: this.fines,
+      lastImpactAt: this.lastImpactAt,
       playerX: this.carX,
       playerZ: this.carZ,
       playerHeading: this.carHeading,

@@ -73,6 +73,16 @@ export interface InstructorNotice {
   timestamp: number;
 }
 
+export interface TrafficFineRecord {
+  id: number;
+  code: string;
+  title: string;
+  amountUah: number;
+  zone: ZoneType;
+  speedKmh: number;
+  timeLabel: string;
+}
+
 export interface DrivingTelemetry {
   speedKmh: number;
   rpm: number;
@@ -89,6 +99,9 @@ export interface DrivingTelemetry {
   score: number; // 0 .. 100
   violationsCount: number;
   cleanStreakSec: number;
+  totalFinesUah: number;
+  fines: TrafficFineRecord[];
+  lastImpactAt: number;
   playerX: number;
   playerZ: number;
   playerHeading: number;

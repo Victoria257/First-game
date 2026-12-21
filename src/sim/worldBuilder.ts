@@ -11,8 +11,22 @@ export interface TrafficLightVisual {
   greenMat: THREE.MeshStandardMaterial;
 }
 
+export type WorldObstacle =
+  | { kind: 'circle'; x: number; z: number; radius: number; label: string }
+  | {
+      kind: 'box';
+      x: number;
+      z: number;
+      halfW: number;
+      halfD: number;
+      cos: number;
+      sin: number;
+      label: string;
+    };
+
 export interface WorldEnvironment {
   trafficLightVisuals: TrafficLightVisual[];
+  obstacles: WorldObstacle[];
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   lampBulbsMat: THREE.MeshStandardMaterial;
@@ -34,8 +48,8 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     const pL = sample.pos.clone().addScaledVector(sample.right, -ROAD_HALF_WIDTH);
     const pR = sample.pos.clone().addScaledVector(sample.right, ROAD_HALF_WIDTH);
 
-    positions.push(pL.x, pL.y + 0.01, pL.z);
-    positions.push(pR.x, pR.y + 0.01, pR.z);
+    positions.push(pL.x, pL.y + 0.08, pL.z);
+    positions.push(pR.x, pR.y + 0.08, pR.z);
 
     normals.push(0, 1, 0, 0, 1, 0);
 
@@ -66,14 +80,72 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     map: textures.asphaltCity,
     roughness: 0.84,
     metalness: 0.05,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   const highwayMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltHighway,
     roughness: 0.86,
     metalness: 0.04,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
 
   const mesh = new THREE.Mesh(geo, [cityMat, highwayMat]);
+  mesh.receiveShadow = true;
+  return mesh;
+}
+
+function buildHighwayShoulders(road: RoadNetwork): THREE.Mesh {
+  const N = road.samples.length;
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+
+  const innerOffset = ROAD_HALF_WIDTH;
+  const outerOffset = ROAD_HALF_WIDTH + 3.0;
+
+  const buildShoulderSide = (sideSign: number) => {
+    const baseVertex = positions.length / 3;
+    for (let i = 0; i <= N; i++) {
+      const s = road.samples[i % N];
+      const inner = s.pos.clone().addScaledVector(s.right, sideSign * innerOffset);
+      const outer = s.pos.clone().addScaledVector(s.right, sideSign * outerOffset);
+      positions.push(inner.x, inner.y + 0.05, inner.z);
+      positions.push(outer.x, outer.y - 0.72, outer.z);
+      normals.push(0, 1, 0, 0, 1, 0);
+    }
+    for (let i = 0; i < N; i++) {
+      if (road.samples[i].zone !== 'countryside') continue;
+      const a = baseVertex + i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      if (sideSign > 0) {
+        indices.push(a, c, b, b, c, d);
+      } else {
+        indices.push(a, b, c, b, d, c);
+      }
+    }
+  };
+
+  buildShoulderSide(1);
+  buildShoulderSide(-1);
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x57534e,
+    roughness: 0.95,
+    metalness: 0.0,
+  });
+  const mesh = new THREE.Mesh(geo, mat);
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -431,21 +503,27 @@ export function buildWorld(
   scene.background = skyColor;
   scene.fog = new THREE.FogExp2(0x9ec5e8, 0.0022);
 
-  // 1. Terrain & Road & Sidewalks
+  const obstacles: WorldObstacle[] = [];
+
+  // 1. Terrain & Road & Sidewalks & Highway Shoulders
   scene.add(buildTerrain(road, textures));
   scene.add(buildRoadRibbon(road, textures));
+  scene.add(buildHighwayShoulders(road));
   scene.add(buildSidewalks(road, textures));
 
   // 2. Cross-streets at signalized intersections
   const crossStreetMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltCity,
     roughness: 0.86,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
   for (const tl of road.trafficLights) {
     const crossGeo = new THREE.PlaneGeometry(10, 190);
     crossGeo.rotateX(-Math.PI / 2);
     const crossMesh = new THREE.Mesh(crossGeo, crossStreetMat);
-    crossMesh.position.set(tl.pos.x, tl.pos.y + 0.006, tl.pos.z);
+    crossMesh.position.set(tl.pos.x, tl.pos.y + 0.072, tl.pos.z);
     crossMesh.rotation.y = Math.atan2(-tl.tangent.x, -tl.tangent.z);
     crossMesh.receiveShadow = true;
     scene.add(crossMesh);
@@ -473,7 +551,7 @@ export function buildWorld(
     const cw = new THREE.Mesh(new THREE.PlaneGeometry(9.2, 3.6), crossMat);
     cw.rotation.x = -Math.PI / 2;
     cw.rotation.z = -Math.atan2(sample.tangent.x, sample.tangent.z);
-    cw.position.copy(sample.pos).setY(sample.pos.y + 0.028);
+    cw.position.copy(sample.pos).setY(sample.pos.y + 0.095);
     scene.add(cw);
   }
 
@@ -483,7 +561,7 @@ export function buildWorld(
     lineFwd.rotation.x = -Math.PI / 2;
     lineFwd.rotation.z = -Math.atan2(sFwd.tangent.x, sFwd.tangent.z);
     lineFwd.position.copy(sFwd.pos).addScaledVector(sFwd.right, 2.25);
-    lineFwd.position.y += 0.03;
+    lineFwd.position.y += 0.098;
     scene.add(lineFwd);
 
     const sOpp = road.getSampleAtS(tl.oppStopLineS);
@@ -491,7 +569,7 @@ export function buildWorld(
     lineOpp.rotation.x = -Math.PI / 2;
     lineOpp.rotation.z = -Math.atan2(sOpp.tangent.x, sOpp.tangent.z);
     lineOpp.position.copy(sOpp.pos).addScaledVector(sOpp.right, -2.25);
-    lineOpp.position.y += 0.03;
+    lineOpp.position.y += 0.098;
     scene.add(lineOpp);
   }
 
@@ -503,6 +581,13 @@ export function buildWorld(
     const fwdRig = createTrafficLightPole(tl.id, fwdSample.pos, fwdSample.tangent, fwdSample.right);
     scene.add(fwdRig.group);
     trafficLightVisuals.push(fwdRig.visual);
+    obstacles.push({
+      kind: 'circle',
+      x: fwdRig.group.position.x,
+      z: fwdRig.group.position.z,
+      radius: 0.45,
+      label: 'опора світлофора',
+    });
 
     // Opposing direction signal
     const oppSample = road.getSampleAtS(road.wrapS(tl.s - 7.5));
@@ -514,11 +599,26 @@ export function buildWorld(
     );
     scene.add(oppRig.group);
     trafficLightVisuals.push(oppRig.visual);
+    obstacles.push({
+      kind: 'circle',
+      x: oppRig.group.position.x,
+      z: oppRig.group.position.z,
+      radius: 0.45,
+      label: 'опора світлофора',
+    });
   }
 
   // 5. Road Signs
   for (const sp of road.signPlacements) {
-    scene.add(createRoadSign(road, sp, textures));
+    const signGroup = createRoadSign(road, sp, textures);
+    scene.add(signGroup);
+    obstacles.push({
+      kind: 'circle',
+      x: signGroup.position.x,
+      z: signGroup.position.z,
+      radius: 0.35,
+      label: 'дорожній знак',
+    });
   }
 
   // 6. City Buildings along the urban stretch (never blocking intersections)
@@ -544,9 +644,20 @@ export function buildWorld(
       const bldg = createBuilding(bw, bd, bh, tex);
       const offsetDist = ROAD_HALF_WIDTH + 9.5 + bd * 0.5;
       const bPos = sample.pos.clone().addScaledVector(sample.right, side * offsetDist);
+      const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
       bldg.position.set(bPos.x, sample.pos.y - 0.1, bPos.z);
-      bldg.rotation.y = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+      bldg.rotation.y = rotY;
       scene.add(bldg);
+      obstacles.push({
+        kind: 'box',
+        x: bPos.x,
+        z: bPos.z,
+        halfW: bw * 0.5 + 0.3,
+        halfD: bd * 0.5 + 0.3,
+        cos: Math.cos(rotY),
+        sin: Math.sin(rotY),
+        label: 'будівля',
+      });
     }
   }
 
@@ -572,6 +683,13 @@ export function buildWorld(
         pos: p,
         rotY: Math.atan2(-s.tangent.x, -s.tangent.z) + (side === 1 ? 0 : Math.PI),
         side,
+      });
+      obstacles.push({
+        kind: 'circle',
+        x: p.x,
+        z: p.z,
+        radius: 0.35,
+        label: 'ліхтарний стовп',
       });
     }
   }
@@ -638,6 +756,47 @@ export function buildWorld(
     scene.add(postInst, railInst);
   }
 
+  // 8b. Highway Reflective Delineator Posts (white/red road markers outside the city)
+  const delineators: { pos: THREE.Vector3; rotY: number }[] = [];
+  for (let i = 0; i < road.samples.length; i += 10) {
+    const s = road.samples[i];
+    if (s.zone !== 'countryside') continue;
+    for (const side of [-1, 1]) {
+      const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 0.48));
+      delineators.push({
+        pos: p,
+        rotY: Math.atan2(-s.tangent.x, -s.tangent.z),
+      });
+    }
+  }
+  if (delineators.length > 0) {
+    const delGeo = new THREE.BoxGeometry(0.11, 0.96, 0.06);
+    const delMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 });
+    const refGeo = new THREE.BoxGeometry(0.12, 0.16, 0.07);
+    const refMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xef4444,
+      emissiveIntensity: 0.55,
+      roughness: 0.25,
+    });
+    const delInst = new THREE.InstancedMesh(delGeo, delMat, delineators.length);
+    const refInst = new THREE.InstancedMesh(refGeo, refMat, delineators.length);
+    const dummy = new THREE.Object3D();
+    delineators.forEach((d, idx) => {
+      dummy.position.set(d.pos.x, d.pos.y + 0.48, d.pos.z);
+      dummy.rotation.set(0, d.rotY, 0);
+      dummy.updateMatrix();
+      delInst.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(d.pos.x, d.pos.y + 0.82, d.pos.z);
+      dummy.updateMatrix();
+      refInst.setMatrixAt(idx, dummy.matrix);
+    });
+    delInst.computeBoundingSphere();
+    refInst.computeBoundingSphere();
+    scene.add(delInst, refInst);
+  }
+
   // 9. Instanced Trees across Countryside & Boulevards
   const treeCoords: { x: number; y: number; z: number; scale: number; tint: THREE.Color }[] = [];
   for (let i = 0; i < 480; i++) {
@@ -684,6 +843,14 @@ export function buildWorld(
       dummy.updateMatrix();
       crowns.setMatrixAt(idx, dummy.matrix);
       crowns.setColorAt(idx, tc.tint);
+
+      obstacles.push({
+        kind: 'circle',
+        x: tc.x,
+        z: tc.z,
+        radius: 0.6 * tc.scale,
+        label: 'дерево',
+      });
     });
     trunks.computeBoundingSphere();
     crowns.computeBoundingSphere();
@@ -744,6 +911,7 @@ export function buildWorld(
 
   return {
     trafficLightVisuals,
+    obstacles,
     sunLight,
     hemiLight,
     lampBulbsMat,

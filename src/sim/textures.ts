@@ -47,20 +47,20 @@ function finalizeTexture(
 function createAsphaltTexture(isCity: boolean, anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 512);
   // Base dark tarmac
-  ctx.fillStyle = isCity ? '#2b2e33' : '#26292e';
+  ctx.fillStyle = isCity ? '#2b2e33' : '#252930';
   ctx.fillRect(0, 0, 512, 512);
 
   // Subtle tire wear tracks in right & left lanes
   const gradLeft = ctx.createLinearGradient(80, 0, 210, 0);
   gradLeft.addColorStop(0, 'rgba(0,0,0,0)');
-  gradLeft.addColorStop(0.5, 'rgba(15,17,20,0.22)');
+  gradLeft.addColorStop(0.5, 'rgba(15,17,20,0.24)');
   gradLeft.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = gradLeft;
   ctx.fillRect(80, 0, 130, 512);
 
   const gradRight = ctx.createLinearGradient(300, 0, 430, 0);
   gradRight.addColorStop(0, 'rgba(0,0,0,0)');
-  gradRight.addColorStop(0.5, 'rgba(15,17,20,0.22)');
+  gradRight.addColorStop(0.5, 'rgba(15,17,20,0.24)');
   gradRight.addColorStop(1, 'rgba(0,0,0,0)');
   ctx.fillStyle = gradRight;
   ctx.fillRect(300, 0, 130, 512);
@@ -74,15 +74,18 @@ function createAsphaltTexture(isCity: boolean, anisotropy: number): THREE.Canvas
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Edge solid white lines
-  ctx.fillStyle = '#e5e7eb';
-  ctx.fillRect(16, 0, 10, 512);
-  ctx.fillRect(486, 0, 10, 512);
+  // Crisp solid white edge lines (wider and brighter on highway)
+  ctx.fillStyle = '#f8fafc';
+  const edgeW = isCity ? 12 : 16;
+  ctx.fillRect(14, 0, edgeW, 512);
+  ctx.fillRect(512 - 14 - edgeW, 0, edgeW, 512);
 
-  // Center dashed line (UV along V repeats every ~12m)
-  ctx.fillStyle = isCity ? '#f4f4f5' : '#facc15';
-  ctx.fillRect(251, 32, 10, 190);
-  ctx.fillRect(251, 288, 10, 190);
+  // Center dashed highway/city lane markings
+  ctx.fillStyle = isCity ? '#f4f4f5' : '#fde047';
+  const centerW = isCity ? 10 : 14;
+  const cx = 256 - centerW * 0.5;
+  ctx.fillRect(cx, 24, centerW, 196);
+  ctx.fillRect(cx, 280, centerW, 196);
 
   const tex = finalizeTexture(canvas, anisotropy, 1, 1);
   tex.wrapS = THREE.ClampToEdgeWrapping;

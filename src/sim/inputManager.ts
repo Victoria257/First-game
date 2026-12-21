@@ -158,6 +158,70 @@ export class InputManager {
     return list;
   }
 
+  private pickActiveGamepadRaw(): Gamepad | null {
+    if (!this.config.enabled || !navigator.getGamepads) return null;
+    const pads = navigator.getGamepads();
+    if (this.config.preferredGamepadIndex !== null) {
+      const p = pads[this.config.preferredGamepadIndex];
+      if (p && p.connected) return p;
+    }
+    for (let i = 0; i < pads.length; i++) {
+      const p = pads[i];
+      if (
+        p &&
+        p.connected &&
+        /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|driving|sim/i.test(p.id)
+      ) {
+        return p;
+      }
+    }
+    for (let i = 0; i < pads.length; i++) {
+      const p = pads[i];
+      if (p && p.connected) return p;
+    }
+    return null;
+  }
+
+  public triggerForceFeedback(strong = 0.85, weak = 0.65, durationMs = 240): void {
+    const gp = this.pickActiveGamepadRaw();
+    if (!gp) return;
+    try {
+      const actuator = (gp as unknown as {
+        vibrationActuator?: {
+          playEffect?: (
+            type: string,
+            params: {
+              startDelay?: number;
+              duration: number;
+              weakMagnitude: number;
+              strongMagnitude: number;
+            },
+          ) => Promise<void>;
+        };
+        hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
+      }).vibrationActuator;
+
+      if (actuator?.playEffect) {
+        void actuator.playEffect('dual-rumble', {
+          startDelay: 0,
+          duration: durationMs,
+          weakMagnitude: Math.min(1, Math.max(0, weak)),
+          strongMagnitude: Math.min(1, Math.max(0, strong)),
+        });
+        return;
+      }
+
+      const haptics = (gp as unknown as {
+        hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
+      }).hapticActuators;
+      if (haptics && haptics[0]?.pulse) {
+        void haptics[0].pulse(Math.min(1, Math.max(strong, weak)), durationMs);
+      }
+    } catch {
+      // Hardware FFB unsupported by driver
+    }
+  }
+
   private pickActiveGamepad(): RawGamepadSnapshot | null {
     if (!this.config.enabled) return null;
     const list = this.getConnectedGamepads();

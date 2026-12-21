@@ -201,20 +201,22 @@ export class AudioEngine {
     osc.stop(t + 0.26);
   }
 
-  public playBump(): void {
+  public playBump(intensity = 0.6): void {
     if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
     const t = this.ctx.currentTime;
+    const level = Math.min(1, Math.max(0.2, intensity));
+
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(110, t);
-    osc.frequency.exponentialRampToValueAtTime(34, t + 0.16);
-    g.gain.setValueAtTime(0.32, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(115 * (0.8 + level * 0.4), t);
+    osc.frequency.exponentialRampToValueAtTime(28, t + 0.22);
+    g.gain.setValueAtTime(0.36 * level, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
     osc.connect(g);
     g.connect(this.masterGain);
     osc.start(t);
-    osc.stop(t + 0.19);
+    osc.stop(t + 0.25);
   }
 
   public dispose(): void {
