@@ -135,34 +135,61 @@ export class AudioEngine {
     return this.muted;
   }
 
-  public update(rpm: number, throttle: number, speedKmh: number, hornActive: boolean): void {
+  public update(
+    rpm: number,
+    throttle: number,
+    speedKmh: number,
+    hornActive: boolean,
+    driftSlip = 0,
+    maxRpm = 6500,
+  ): void {
     if (!this.initialized || !this.ctx) return;
     const t = this.ctx.currentTime;
 
-    // RPM range ~800 .. 6200
-    const clampedRpm = Math.max(750, Math.min(6500, rpm));
-    const baseFreq = 26 + (clampedRpm / 6500) * 105;
+    const topRpm = Math.max(3200, Math.min(7800, maxRpm));
+    const clampedRpm = Math.max(700, Math.min(topRpm, rpm));
+    const rpmNorm = clampedRpm / topRpm;
+    const baseFreq = 26 + rpmNorm * (topRpm > 6800 ? 128 : 106);
 
     if (this.engineOsc1 && this.engineOsc2 && this.engineFilter && this.engineGain) {
-      this.engineOsc1.frequency.setTargetAtTime(baseFreq, t, 0.04);
-      this.engineOsc2.frequency.setTargetAtTime(baseFreq * 2.005, t, 0.04);
+      this.engineOsc1.frequency.setTargetAtTime(baseFreq, t, 0.035);
+      this.engineOsc2.frequency.setTargetAtTime(baseFreq * (topRpm > 6800 ? 2.5 : 2.005), t, 0.035);
       this.engineFilter.frequency.setTargetAtTime(
-        160 + (clampedRpm / 6500) * 520 + throttle * 280,
+        170 + rpmNorm * (topRpm > 6800 ? 680 : 520) + throttle * 310,
         t,
-        0.05,
+        0.045,
       );
-      this.engineGain.gain.setTargetAtTime(0.07 + throttle * 0.09, t, 0.05);
+      this.engineGain.gain.setTargetAtTime(0.07 + throttle * 0.095 + rpmNorm * 0.03, t, 0.045);
     }
 
     if (this.roadGain && this.roadFilter) {
-      const speedNorm = Math.min(1, Math.abs(speedKmh) / 110);
-      this.roadGain.gain.setTargetAtTime(speedNorm * speedNorm * 0.14, t, 0.08);
-      this.roadFilter.frequency.setTargetAtTime(240 + speedNorm * 650, t, 0.08);
+      const speedNorm = Math.min(1, Math.abs(speedKmh) / 150);
+      const slipBoost = Math.min(1, Math.max(0, driftSlip));
+      this.roadGain.gain.setTargetAtTime(speedNorm * speedNorm * 0.14 + slipBoost * 0.13, t, 0.06);
+      this.roadFilter.frequency.setTargetAtTime(240 + speedNorm * 650 + slipBoost * 980, t, 0.06);
     }
 
     if (this.hornGain) {
       this.hornGain.gain.setTargetAtTime(hornActive ? 0.18 : 0, t, 0.02);
     }
+  }
+
+  public playShiftPop(intensity = 0.7): void {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const level = Math.min(1, Math.max(0.25, intensity));
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(165 * (0.9 + level * 0.25), t);
+    osc.frequency.exponentialRampToValueAtTime(48, t + 0.085);
+    g.gain.setValueAtTime(0.18 * level, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(t);
+    osc.stop(t + 0.095);
   }
 
   public playBlinkerTick(on: boolean): void {

@@ -169,7 +169,6 @@ export class RoadNetwork {
     }
     this.cityStartS = cStart;
     this.cityEndS = cEnd;
-    this.playerStartS = this.wrapS(this.cityStartS + 42);
 
     // Two signalized intersections along city straightaway
     const inter1S = this.findNearestS(-90, 220);
@@ -201,6 +200,7 @@ export class RoadNetwork {
 
     // City Drive-In Landmarks (all safely positioned on right side d > ROAD_HALF_WIDTH)
     const houseS = this.findNearestS(-215, 220);
+    this.playerStartS = this.wrapS(houseS + 5.0);
     const houseSample = this.getSampleAtS(houseS);
     const houseMapPos = houseSample.pos.clone().addScaledVector(houseSample.right, 22);
 
@@ -221,7 +221,7 @@ export class RoadNetwork {
         centerS: houseS,
         sMin: this.wrapS(houseS - 20),
         sMax: this.wrapS(houseS + 20),
-        dMax: 29,
+        dMax: 29.5,
         parkCheckSMin: this.wrapS(houseS + 1.5),
         parkCheckSMax: this.wrapS(houseS + 8.5),
         parkCheckDMin: 18.5,

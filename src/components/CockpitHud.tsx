@@ -54,6 +54,8 @@ interface CockpitHudProps {
   onToggleHeadlights: () => void;
   onToggleLeftBlinker: () => void;
   onToggleRightBlinker: () => void;
+  onToggleTractionControl: () => void;
+  onToggleAbs: () => void;
   onOpenWheelSetup: (tab?: 'wheel' | 'buttons' | 'car') => void;
   onResetCar: () => void;
   onClearFines: () => void;
@@ -66,19 +68,21 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   mapLandmarks = [],
   cameraMode,
   timeOfDay,
-  transmission,
+  transmission: _transmission,
   mirrorsEnabled,
   isFullscreen,
   muted,
   onCameraChange,
   onTimeChange,
-  onTransmissionChange,
+  onTransmissionChange: _onTransmissionChange,
   onToggleMirrors,
   onToggleFullscreen,
   onToggleMute,
   onToggleHeadlights,
   onToggleLeftBlinker,
   onToggleRightBlinker,
+  onToggleTractionControl,
+  onToggleAbs,
   onOpenWheelSetup,
   onResetCar,
   onClearFines,
@@ -187,7 +191,8 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   const latestNotice = notices[notices.length - 1];
   // Ukrainian legal threshold: +20 km/h tolerance (city 50 -> >70 km/h triggers fine)
   const isSpeeding = telemetry.speedKmh > telemetry.speedLimitKmh + 20;
-  const rpmRatio = Math.min(1, telemetry.rpm / 6500);
+  const maxRpm = Math.max(3000, telemetry.maxRpm || 6500);
+  const rpmRatio = Math.min(1, telemetry.rpm / maxRpm);
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-4">
@@ -307,6 +312,30 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                onClick={onToggleTractionControl}
+                title="Трекшн-контроль TC / Дрифт (T)"
+                className={`rounded px-1.5 py-0.5 font-mono-num text-[10px] font-bold transition-colors ${
+                  telemetry.tcEnabled
+                    ? 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                    : 'bg-amber-400 text-zinc-950'
+                }`}
+              >
+                {telemetry.tcEnabled ? 'TC' : 'DRIFT'}
+              </button>
+              <button
+                type="button"
+                onClick={onToggleAbs}
+                title="Антиблокувальна система (ABS)"
+                className={`rounded px-1.5 py-0.5 font-mono-num text-[10px] font-bold transition-colors ${
+                  telemetry.absEnabled
+                    ? 'bg-sky-500/20 text-sky-300'
+                    : 'bg-zinc-800 text-zinc-500'
+                }`}
+              >
+                ABS
+              </button>
+              <button
+                type="button"
                 onClick={onToggleLeftBlinker}
                 title="Лівий поворот (Q)"
                 className={`rounded px-1.5 py-0.5 font-mono-num text-xs transition-colors ${
@@ -343,6 +372,34 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               </button>
             </div>
           </div>
+
+          {(telemetry.downforceKg >= 8 ||
+            telemetry.activeWingRatio > 0.08 ||
+            telemetry.airbrakeActive ||
+            telemetry.isDrifting) && (
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-white/10 pt-1.5 text-[10px] font-mono-num">
+              <span className="text-zinc-400">
+                Притиск: <strong className="text-sky-300">{telemetry.downforceKg} кг</strong>
+              </span>
+              <div className="flex items-center gap-1.5">
+                {telemetry.activeWingRatio > 0.1 && (
+                  <span className="rounded bg-sky-500/20 px-1.5 py-0.2 text-sky-300">
+                    КРИЛО
+                  </span>
+                )}
+                {telemetry.airbrakeActive && (
+                  <span className="rounded bg-rose-500/25 px-1.5 py-0.2 text-rose-300">
+                    AIRBRAKE
+                  </span>
+                )}
+                {telemetry.isDrifting && (
+                  <span className="rounded bg-amber-400/25 px-1.5 py-0.2 text-amber-300">
+                    DRIFT
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Top-Center Calm Instructor Notification (positioned cleanly below enlarged mirror) */}
@@ -489,6 +546,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 {(
                   [
                     ['cockpit', 'Кабіна'],
+                    ['bumper', 'Бампер'],
                     ['hood', 'Капот'],
                     ['chase', 'Зовні'],
                     ['topdown', 'Зверху'],
@@ -551,26 +609,10 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 ))}
               </div>
 
-              <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
-                {(
-                  [
-                    ['auto', 'Автомат'],
-                    ['manual', 'Ручна КП'],
-                  ] as [TransmissionMode, string][]
-                ).map(([tr, label]) => (
-                  <button
-                    key={tr}
-                    type="button"
-                    onClick={() => onTransmissionChange(tr)}
-                    className={`rounded-lg px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
-                      transmission === tr
-                        ? 'bg-zinc-100 text-zinc-950'
-                        : 'text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="flex items-center rounded-xl bg-zinc-900 p-1">
+                <span className="rounded-lg bg-zinc-100 px-2.5 py-1 text-xs font-semibold text-zinc-950 whitespace-nowrap">
+                  Автомат (АКП)
+                </span>
               </div>
 
               <button

@@ -27,6 +27,8 @@ import {
   type TrafficVehicleKind,
   type TrafficVehicleRig,
 } from './vehicleModels';
+import { loadCustomGlbVehicle } from './glbCarLoader';
+import { getVehiclePhysicsSpec, type VehiclePhysicsSpec } from './vehicleSpec';
 import { buildWorld, type WorldEnvironment } from './worldBuilder';
 
 interface TrafficAgent {
@@ -46,12 +48,31 @@ interface TrafficAgent {
   hitPauseTimer: number;
 }
 
+interface FlameParticle {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+interface SmokeParticle {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
 const _camPosTarget = new THREE.Vector3();
 const _camLookTarget = new THREE.Vector3();
 const _forwardVec = new THREE.Vector3();
 const _sunTargetPos = new THREE.Vector3();
-
-const GEAR_RATIOS = [3.6, 2.25, 1.52, 1.12, 0.88, 0.72]; // 1..6
+const _socketWorldPos = new THREE.Vector3();
 
 export class DrivingEngine {
   private container: HTMLElement;
@@ -74,7 +95,20 @@ export class DrivingEngine {
   private world!: WorldEnvironment;
   private playerRig!: PlayerVehicleRig;
   private carCustomization: CarCustomization = { ...DEFAULT_CAR_CUSTOMIZATION };
+  private currentSpec: VehiclePhysicsSpec = getVehiclePhysicsSpec(DEFAULT_CAR_CUSTOMIZATION.model);
+  private modelLoadSeq = 0;
   private trafficAgents: TrafficAgent[] = [];
+
+  // VFX Pools (Exhaust shift flames, tire smoke, asphalt skidmarks)
+  private vfxGroup!: THREE.Group;
+  private flamePool: FlameParticle[] = [];
+  private flameCursor = 0;
+  private smokePool: SmokeParticle[] = [];
+  private smokeCursor = 0;
+  private smokeEmitAccum = 0;
+  private skidPool: THREE.Mesh[] = [];
+  private skidCursor = 0;
+  private skidEmitAccum = 0;
 
   // Enlarged Rearview mirrors (left, center, right)
   private mirrorsEnabled = true;
@@ -107,10 +141,25 @@ export class DrivingEngine {
   private currentS = 0;
   private currentD = OUTER_LANE_OFFSET;
   private gearIndex = 1;
+  private prevGearIndex = 1;
+  private pdkShiftTimer = 0;
   private rpm = 850;
   private transmission: TransmissionMode = 'auto';
   private cameraMode: CameraMode = 'cockpit';
   private timeOfDay: TimeOfDay = 'day';
+
+  // Active Aero, Safety & Doors
+  private tcEnabled = true;
+  private absEnabled = true;
+  private doorsOpen = false;
+  private doorAnimRatio = 0;
+  private activeWingRatio = 0;
+  private airbrakeActive = false;
+  private aeroFlapsRatio = 0;
+  private downforceKg = 0;
+  private isDrifting = false;
+  private driftSlipAngle = 0;
+  private driftSlipIntensity = 0;
 
   // Lights & Blinkers
   private leftBlinker = false;
@@ -124,6 +173,7 @@ export class DrivingEngine {
   private wheelSpinAngle = 0;
   private bodyRoll = 0;
   private bodyPitch = 0;
+  private bodyBounce = 0;
   private camYawOffset = 0;
   private steerKickOffset = 0;
   private steerKickVel = 0;
@@ -177,6 +227,7 @@ export class DrivingEngine {
     this.audio = opts.audio;
     if (opts.initialCarCustomization) {
       this.carCustomization = { ...opts.initialCarCustomization };
+      this.currentSpec = getVehiclePhysicsSpec(this.carCustomization.model);
     }
     this.onTelemetry = opts.onTelemetry;
     this.onNotice = opts.onNotice;
@@ -288,6 +339,7 @@ export class DrivingEngine {
 
     this.playerRig = createPlayerVehicle(this.carCustomization);
     this.scene.add(this.playerRig.root);
+    this.initVfxPools();
 
     this.spawnTraffic();
     this.resetPlayerCar();
@@ -302,6 +354,138 @@ export class DrivingEngine {
     this.running = true;
     this.clock.start();
     this.tick();
+  }
+
+  private initVfxPools(): void {
+    this.vfxGroup = new THREE.Group();
+    this.scene.add(this.vfxGroup);
+
+    const flameGeo = new THREE.SphereGeometry(0.11, 8, 6);
+    for (let i = 0; i < 12; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: i % 2 === 0 ? 0xff7b1c : 0x60a5fa,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(flameGeo, mat);
+      mesh.visible = false;
+      this.vfxGroup.add(mesh);
+      this.flamePool.push({ mesh, mat, life: 0, maxLife: 0.14, vx: 0, vy: 0, vz: 0 });
+    }
+
+    const smokeGeo = new THREE.DodecahedronGeometry(0.28, 0);
+    for (let i = 0; i < 28; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xd4d4d8,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(smokeGeo, mat);
+      mesh.visible = false;
+      this.vfxGroup.add(mesh);
+      this.smokePool.push({ mesh, mat, life: 0, maxLife: 0.65, vx: 0, vy: 0, vz: 0 });
+    }
+
+    const skidGeo = new THREE.PlaneGeometry(0.32, 0.95);
+    skidGeo.rotateX(-Math.PI * 0.5);
+    for (let i = 0; i < 80; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x18181b,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      const mesh = new THREE.Mesh(skidGeo, mat);
+      mesh.visible = false;
+      this.vfxGroup.add(mesh);
+      this.skidPool.push(mesh);
+    }
+  }
+
+  private spawnExhaustFlame(socket: THREE.Object3D): void {
+    socket.getWorldPosition(_socketWorldPos);
+    const p = this.flamePool[this.flameCursor];
+    this.flameCursor = (this.flameCursor + 1) % this.flamePool.length;
+    p.mesh.position.copy(_socketWorldPos);
+    p.mesh.scale.set(0.85, 0.85, 1.8);
+    p.mesh.rotation.y = this.carHeading;
+    p.mesh.visible = true;
+    p.life = 0.15;
+    p.maxLife = 0.15;
+    p.mat.opacity = 0.95;
+    const backX = Math.sin(this.carHeading);
+    const backZ = Math.cos(this.carHeading);
+    p.vx = backX * 3.5;
+    p.vy = 0.35;
+    p.vz = backZ * 3.5;
+  }
+
+  private spawnTireSmoke(socket: THREE.Object3D, intensity: number): void {
+    socket.getWorldPosition(_socketWorldPos);
+    const p = this.smokePool[this.smokeCursor];
+    this.smokeCursor = (this.smokeCursor + 1) % this.smokePool.length;
+    p.mesh.position.set(
+      _socketWorldPos.x + (Math.random() - 0.5) * 0.18,
+      _socketWorldPos.y + 0.14,
+      _socketWorldPos.z + (Math.random() - 0.5) * 0.18,
+    );
+    p.mesh.scale.setScalar(0.55 + intensity * 0.45);
+    p.mesh.visible = true;
+    p.life = 0.65;
+    p.maxLife = 0.65;
+    p.mat.opacity = Math.min(0.45, 0.22 + intensity * 0.25);
+    p.vx = (Math.random() - 0.5) * 0.8;
+    p.vy = 0.85 + Math.random() * 0.55;
+    p.vz = (Math.random() - 0.5) * 0.8;
+  }
+
+  private spawnSkidMark(socket: THREE.Object3D): void {
+    socket.getWorldPosition(_socketWorldPos);
+    const mesh = this.skidPool[this.skidCursor];
+    this.skidCursor = (this.skidCursor + 1) % this.skidPool.length;
+    mesh.position.set(_socketWorldPos.x, this.carY + 0.022, _socketWorldPos.z);
+    mesh.rotation.set(0, this.carHeading + this.driftSlipAngle * 0.65, 0);
+    mesh.visible = true;
+  }
+
+  private updateVfxPools(dt: number): void {
+    for (let i = 0; i < this.flamePool.length; i++) {
+      const p = this.flamePool[i];
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      const ratio = p.life / p.maxLife;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      p.mesh.scale.setScalar(0.55 + ratio * 0.9);
+      p.mat.opacity = ratio * 0.95;
+    }
+
+    for (let i = 0; i < this.smokePool.length; i++) {
+      const p = this.smokePool[i];
+      if (p.life <= 0) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      const ratio = p.life / p.maxLife;
+      p.mesh.position.x += p.vx * dt;
+      p.mesh.position.y += p.vy * dt;
+      p.mesh.position.z += p.vz * dt;
+      const grow = 1.0 + (1 - ratio) * 2.1;
+      p.mesh.scale.setScalar(grow);
+      p.mat.opacity = ratio * 0.34;
+    }
   }
 
   private spawnTraffic(): void {
@@ -374,8 +558,12 @@ export class DrivingEngine {
   }
 
   private clearTrafficAroundPlayer(backMeters = 36, forwardMeters = 52): void {
+    const inRightDriveway = this.currentD > ROAD_HALF_WIDTH;
     for (const a of this.trafficAgents) {
-      if (Math.abs(a.d - this.currentD) > 4.6) continue;
+      const sameLateralCorridor = inRightDriveway
+        ? a.d > 0
+        : Math.abs(a.d - this.currentD) <= 4.6;
+      if (!sameLateralCorridor) continue;
       const delta = this.road.signedDeltaS(this.currentS, a.s);
       if (delta >= -backMeters && delta <= forwardMeters) {
         const shiftOffset =
@@ -401,20 +589,36 @@ export class DrivingEngine {
   }
 
   public resetPlayerCar(): void {
-    const startS = this.road.playerStartS;
+    const garageZone = this.road.parkingZones.find((z) => z.id === 'house_garage');
+    const startS = garageZone ? this.road.wrapS(garageZone.centerS + 5.0) : this.road.playerStartS;
+    const startD = garageZone ? 16.6 : OUTER_LANE_OFFSET;
     const sample = this.road.getSampleAtS(startS);
-    const pos = sample.pos.clone().addScaledVector(sample.right, OUTER_LANE_OFFSET);
+    const pos = sample.pos.clone().addScaledVector(sample.right, startD);
+    const fwd = garageZone ? sample.right.clone().negate() : sample.tangent;
+
     this.carX = pos.x;
     this.carY = pos.y;
     this.carZ = pos.z;
-    this.carHeading = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+    this.carHeading = Math.atan2(-fwd.x, -fwd.z);
     this.carSpeed = 0;
     this.currentS = startS;
-    this.currentD = OUTER_LANE_OFFSET;
+    this.currentD = startD;
     this.gearIndex = 1;
-    this.rpm = 850;
+    this.prevGearIndex = 1;
+    this.pdkShiftTimer = 0;
+    this.rpm = this.currentSpec.idleRpm;
     this.bodyRoll = 0;
     this.bodyPitch = 0;
+    this.bodyBounce = 0;
+    this.activeWingRatio = 0;
+    this.airbrakeActive = false;
+    this.aeroFlapsRatio = 0;
+    this.downforceKg = 0;
+    this.isDrifting = false;
+    this.driftSlipAngle = 0;
+    this.driftSlipIntensity = 0;
+    this.doorsOpen = false;
+    this.doorAnimRatio = 0;
     this.visualSteer = 0;
     this.steerKickOffset = 0;
     this.steerKickVel = 0;
@@ -431,7 +635,7 @@ export class DrivingEngine {
     const wasPaused = this.paused;
     this.paused = paused;
     if (paused) {
-      this.audio.update(800, 0, 0, false);
+      this.audio.update(this.currentSpec.idleRpm, 0, 0, false, 0, this.currentSpec.redlineRpm);
     } else if (wasPaused) {
       this.clearTrafficAroundPlayer(34, 48);
     }
@@ -446,28 +650,66 @@ export class DrivingEngine {
     this.onMirrorsChange?.(enabled);
   }
 
-  public setCarCustomization(custom: CarCustomization): void {
-    this.carCustomization = { ...custom };
-    if (!this.scene || !this.playerRig) return;
-
-    const oldRoot = this.playerRig.root;
-    this.scene.remove(oldRoot);
-    oldRoot.traverse((obj) => {
+  private disposeRigTree(rigRoot: THREE.Object3D): void {
+    rigRoot.traverse((obj) => {
       if (obj instanceof THREE.Mesh) {
         obj.geometry.dispose();
-        if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m) continue;
+          for (const val of Object.values(m)) {
+            if (val instanceof THREE.Texture && !val.userData?.shared) {
+              val.dispose();
+            }
+          }
+          m.dispose();
         }
       }
     });
+  }
 
-    this.playerRig = createPlayerVehicle(this.carCustomization);
+  private swapPlayerRig(nextRig: PlayerVehicleRig): void {
+    if (!this.scene) return;
+    if (this.playerRig) {
+      const oldRoot = this.playerRig.root;
+      this.scene.remove(oldRoot);
+      this.disposeRigTree(oldRoot);
+    }
+    this.playerRig = nextRig;
     this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
     this.playerRig.root.rotation.set(0, this.carHeading, 0);
     this.scene.add(this.playerRig.root);
     this.setHeadlights(this.headlights);
+  }
+
+  public setCarCustomization(custom: CarCustomization): void {
+    this.carCustomization = { ...custom };
+    this.currentSpec = getVehiclePhysicsSpec(custom.model);
+    if (!this.scene || !this.playerRig) return;
+
+    const seq = ++this.modelLoadSeq;
+
+    if (custom.customModelUrl) {
+      const label = custom.customModelName || '3D-модель';
+      this.emitNotice(`Завантаження моделі ${label}...`, 'info');
+      void loadCustomGlbVehicle(custom.customModelUrl, custom)
+        .then((rig) => {
+          if (!this.running || seq !== this.modelLoadSeq) {
+            this.disposeRigTree(rig.root);
+            return;
+          }
+          this.swapPlayerRig(rig);
+          this.emitNotice(`3D-модель завантажено: ${label}`, 'good');
+        })
+        .catch(() => {
+          if (!this.running || seq !== this.modelLoadSeq) return;
+          this.emitNotice('Не вдалося завантажити .glb/.gltf файл. Перевірте формат.', 'warning');
+        });
+      return;
+    }
+
+    const nextRig = createPlayerVehicle(this.carCustomization);
+    this.swapPlayerRig(nextRig);
   }
 
   public setCameraMode(mode: CameraMode): void {
@@ -483,8 +725,37 @@ export class DrivingEngine {
     }
   }
 
-  public setTransmission(mode: TransmissionMode): void {
-    this.transmission = mode;
+  public setTransmission(_mode: TransmissionMode): void {
+    // Automatic transmission only
+    this.transmission = 'auto';
+  }
+
+  public setTractionControl(enabled: boolean): void {
+    this.tcEnabled = enabled;
+    this.emitNotice(
+      enabled
+        ? 'Трекшн-контроль (TC) увімкнено — стабільне зчеплення'
+        : 'Трекшн-контроль (TC) вимкнено — режим Drift активний',
+      enabled ? 'info' : 'warning',
+    );
+  }
+
+  public setAbsEnabled(enabled: boolean): void {
+    this.absEnabled = enabled;
+    this.emitNotice(enabled ? 'ABS увімкнено' : 'ABS вимкнено', 'info');
+  }
+
+  public toggleDoors(): void {
+    if (!this.doorsOpen && Math.abs(this.carSpeed) * 3.6 > 8) {
+      this.emitNotice('Зупиніться, щоб відчинити двері', 'warning');
+      return;
+    }
+    this.doorsOpen = !this.doorsOpen;
+    this.emitNotice(this.doorsOpen ? 'Двері відчинено' : 'Двері зачинено', 'info');
+  }
+
+  public getPhysicsSpec(): VehiclePhysicsSpec {
+    return this.currentSpec;
   }
 
   public setHeadlights(on: boolean): void {
@@ -493,6 +764,7 @@ export class DrivingEngine {
     this.playerRig.headlightLeft.intensity = intensity;
     this.playerRig.headlightRight.intensity = intensity;
     this.playerRig.headlightLenses.emissiveIntensity = on ? 2.2 : 0.4;
+    this.playerRig.drlMat.emissiveIntensity = on || this.timeOfDay === 'night' ? 2.3 : 1.45;
   }
 
   public toggleLeftBlinker(): void {
@@ -784,7 +1056,7 @@ export class DrivingEngine {
       if (events.setCamera) {
         this.setCameraMode(events.setCamera);
       } else if (events.cycleCamera) {
-        const order: CameraMode[] = ['cockpit', 'hood', 'chase', 'topdown'];
+        const order: CameraMode[] = ['cockpit', 'bumper', 'hood', 'chase', 'topdown'];
         const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
         this.setCameraMode(next);
       }
@@ -795,49 +1067,38 @@ export class DrivingEngine {
         this.onTimeOfDayChange?.(nextTod);
       }
       if (events.toggleTransmission) {
-        const nextTr: TransmissionMode = this.transmission === 'auto' ? 'manual' : 'auto';
-        this.setTransmission(nextTr);
-        this.onTransmissionChange?.(nextTr);
+        this.setTransmission('auto');
+        this.onTransmissionChange?.('auto');
+      }
+      if (events.toggleTractionControl) {
+        this.setTractionControl(!this.tcEnabled);
+      }
+      if (events.toggleDoors) {
+        this.toggleDoors();
       }
       if (events.toggleMute) {
         this.onToggleMute?.();
       }
       if (events.resetCar) {
         this.resetPlayerCar();
-        this.emitNotice('Авто повернуто на міську смугу', 'info');
+        this.emitNotice('Авто повернуто до виїзду з гаражу', 'info');
       }
 
-      if (this.transmission === 'manual') {
-        if (events.gearUp && this.gearIndex < 6) {
-          this.gearIndex++;
-          if (this.gearIndex === 1) this.emitNotice('Увімкнено 1-шу передачу (вперед)', 'info');
+      // Automatic transmission with D (1..8) / R (0) selector
+      if (events.gearDown && this.gearIndex >= 1) {
+        if (this.carSpeed < 1.8) {
+          this.gearIndex = 0;
+          this.emitNotice('Увімкнено задній хід (R) — натисніть газ для руху назад', 'info');
+        } else {
+          this.emitNotice('Зупиніться, щоб увімкнути задній хід (R)', 'warning');
         }
-        if (events.gearDown && this.gearIndex > 0) {
-          if (this.gearIndex === 1 && this.carSpeed > 1.8) {
-            this.emitNotice('Пригальмуйте перед увімкненням заднього ходу (R)', 'warning');
-          } else {
-            this.gearIndex--;
-            if (this.gearIndex === 0) {
-              this.emitNotice('Увімкнено задній хід (R) — натисніть газ для руху назад', 'info');
-            }
-          }
-        }
-      } else {
-        if (events.gearDown && this.gearIndex >= 1) {
-          if (this.carSpeed < 1.8) {
-            this.gearIndex = 0;
-            this.emitNotice('Увімкнено задній хід (R) — натисніть газ для руху назад', 'info');
-          } else {
-            this.emitNotice('Зупиніться, щоб увімкнути задній хід (R)', 'warning');
-          }
-        } else if (events.gearUp && this.gearIndex === 0) {
-          if (this.carSpeed > -1.8) {
-            this.gearIndex = 1;
-            this.brakeReleasedSinceStop = false;
-            this.emitNotice('Увімкнено передній хід (D)', 'info');
-          } else {
-            this.emitNotice('Пригальмуйте перед перемиканням уперед (D)', 'warning');
-          }
+      } else if (events.gearUp && this.gearIndex === 0) {
+        if (this.carSpeed > -1.8) {
+          this.gearIndex = 1;
+          this.brakeReleasedSinceStop = false;
+          this.emitNotice('Увімкнено передній хід (D)', 'info');
+        } else {
+          this.emitNotice('Пригальмуйте перед перемиканням уперед (D)', 'warning');
         }
       }
 
@@ -849,9 +1110,17 @@ export class DrivingEngine {
         inputState.brake,
         inputState.handbrake,
       );
+      this.updateVfxPools(dt);
       this.updateBlinkers(dt);
       this.evaluateDrivingRules(dt);
-      this.audio.update(this.rpm, inputState.throttle, Math.abs(this.carSpeed) * 3.6, inputState.horn);
+      this.audio.update(
+        this.rpm,
+        inputState.throttle,
+        Math.abs(this.carSpeed) * 3.6,
+        inputState.horn,
+        this.driftSlipIntensity,
+        this.currentSpec.redlineRpm,
+      );
     } else {
       this.updateBlinkers(dt);
     }
@@ -873,70 +1142,152 @@ export class DrivingEngine {
     brakeInput: number,
     handbrake: boolean,
   ): void {
+    const spec = this.currentSpec;
     const absSpeed = Math.abs(this.carSpeed);
     const speedKmh = absSpeed * 3.6;
+    const wheelR = this.playerRig.wheelRadius || 0.345;
 
-    // Throttle ALWAYS drives (forward in 1..6, reverse in R). Brake ALWAYS slows/stops.
+    // Throttle ALWAYS drives (forward in D 1..8, reverse in R). Brake ALWAYS slows/stops.
     const effectiveThrottle = throttleInput;
     const effectiveBrake = brakeInput;
 
-    if (this.transmission === 'auto' && this.gearIndex >= 1) {
-      if (speedKmh < 22) this.gearIndex = 1;
-      else if (speedKmh < 42) this.gearIndex = 2;
-      else if (speedKmh < 68) this.gearIndex = 3;
-      else if (speedKmh < 96) this.gearIndex = 4;
-      else if (speedKmh < 126) this.gearIndex = 5;
-      else this.gearIndex = 6;
+    const maxSpeedKmhCfg = THREE.MathUtils.clamp(this.input.config.maxSpeedKmh || 140, 40, 310);
+    const maxSpeedMs = maxSpeedKmhCfg / 3.6;
+
+    // PDK / Automatic gearbox shifting across spec.gearRatios (8-speed PDK on GTS-911!)
+    if (this.pdkShiftTimer > 0) {
+      this.pdkShiftTimer = Math.max(0, this.pdkShiftTimer - dt);
     }
 
-    const maxSpeedKmhCfg = THREE.MathUtils.clamp(this.input.config.maxSpeedKmh || 140, 40, 220);
-    const maxSpeedMs = maxSpeedKmhCfg / 3.6;
+    const totalGears = spec.gearRatios.length;
+    if (this.gearIndex >= 1) {
+      const wheelRpm = (absSpeed / (2 * Math.PI * wheelR)) * 60;
+      const currRatio = spec.gearRatios[Math.min(this.gearIndex - 1, totalGears - 1)] ?? 1;
+      const currEngineRpm = wheelRpm * currRatio * spec.finalDrive;
+
+      const upshiftRpm = THREE.MathUtils.lerp(
+        spec.redlineRpm * 0.45,
+        spec.redlineRpm * 0.92,
+        effectiveThrottle,
+      );
+      const downshiftRpm = THREE.MathUtils.lerp(
+        spec.idleRpm * 1.45,
+        spec.redlineRpm * 0.48,
+        effectiveThrottle,
+      );
+
+      this.prevGearIndex = this.gearIndex;
+      if (currEngineRpm > upshiftRpm && this.gearIndex < totalGears && this.pdkShiftTimer <= 0) {
+        this.gearIndex++;
+        this.pdkShiftTimer = spec.shiftTimeSec;
+        if (effectiveThrottle > 0.45 && currEngineRpm > 4200) {
+          this.audio.playShiftPop(effectiveThrottle);
+          this.spawnExhaustFlame(this.playerRig.exhaustSocketL);
+          this.spawnExhaustFlame(this.playerRig.exhaustSocketR);
+        }
+      } else if (currEngineRpm < downshiftRpm && this.gearIndex > 1 && this.pdkShiftTimer <= 0) {
+        this.gearIndex--;
+        this.pdkShiftTimer = spec.shiftTimeSec;
+      }
+    }
+
+    // Active Aero & Dynamic Downforce (up to 150 kg at 250 km/h on GTS-911)
+    this.airbrakeActive =
+      spec.airbrakeEnabled && speedKmh > 85 && (effectiveBrake > 0.2 || handbrake);
+    let targetWing = 0;
+    if (spec.hasActiveAero) {
+      if (this.airbrakeActive || speedKmh >= spec.wingDeploySpeedKmh) {
+        targetWing = 1;
+      } else if (speedKmh > spec.wingDeploySpeedKmh * 0.8) {
+        targetWing =
+          (speedKmh - spec.wingDeploySpeedKmh * 0.8) / (spec.wingDeploySpeedKmh * 0.2);
+      }
+    }
+    this.activeWingRatio = THREE.MathUtils.damp(this.activeWingRatio, targetWing, 7, dt);
+
+    const wingLiftBonus = 1 + this.activeWingRatio * 0.35 + (this.airbrakeActive ? 0.28 : 0);
+    this.downforceKg =
+      spec.downforceMaxKgAt250 * Math.pow(speedKmh / 250, 2) * wingLiftBonus;
+    const gripFactor =
+      ((spec.tireFrictionFront + spec.tireFrictionRear) * 0.5) *
+      (1 + this.downforceKg / Math.max(800, spec.massKg));
+
+    // Engine torque curve + PDK power delivery
+    const activeRatio =
+      this.gearIndex === 0
+        ? Math.abs(spec.reverseRatio)
+        : (spec.gearRatios[Math.min(this.gearIndex - 1, totalGears - 1)] ?? 1);
+    const rpmNorm = THREE.MathUtils.clamp(
+      (this.rpm - spec.idleRpm) / Math.max(1000, spec.redlineRpm - spec.idleRpm),
+      0,
+      1,
+    );
+    const torqueCurve = 0.72 + Math.sin(rpmNorm * Math.PI * 0.82) * 0.28;
+    const shiftCut = this.pdkShiftTimer > 0 ? 0.35 : 1.0;
+
+    // Normalized powertrain thrust scaled with realistic torque/mass ratio
+    const wheelForceAccel =
+      ((spec.maxTorqueNm * torqueCurve * activeRatio * spec.finalDrive * 0.36) /
+        (wheelR * spec.massKg)) *
+      shiftCut;
 
     let accel = 0;
     if (this.gearIndex === 0) {
       // Reverse gear (R): Gas accelerates backward, Brake decelerates toward stop
       if (effectiveThrottle > 0.015) {
-        const targetRevMs = -Math.pow(effectiveThrottle, 0.85) * 10.5;
+        const targetRevMs = -Math.pow(effectiveThrottle, 0.85) * 11.0;
         if (this.carSpeed > targetRevMs) {
-          accel -= effectiveThrottle * 5.8 + Math.min(2.5, (this.carSpeed - targetRevMs) * 0.4);
+          accel -=
+            effectiveThrottle * Math.min(8.5, Math.max(5.5, wheelForceAccel * 0.45)) +
+            Math.min(2.5, (this.carSpeed - targetRevMs) * 0.4);
         } else {
           accel += Math.min(3.0, (targetRevMs - this.carSpeed) * 0.9);
         }
       }
       if (effectiveBrake > 0.01) {
-        const brakeDecel = effectiveBrake * 15.0;
+        const brakeDecel = effectiveBrake * (spec.brakeTorqueNm / (wheelR * spec.massKg)) * 1.45;
         if (this.carSpeed < -0.08) accel += brakeDecel;
         else if (this.carSpeed > 0.08) accel -= brakeDecel;
       }
     } else {
-      const ratio = GEAR_RATIOS[this.gearIndex - 1] ?? 1.0;
       if (effectiveThrottle > 0.015) {
         const targetCruiseMs = Math.pow(effectiveThrottle, 0.85) * maxSpeedMs;
         if (this.carSpeed < targetCruiseMs) {
           const gap = targetCruiseMs - this.carSpeed;
-          const baseForce = effectiveThrottle * (3.2 + ratio * 1.25) + Math.min(4.5, gap * 0.45);
-          accel += Math.min(11.0, baseForce);
+          const baseForce =
+            effectiveThrottle * Math.min(13.8, Math.max(4.4, wheelForceAccel)) * gripFactor * 0.85 +
+            Math.min(4.2, gap * 0.42);
+          accel += Math.min(14.8, baseForce);
         } else {
-          accel -= Math.min(3.2, (this.carSpeed - targetCruiseMs) * 0.9);
+          accel -= Math.min(3.4, (this.carSpeed - targetCruiseMs) * 0.95);
         }
       }
 
       if (effectiveBrake > 0.01) {
-        const brakeDecel = effectiveBrake * 14.5;
-        if (this.carSpeed > 0.08) accel -= brakeDecel;
-        else if (this.carSpeed < -0.08) accel += brakeDecel;
+        const absPenalty = !this.absEnabled && effectiveBrake > 0.86 && speedKmh > 40 ? 0.78 : 1.0;
+        const baseBrakeDecel =
+          effectiveBrake *
+          Math.max(12.5, (spec.brakeTorqueNm / (wheelR * spec.massKg)) * 1.65) *
+          absPenalty;
+        const airbrakeDrag = this.airbrakeActive ? 3.2 * (speedKmh / 180) : 0;
+        const totalBrake = baseBrakeDecel + airbrakeDrag;
+        if (this.carSpeed > 0.08) accel -= totalBrake;
+        else if (this.carSpeed < -0.08) accel += totalBrake;
       }
     }
 
     if (handbrake) {
-      const hb = 18.0;
+      const hb = 17.5;
       if (this.carSpeed > 0.2) accel -= hb;
       else if (this.carSpeed < -0.2) accel += hb;
       else this.carSpeed = 0;
     }
 
-    const drag = 0.00045 * this.carSpeed * absSpeed + 0.035 * this.carSpeed;
-    accel -= drag;
+    // Aerodynamic drag (Cd = 0.30 on GTS-911) + rolling resistance
+    const aeroDragDecel =
+      (0.5 * 1.225 * spec.dragCoefficient * 2.12 * this.carSpeed * absSpeed) / spec.massKg;
+    const rollingDrag = 0.032 * this.carSpeed;
+    accel -= aeroDragDecel + rollingDrag;
 
     this.carSpeed += accel * dt;
     if (
@@ -946,14 +1297,21 @@ export class DrivingEngine {
     ) {
       this.carSpeed = 0;
     }
-    this.carSpeed = Math.max(-9.5, Math.min(maxSpeedMs, this.carSpeed));
+    this.carSpeed = Math.max(-10.5, Math.min(maxSpeedMs, this.carSpeed));
 
-    const gearRatio = this.gearIndex === 0 ? 3.5 : GEAR_RATIOS[this.gearIndex - 1];
-    const targetRpm = Math.max(
-      820,
-      Math.min(6400, 820 + absSpeed * gearRatio * 145 + effectiveThrottle * 850),
+    // Wheel-coupled Engine RPM + Active Cooling Flaps (open > 4000 RPM)
+    const wheelRpmNow = (Math.abs(this.carSpeed) / (2 * Math.PI * wheelR)) * 60;
+    const coupledRpm = wheelRpmNow * activeRatio * spec.finalDrive;
+    const targetRpm = THREE.MathUtils.clamp(
+      Math.max(spec.idleRpm + effectiveThrottle * 950, coupledRpm + effectiveThrottle * 320),
+      spec.idleRpm,
+      spec.redlineRpm,
     );
-    this.rpm = THREE.MathUtils.damp(this.rpm, targetRpm, 9, dt);
+    this.rpm = THREE.MathUtils.damp(this.rpm, targetRpm, 11, dt);
+
+    const targetFlaps =
+      spec.hasActiveAero && (this.rpm >= spec.frontFlapsCoolingRpm || speedKmh > 145) ? 1 : 0;
+    this.aeroFlapsRatio = THREE.MathUtils.damp(this.aeroFlapsRatio, targetFlaps, 8, dt);
 
     // Steering wheel spring kickback decay (noticeable oscillation on collision)
     const kickAccel = -95 * this.steerKickOffset - 8.2 * this.steerKickVel;
@@ -966,12 +1324,55 @@ export class DrivingEngine {
     this.impactShake = Math.max(0, this.impactShake - dt * 2.4);
 
     this.visualSteer = THREE.MathUtils.damp(this.visualSteer, steerInput, 12, dt);
-    const maxSteerAngle = THREE.MathUtils.lerp(0.54, 0.22, Math.min(1, speedKmh / 105));
+    const maxSteerAngle = THREE.MathUtils.lerp(0.54, 0.21, Math.min(1, speedKmh / 145));
     const frontWheelAngle = -this.visualSteer * maxSteerAngle + this.steerKickOffset * 0.22;
 
+    // Drift & Traction Control physics (AWD 30/70 rear bias / RWD allows controlled oversteer when TC OFF)
+    const canOversteer = spec.drivetrain !== 'FWD' && speedKmh > 22 && this.carSpeed > 0;
+    const driftTrigger =
+      canOversteer &&
+      ((!this.tcEnabled && effectiveThrottle > 0.52 && Math.abs(steerInput) > 0.24) ||
+        (handbrake && Math.abs(steerInput) > 0.2));
+
+    let targetDriftAngle = 0;
+    if (driftTrigger) {
+      const rearBias = spec.torqueSplitRear;
+      targetDriftAngle = -Math.sign(steerInput) * Math.min(0.32, 0.14 + rearBias * 0.18);
+      this.isDrifting = true;
+      this.driftSlipIntensity = THREE.MathUtils.damp(this.driftSlipIntensity, 0.95, 8, dt);
+    } else {
+      this.isDrifting = Math.abs(this.driftSlipAngle) > 0.05;
+      this.driftSlipIntensity = THREE.MathUtils.damp(
+        this.driftSlipIntensity,
+        !this.absEnabled && effectiveBrake > 0.85 && speedKmh > 35 ? 0.65 : 0,
+        7,
+        dt,
+      );
+    }
+    this.driftSlipAngle = THREE.MathUtils.damp(this.driftSlipAngle, targetDriftAngle, 5.5, dt);
+
     const wheelbase = 2.72;
-    const angularVel = (this.carSpeed / wheelbase) * Math.tan(frontWheelAngle);
+    const driftYawBoost = this.isDrifting ? 1.28 : 1.0;
+    const angularVel = (this.carSpeed / wheelbase) * Math.tan(frontWheelAngle) * driftYawBoost;
     this.carHeading += angularVel * dt;
+
+    // Tire smoke & asphalt skidmarks VFX from Wheel Sockets
+    const smokeActive =
+      this.driftSlipIntensity > 0.18 || (handbrake && speedKmh > 18) || (!this.absEnabled && effectiveBrake > 0.85 && speedKmh > 38);
+    if (smokeActive) {
+      this.smokeEmitAccum += dt;
+      this.skidEmitAccum += dt;
+      if (this.smokeEmitAccum >= 0.045) {
+        this.smokeEmitAccum = 0;
+        this.spawnTireSmoke(this.playerRig.wheelSockets[2], this.driftSlipIntensity);
+        this.spawnTireSmoke(this.playerRig.wheelSockets[3], this.driftSlipIntensity);
+      }
+      if (this.skidEmitAccum >= 0.032) {
+        this.skidEmitAccum = 0;
+        this.spawnSkidMark(this.playerRig.wheelSockets[2]);
+        this.spawnSkidMark(this.playerRig.wheelSockets[3]);
+      }
+    }
 
     const fwdX = -Math.sin(this.carHeading);
     const fwdZ = -Math.cos(this.carHeading);
@@ -1265,9 +1666,8 @@ export class DrivingEngine {
       }
     }
 
-    // Visual wheel rotation & steering wheel spin (includes strong kickback!)
-    const wRadius = this.playerRig.wheelRadius || 0.34;
-    this.wheelSpinAngle += (this.carSpeed / wRadius) * dt;
+    // Visual wheel rotation & steering wheel spin (calipers steer with front pivots without spinning!)
+    this.wheelSpinAngle += (this.carSpeed / wheelR) * dt;
     for (const w of this.playerRig.wheels) {
       w.rotation.x = -this.wheelSpinAngle;
     }
@@ -1278,24 +1678,64 @@ export class DrivingEngine {
     this.playerRig.steeringWheel.rotation.z =
       -this.visualSteer * maxWheelRad + this.steerKickOffset * 1.9;
 
-    const targetRoll = THREE.MathUtils.clamp(-angularVel * (absSpeed * 0.008), -0.055, 0.055);
-    const targetPitch = THREE.MathUtils.clamp(accel * 0.0035, -0.04, 0.04);
-    this.bodyRoll = THREE.MathUtils.damp(this.bodyRoll, targetRoll, 10, dt);
-    this.bodyPitch = THREE.MathUtils.damp(this.bodyPitch, targetPitch, 10, dt);
+    // Suspension squat/dive/roll tuned to front/rear spring rates & travel
+    const avgSpring = (spec.springRateFrontNm + spec.springRateRearNm) * 0.5;
+    const springScale = THREE.MathUtils.clamp(45000 / avgSpring, 0.48, 1.25);
+    const targetRoll = THREE.MathUtils.clamp(
+      -angularVel * (absSpeed * 0.0075) * springScale,
+      -0.052,
+      0.052,
+    );
+    const targetPitch = THREE.MathUtils.clamp(accel * 0.0032 * springScale, -0.042, 0.042);
+    this.bodyRoll = THREE.MathUtils.damp(this.bodyRoll, targetRoll, 11, dt);
+    this.bodyPitch = THREE.MathUtils.damp(this.bodyPitch, targetPitch, 11, dt);
+
+    const downforceCompression = Math.min(
+      spec.suspensionTravelM * 0.45,
+      (this.downforceKg * 9.81) / (spec.springRateFrontNm + spec.springRateRearNm),
+    );
+    this.bodyBounce = THREE.MathUtils.damp(this.bodyBounce, -downforceCompression, 10, dt);
 
     const slopePitch = Math.asin(THREE.MathUtils.clamp(sd.sample.tangent.y, -0.25, 0.25));
     const facingDot = fwdX * sd.sample.tangent.x + fwdZ * sd.sample.tangent.z;
 
     this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
     this.playerRig.root.rotation.set(0, this.carHeading, 0);
+    this.playerRig.bodyGroup.position.y = this.bodyBounce;
     this.playerRig.bodyGroup.rotation.set(
       this.bodyPitch + slopePitch * facingDot,
-      0,
+      this.driftSlipAngle,
       this.bodyRoll,
     );
 
-    this.playerRig.brakeLights.emissiveIntensity =
-      effectiveBrake > 0.08 || handbrake ? 2.4 : this.headlights ? 0.5 : 0.2;
+    // 18-Bone Rig Animations: Active Wing + Airbrake, Front Aero Flaps, Doors
+    if (spec.hasActiveAero) {
+      this.playerRig.activeWing.position.y = 0.94 + this.activeWingRatio * 0.11;
+      this.playerRig.activeWing.position.z = 2.02 + this.activeWingRatio * 0.08;
+      this.playerRig.activeWing.rotation.x = this.airbrakeActive
+        ? -0.44
+        : this.activeWingRatio * -0.08;
+
+      for (const flap of this.playerRig.aeroFlapsLeft) {
+        flap.rotation.y = this.aeroFlapsRatio * 0.56;
+      }
+      for (const flap of this.playerRig.aeroFlapsRight) {
+        flap.rotation.y = -this.aeroFlapsRatio * 0.56;
+      }
+    }
+
+    if (this.doorsOpen && speedKmh > 8) {
+      this.doorsOpen = false;
+      this.emitNotice('Двері автоматично зачинено на швидкості', 'info');
+    }
+    this.doorAnimRatio = THREE.MathUtils.damp(this.doorAnimRatio, this.doorsOpen ? 1 : 0, 7.5, dt);
+    this.playerRig.doorLeftPivot.rotation.y = -this.doorAnimRatio * 1.02;
+    this.playerRig.doorRightPivot.rotation.y = this.doorAnimRatio * 1.02;
+
+    // Continuous Rear LED Lightbar: 5x emissive jump under braking (0.45 -> 2.35)
+    const isBrakingNow = effectiveBrake > 0.08 || handbrake;
+    const baseTailGlow = spec.hasActiveAero ? 0.45 : this.headlights ? 0.5 : 0.22;
+    this.playerRig.brakeLights.emissiveIntensity = isBrakingNow ? 2.45 : baseTailGlow;
   }
 
   private updateBlinkers(dt: number): void {
@@ -1594,6 +2034,7 @@ export class DrivingEngine {
       pz &&
       speedKmh < 1.5 &&
       !this.rewardedParkingZones.has(pz.id) &&
+      (pz.id !== 'house_garage' || this.distanceMeters > 40) &&
       this.currentD >= pz.parkCheckDMin &&
       this.currentD <= pz.parkCheckDMax &&
       this.road.isSWithinSpan(this.currentS, pz.parkCheckSMin, pz.parkCheckSMax)
@@ -1673,7 +2114,25 @@ export class DrivingEngine {
 
       this.camera.position.copy(_camPosTarget);
       this.camera.lookAt(_camLookTarget);
-      const targetFov = 63 + Math.min(7, (speedKmh / 120) * 7);
+      const targetFov = 63 + Math.min(9, (speedKmh / 180) * 9);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
+      this.camera.updateProjectionMatrix();
+    } else if (this.cameraMode === 'bumper') {
+      // Cam_Bumper: low front splitter perspective for high-speed GT sensation
+      const bumperFwd = Math.max(1.8, (this.playerRig.chassisLength || 4.52) * 0.51);
+      _camPosTarget.set(
+        this.carX + fwdX * bumperFwd + joltX,
+        this.carY + 0.48 + joltY,
+        this.carZ + fwdZ * bumperFwd,
+      );
+      _camLookTarget.set(
+        this.carX + fwdX * 36,
+        this.carY + 0.44 + this.bodyPitch * 2.5,
+        this.carZ + fwdZ * 36,
+      );
+      this.camera.position.copy(_camPosTarget);
+      this.camera.lookAt(_camLookTarget);
+      const targetFov = 68 + Math.min(11, (speedKmh / 200) * 11);
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
     } else if (this.cameraMode === 'hood') {
@@ -1690,11 +2149,11 @@ export class DrivingEngine {
       );
       this.camera.position.copy(_camPosTarget);
       this.camera.lookAt(_camLookTarget);
-      const targetFov = 65 + Math.min(8, (speedKmh / 120) * 8);
+      const targetFov = 65 + Math.min(9, (speedKmh / 160) * 9);
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
     } else if (this.cameraMode === 'topdown') {
-      const heightOffset = 24 + Math.min(8, (speedKmh / 120) * 8);
+      const heightOffset = 24 + Math.min(8, (speedKmh / 140) * 8);
       _camPosTarget.set(
         this.carX - fwdX * 4.5 + joltX * 2,
         this.carY + heightOffset + joltY * 2,
@@ -1714,7 +2173,7 @@ export class DrivingEngine {
       this.camera.updateProjectionMatrix();
     } else {
       const lenBonus = Math.max(0, (this.playerRig.chassisLength || 4.44) - 4.5) * 0.65;
-      const chaseDist = 5.9 + lenBonus + Math.min(1.1, (speedKmh / 110) * 1.1);
+      const chaseDist = 5.9 + lenBonus + Math.min(1.2, (speedKmh / 140) * 1.2);
       const chaseHeight = 2.35 + (this.carCustomization.model === 'bus' ? 1.15 : 0);
       _camPosTarget.set(
         this.carX - fwdX * chaseDist + joltX * 1.5,
@@ -1732,7 +2191,7 @@ export class DrivingEngine {
       this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPosTarget.z, dampLambda, dt);
       this.camera.lookAt(_camLookTarget);
 
-      const targetFov = 60 + Math.min(9, (speedKmh / 120) * 9);
+      const targetFov = 60 + Math.min(10, (speedKmh / 160) * 10);
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
     }
@@ -1767,7 +2226,8 @@ export class DrivingEngine {
     this.onTelemetry({
       speedKmh: Math.round(Math.abs(this.carSpeed) * 3.6),
       rpm: Math.round(this.rpm),
-      gear: this.gearIndex === 0 ? 'R' : String(this.gearIndex),
+      maxRpm: this.currentSpec.redlineRpm,
+      gear: this.gearIndex === 0 ? 'R' : `D${this.gearIndex}`,
       steerAngle: this.visualSteer,
       throttle: inputState.throttle,
       brake: inputState.brake,
@@ -1778,6 +2238,15 @@ export class DrivingEngine {
       rightBlinker: this.rightBlinker,
       headlights: this.headlights,
       mirrorsEnabled: this.mirrorsEnabled,
+      tcEnabled: this.tcEnabled,
+      absEnabled: this.absEnabled,
+      doorsOpen: this.doorsOpen,
+      activeWingRatio: this.activeWingRatio,
+      airbrakeActive: this.airbrakeActive,
+      aeroFlapsRatio: this.aeroFlapsRatio,
+      downforceKg: Math.round(this.downforceKg),
+      isDrifting: this.isDrifting,
+      assetId: this.currentSpec.assetId,
       distanceKm: Number((this.distanceMeters / 1000).toFixed(2)),
       trackLengthKm: Number((this.road.totalLength / 1000).toFixed(2)),
       lapDrivenKm: Number((lapMeters / 1000).toFixed(2)),
@@ -1834,6 +2303,7 @@ export class DrivingEngine {
 
   public dispose(): void {
     this.running = false;
+    this.modelLoadSeq++;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.onResizeBound);

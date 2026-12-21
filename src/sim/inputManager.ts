@@ -17,16 +17,18 @@ export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
   { value: 'toggleFullscreen', label: 'Повний екран (вкл/викл)' },
   { value: 'camera', label: 'Перемикати вид камери (по колу)' },
   { value: 'cameraCockpit', label: 'Вид: Зсередини (Кабіна)' },
+  { value: 'cameraBumper', label: 'Вид: Бампер (Спорт)' },
   { value: 'cameraHood', label: 'Вид: Капот' },
   { value: 'cameraChase', label: 'Вид: Зовні (За авто)' },
   { value: 'cameraTopDown', label: 'Вид: Зверху' },
   { value: 'cycleTimeOfDay', label: 'Час доби (День / Вечір / Ніч)' },
-  { value: 'toggleTransmission', label: 'Коробка передач (Автомат / Ручна)' },
+  { value: 'toggleTractionControl', label: 'Трекшн-контроль TC / Дрифт' },
+  { value: 'toggleDoors', label: 'Відкрити / закрити двері' },
   { value: 'toggleMute', label: 'Звук (увімкн./вимкн.)' },
   { value: 'horn', label: 'Клаксон' },
   { value: 'handbrake', label: 'Ручне гальмо' },
-  { value: 'gearUp', label: 'Передача + / Вперед (D)' },
-  { value: 'gearDown', label: 'Передача - / Задній хід (R)' },
+  { value: 'gearUp', label: 'Режим вперед (D)' },
+  { value: 'gearDown', label: 'Задній хід (R)' },
   { value: 'resetCar', label: 'Повернути авто на старт' },
 ];
 
@@ -37,12 +39,12 @@ export const DEFAULT_BUTTON_BINDINGS: Record<number, WheelCommand> = {
   3: 'camera', // Y / верхня кнопка
   4: 'leftBlinker', // Лівий підрульовий перемикач / LB
   5: 'rightBlinker', // Правий підрульовий перемикач / RB
-  6: 'gearDown', // - / View
-  7: 'gearUp', // + / Menu
+  6: 'gearDown', // - / View -> R
+  7: 'gearUp', // + / Menu -> D
   8: 'resetCar', // Додаткова кнопка повернення
   9: 'toggleMirrors', // Дзеркала заднього виду
   10: 'cycleTimeOfDay', // Час доби
-  11: 'toggleTransmission', // Автомат / Ручна КП
+  11: 'toggleTractionControl', // Трекшн-контроль TC / Дрифт
 };
 
 export const DEFAULT_WHEEL_CONFIG: WheelCalibrationConfig = {
@@ -82,9 +84,11 @@ export interface DiscreteInputEvents {
   toggleMirrors: boolean;
   toggleFullscreen: boolean;
   cycleCamera: boolean;
-  setCamera: 'cockpit' | 'hood' | 'chase' | 'topdown' | null;
+  setCamera: 'cockpit' | 'bumper' | 'hood' | 'chase' | 'topdown' | null;
   cycleTimeOfDay: boolean;
   toggleTransmission: boolean;
+  toggleTractionControl: boolean;
+  toggleDoors: boolean;
   toggleMute: boolean;
   gearUp: boolean;
   gearDown: boolean;
@@ -171,6 +175,8 @@ export class InputManager {
     setCamera: null,
     cycleTimeOfDay: false,
     toggleTransmission: false,
+    toggleTractionControl: false,
+    toggleDoors: false,
     toggleMute: false,
     gearUp: false,
     gearDown: false,
@@ -266,6 +272,8 @@ export class InputManager {
       if (code === 'KeyM') this.pendingEvents.toggleMirrors = true;
       if (code === 'KeyF') this.pendingEvents.toggleFullscreen = true;
       if (code === 'KeyC') this.pendingEvents.cycleCamera = true;
+      if (code === 'KeyT') this.pendingEvents.toggleTractionControl = true;
+      if (code === 'KeyG') this.pendingEvents.toggleDoors = true;
       if (code === 'KeyX' || code === 'BracketRight' || code === 'Period') {
         this.pendingEvents.gearUp = true;
       }
@@ -784,6 +792,8 @@ export class InputManager {
     this.pendingEvents.setCamera = null;
     this.pendingEvents.cycleTimeOfDay = false;
     this.pendingEvents.toggleTransmission = false;
+    this.pendingEvents.toggleTractionControl = false;
+    this.pendingEvents.toggleDoors = false;
     this.pendingEvents.toggleMute = false;
     this.pendingEvents.gearUp = false;
     this.pendingEvents.gearDown = false;
@@ -814,6 +824,9 @@ export class InputManager {
       case 'cameraCockpit':
         this.pendingEvents.setCamera = 'cockpit';
         break;
+      case 'cameraBumper':
+        this.pendingEvents.setCamera = 'bumper';
+        break;
       case 'cameraHood':
         this.pendingEvents.setCamera = 'hood';
         break;
@@ -827,7 +840,13 @@ export class InputManager {
         this.pendingEvents.cycleTimeOfDay = true;
         break;
       case 'toggleTransmission':
-        this.pendingEvents.toggleTransmission = true;
+        // Automatic transmission only
+        break;
+      case 'toggleTractionControl':
+        this.pendingEvents.toggleTractionControl = true;
+        break;
+      case 'toggleDoors':
+        this.pendingEvents.toggleDoors = true;
         break;
       case 'toggleMute':
         this.pendingEvents.toggleMute = true;

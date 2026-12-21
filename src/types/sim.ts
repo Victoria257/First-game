@@ -1,4 +1,4 @@
-export type CameraMode = 'cockpit' | 'hood' | 'chase' | 'topdown';
+export type CameraMode = 'cockpit' | 'bumper' | 'hood' | 'chase' | 'topdown';
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type TransmissionMode = 'auto' | 'manual';
 export type ZoneType = 'city' | 'countryside';
@@ -19,6 +19,9 @@ export interface CarCustomization {
   model: CarModelType;
   color: string; // Hex color string, e.g. '#254b7c'
   wheelStyle: WheelStyleType;
+  customModelUrl?: string;
+  customModelName?: string;
+  customModelRotateY?: number;
 }
 
 export type PedalMappingMode =
@@ -37,11 +40,14 @@ export type WheelCommand =
   | 'toggleFullscreen'
   | 'camera'
   | 'cameraCockpit'
+  | 'cameraBumper'
   | 'cameraHood'
   | 'cameraChase'
   | 'cameraTopDown'
   | 'cycleTimeOfDay'
   | 'toggleTransmission'
+  | 'toggleTractionControl'
+  | 'toggleDoors'
   | 'toggleMute'
   | 'horn'
   | 'handbrake'
@@ -57,7 +63,7 @@ export interface WheelCalibrationConfig {
   steerDeadzone: number; // 0 .. 0.2
   steerLinearity: number; // 1.0 (linear) .. 2.2 (smooth center for 900deg)
   steerMaxAngleDeg: number; // Visual wheel rotation: 270 .. 900
-  maxSpeedKmh: number; // 40 .. 200 km/h configurable top speed
+  maxSpeedKmh: number; // 40 .. 310 km/h configurable top speed
   throttleAxis: number;
   throttleInvert: boolean;
   throttleMode: PedalMappingMode;
@@ -130,7 +136,8 @@ export interface TrafficFineRecord {
 export interface DrivingTelemetry {
   speedKmh: number;
   rpm: number;
-  gear: string; // 'R', 'N', '1'..'6'
+  maxRpm: number;
+  gear: string; // 'R', 'N', '1'..'8'
   steerAngle: number; // -1 .. +1
   throttle: number; // 0 .. 1
   brake: number; // 0 .. 1
@@ -141,6 +148,15 @@ export interface DrivingTelemetry {
   rightBlinker: boolean;
   headlights: boolean;
   mirrorsEnabled: boolean;
+  tcEnabled: boolean;
+  absEnabled: boolean;
+  doorsOpen: boolean;
+  activeWingRatio: number;
+  airbrakeActive: boolean;
+  aeroFlapsRatio: number;
+  downforceKg: number;
+  isDrifting: boolean;
+  assetId: string;
   distanceKm: number;
   trackLengthKm: number;
   lapDrivenKm: number;

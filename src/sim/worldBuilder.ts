@@ -1,9 +1,83 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import type { TimeOfDay } from '../types/sim';
 import { RoadNetwork, ROAD_HALF_WIDTH } from './roadSystem';
 import type { RoadTextures } from './textures';
 import { createTrafficVehicle, type TrafficVehicleKind } from './vehicleModels';
+
+function createSkyReflectionEnv(
+  renderer: THREE.WebGLRenderer,
+  tod: TimeOfDay,
+): THREE.Texture {
+  const w = 512;
+  const h = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, h);
+  if (tod === 'day') {
+    grad.addColorStop(0.0, '#1e4e8c');
+    grad.addColorStop(0.28, '#5ea1e0');
+    grad.addColorStop(0.47, '#dbeafe');
+    grad.addColorStop(0.505, '#ffffff');
+    grad.addColorStop(0.53, '#475569');
+    grad.addColorStop(0.7, '#262930');
+    grad.addColorStop(1.0, '#111318');
+  } else if (tod === 'sunset') {
+    grad.addColorStop(0.0, '#1e294b');
+    grad.addColorStop(0.3, '#6d4c7d');
+    grad.addColorStop(0.47, '#f97316');
+    grad.addColorStop(0.505, '#fef08a');
+    grad.addColorStop(0.54, '#3f3038');
+    grad.addColorStop(0.75, '#1e1922');
+    grad.addColorStop(1.0, '#0f0d12');
+  } else {
+    grad.addColorStop(0.0, '#050814');
+    grad.addColorStop(0.34, '#0f172a');
+    grad.addColorStop(0.48, '#334155');
+    grad.addColorStop(0.505, '#94a3b8');
+    grad.addColorStop(0.54, '#18181b');
+    grad.addColorStop(1.0, '#070709');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Studio-crisp sun & overhead specular highlights for metallic clearcoat reflection lines
+  const sunX = tod === 'sunset' ? w * 0.25 : w * 0.72;
+  const sunY = tod === 'sunset' ? h * 0.45 : h * 0.26;
+  const sunGlow = ctx.createRadialGradient(sunX, sunY, 4, sunX, sunY, 64);
+  sunGlow.addColorStop(
+    0,
+    tod === 'night' ? 'rgba(186,210,255,0.75)' : 'rgba(255,252,240,1.0)',
+  );
+  sunGlow.addColorStop(
+    0.35,
+    tod === 'sunset' ? 'rgba(253,186,116,0.55)' : 'rgba(255,255,255,0.45)',
+  );
+  sunGlow.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = sunGlow;
+  ctx.fillRect(0, 0, w, h);
+
+  if (tod === 'night') {
+    // Crisp city-light specular streaks along horizon
+    ctx.fillStyle = 'rgba(253, 224, 71, 0.85)';
+    for (let x = 24; x < w; x += 58) {
+      ctx.fillRect(x, h * 0.49, 10, 4);
+    }
+  }
+
+  const eqTex = new THREE.CanvasTexture(canvas);
+  eqTex.mapping = THREE.EquirectangularReflectionMapping;
+  eqTex.colorSpace = THREE.SRGBColorSpace;
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const envTex = pmrem.fromEquirectangular(eqTex).texture;
+  eqTex.dispose();
+  pmrem.dispose();
+  return envTex;
+}
 
 export interface TrafficLightVisual {
   nodeId: number;
@@ -529,22 +603,22 @@ function buildHouseAndGarage(
   group.rotation.y = rotY;
   scene.add(group);
 
-  // In local space: -X points along sample.right (+d), -Z points along sample.tangent (+s)
-  // Paved asphalt/stone yard pad connecting seamlessly from road edge (x = -8.4 .. -30)
+  // In local space: +X points along sample.right (+d), -Z points along sample.tangent (+s)
+  // Paved asphalt/stone yard pad connecting seamlessly from road edge (x = +8.4 .. +30.6)
   const apronMat = new THREE.MeshStandardMaterial({ color: 0x3f434a, roughness: 0.88 });
   const apron = new THREE.Mesh(new THREE.BoxGeometry(22.5, 0.08, 36), apronMat);
-  apron.position.set(-19.4, 0.055, 0);
+  apron.position.set(19.4, 0.055, 0);
   apron.receiveShadow = true;
   group.add(apron);
 
   // Green lawn plot behind/around house
   const lawnMat = new THREE.MeshStandardMaterial({ color: 0x4d7c3f, roughness: 0.94 });
   const lawn = new THREE.Mesh(new THREE.BoxGeometry(15, 0.06, 36), lawnMat);
-  lawn.position.set(-28, 0.04, 0);
+  lawn.position.set(28, 0.04, 0);
   group.add(lawn);
 
-  // 1. Cozy Private House (local x = -23.5, z = +7.5)
-  const houseX = -23.5;
+  // 1. Cozy Private House (local x = +23.5, z = +7.5)
+  const houseX = 23.5;
   const houseZ = 7.5;
   const wallMat = new THREE.MeshStandardMaterial({ color: 0xe7dfd3, roughness: 0.8 });
   const roofMat = new THREE.MeshStandardMaterial({ color: 0x8b3a2b, roughness: 0.72 });
@@ -567,28 +641,28 @@ function buildHouseAndGarage(
   roof.castShadow = true;
   group.add(roof);
 
-  // House door + glowing windows facing road (+X side)
+  // House door + glowing windows facing road (-X side)
   const frontDoor = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 1.25), doorMat);
-  frontDoor.position.set(houseX + 4.82, 1.15, houseZ);
+  frontDoor.position.set(houseX - 4.82, 1.15, houseZ);
   group.add(frontDoor);
 
   const winGeo = new THREE.BoxGeometry(0.12, 1.25, 1.5);
   for (const wz of [houseZ - 3.2, houseZ + 3.2]) {
     const w1 = new THREE.Mesh(winGeo, winMat);
-    w1.position.set(houseX + 4.82, 1.85, wz);
+    w1.position.set(houseX - 4.82, 1.85, wz);
     const w2 = new THREE.Mesh(winGeo, winMat);
-    w2.position.set(houseX + 4.82, 4.05, wz);
+    w2.position.set(houseX - 4.82, 4.05, wz);
     group.add(w1, w2);
   }
 
   addOrientedBoxObstacle(obstacles, sample.pos, rotY, houseX, houseZ, 4.95, 5.75, 'житловий будинок');
 
-  // 2. Open Drive-In Garage (local x = -23.0, z = -5.0; entrance opens toward +X road side!)
-  const garX = -23.0;
+  // 2. Open Drive-In Garage (local x = +23.0, z = -5.0; entrance opens toward -X road side!)
+  const garX = 23.0;
   const garZ = -5.0;
-  const garHalfW = 4.6; // X depth = 9.2m (from -18.4 to -27.6)
+  const garHalfW = 4.6; // X depth = 9.2m (from +18.4 to +27.6)
   const garHalfD = 3.1; // Z width = 6.2m
-  const garH = 3.35;
+  const garH = 3.95;
 
   const garageWallMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.78 });
   const garageTrimMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
@@ -607,7 +681,7 @@ function buildHouseAndGarage(
   guideR.position.set(garX, 0.13, garZ + 1.35);
   group.add(guideL, guideR);
 
-  // Left wall (-Z), Right wall (+Z), Back wall (-X), Roof (OPEN at +X!)
+  // Left wall (-Z), Right wall (+Z), Back wall (+X), Roof (OPEN at -X toward road!)
   const wallSideGeo = new THREE.BoxGeometry(garHalfW * 2, garH, 0.36);
   const gWallLeft = new THREE.Mesh(wallSideGeo, garageWallMat);
   gWallLeft.position.set(garX, garH * 0.5, garZ - garHalfD);
@@ -618,7 +692,7 @@ function buildHouseAndGarage(
   gWallRight.castShadow = true;
 
   const gWallBack = new THREE.Mesh(new THREE.BoxGeometry(0.4, garH, garHalfD * 2 + 0.36), garageWallMat);
-  gWallBack.position.set(garX - garHalfW, garH * 0.5, garZ);
+  gWallBack.position.set(garX + garHalfW, garH * 0.5, garZ);
   gWallBack.castShadow = true;
 
   const gRoof = new THREE.Mesh(new THREE.BoxGeometry(garHalfW * 2 + 0.7, 0.32, garHalfD * 2 + 0.8), roofMat);
@@ -627,14 +701,14 @@ function buildHouseAndGarage(
 
   // Rolled-up garage door frame header above open bay
   const doorHeader = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.55, garHalfD * 2 - 0.2), garageTrimMat);
-  doorHeader.position.set(garX + garHalfW, garH - 0.25, garZ);
+  doorHeader.position.set(garX - garHalfW, garH - 0.25, garZ);
 
   group.add(gWallLeft, gWallRight, gWallBack, gRoof, doorHeader);
 
-  // Garage wall colliders (ONLY sides & back so car drives freely inside!)
+  // Garage wall colliders (ONLY sides & back so car drives freely in/out!)
   addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX, garZ - garHalfD, garHalfW, 0.25, 'стіна гаража');
   addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX, garZ + garHalfD, garHalfW, 0.25, 'стіна гаража');
-  addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX - garHalfW, garZ, 0.28, garHalfD, 'задня стіна гаража');
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX + garHalfW, garZ, 0.28, garHalfD, 'задня стіна гаража');
 }
 
 function buildStreetParkingPocket(scene: THREE.Scene, road: RoadNetwork): void {
@@ -648,10 +722,10 @@ function buildStreetParkingPocket(scene: THREE.Scene, road: RoadNetwork): void {
   group.rotation.y = rotY;
   scene.add(group);
 
-  // Paved bay right beside road (d = 8.4 .. 15.8 -> local x = -8.4 .. -15.8)
+  // Paved bay right beside road (d = 8.4 .. 15.8 -> local x = +8.4 .. +15.8)
   const bayMat = new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.86 });
   const bay = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.08, 34), bayMat);
-  bay.position.set(-12.1, 0.058, 0);
+  bay.position.set(12.1, 0.058, 0);
   bay.receiveShadow = true;
   group.add(bay);
 
@@ -661,12 +735,12 @@ function buildStreetParkingPocket(scene: THREE.Scene, road: RoadNetwork): void {
     const zLine = i * 7.8;
     const divider = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 0.16), lineMat);
     divider.rotation.x = -Math.PI / 2;
-    divider.position.set(-12.1, 0.112, zLine);
+    divider.position.set(12.1, 0.112, zLine);
     group.add(divider);
   }
   const backBorder = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 31.4), lineMat);
   backBorder.rotation.x = -Math.PI / 2;
-  backBorder.position.set(-15.4, 0.112, 0);
+  backBorder.position.set(15.4, 0.112, 0);
   group.add(backBorder);
 }
 
@@ -686,20 +760,20 @@ function buildShoppingMallAndParking(
   group.rotation.y = rotY;
   scene.add(group);
 
-  // Large paved parking lot apron (local x = -8.4 .. -40.5, z = -37 .. +37)
+  // Large paved parking lot apron (local x = +8.4 .. +40.5, z = -37 .. +37)
   const lotMat = new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.88 });
   const lot = new THREE.Mesh(new THREE.BoxGeometry(32.5, 0.09, 74), lotMat);
-  lot.position.set(-24.4, 0.055, 0);
+  lot.position.set(24.4, 0.055, 0);
   lot.receiveShadow = true;
   group.add(lot);
 
   // Crisp white parking stalls along outer & inner rows
   const lineMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
   const stallCenterZs = [-25, -18, -11, -4, 4, 11, 18, 25];
-  for (const rowX of [-16.5, -31.5]) {
+  for (const rowX of [16.5, 31.5]) {
     const spine = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 56), lineMat);
     spine.rotation.x = -Math.PI / 2;
-    spine.position.set(rowX - 3.0, 0.112, 0);
+    spine.position.set(rowX + 3.0, 0.112, 0);
     group.add(spine);
 
     for (let k = 0; k <= stallCenterZs.length; k++) {
@@ -713,14 +787,14 @@ function buildShoppingMallAndParking(
 
   // Place 3 realistic static parked cars in a few stalls (leaving plenty of open spaces!)
   const parkedSpecs: { kind: TrafficVehicleKind; colorIdx: number; x: number; z: number }[] = [
-    { kind: 'suv', colorIdx: 4, x: -31.5, z: -25 },
-    { kind: 'sedan', colorIdx: 1, x: -31.5, z: 11 },
-    { kind: 'pickup', colorIdx: 3, x: -16.5, z: 25 },
+    { kind: 'suv', colorIdx: 4, x: 31.5, z: -25 },
+    { kind: 'sedan', colorIdx: 1, x: 31.5, z: 11 },
+    { kind: 'pickup', colorIdx: 3, x: 16.5, z: 25 },
   ];
   for (const p of parkedSpecs) {
     const carRig = createTrafficVehicle(p.kind, p.colorIdx);
     carRig.root.position.set(p.x, 0.1, p.z);
-    carRig.root.rotation.y = -Math.PI / 2;
+    carRig.root.rotation.y = Math.PI / 2;
     group.add(carRig.root);
     addOrientedBoxObstacle(
       obstacles,
@@ -734,8 +808,8 @@ function buildShoppingMallAndParking(
     );
   }
 
-  // Shopping Mall Building ("ТРЦ АВТОМОЛ") at local x = -48.5
-  const mallX = -48.5;
+  // Shopping Mall Building ("ТРЦ АВТОМОЛ") at local x = +48.5
+  const mallX = 48.5;
   const mallW = 15.5;
   const mallD = 62;
   const mallH = 11.5;
@@ -756,23 +830,23 @@ function buildShoppingMallAndParking(
   mallBody.receiveShadow = true;
   group.add(mallBody);
 
-  // Glass entrance atrium facing parking lot
+  // Glass entrance atrium facing parking lot (-X side)
   const atrium = new THREE.Mesh(new THREE.BoxGeometry(1.8, 6.2, 18), mallGlassMat);
-  atrium.position.set(mallX + mallW * 0.5 + 0.6, 3.1, 0);
+  atrium.position.set(mallX - mallW * 0.5 - 0.6, 3.1, 0);
   group.add(atrium);
 
   // Entrance canopy
   const canopy = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.35, 20), mallTrimMat);
-  canopy.position.set(mallX + mallW * 0.5 + 1.8, 5.2, 0);
+  canopy.position.set(mallX - mallW * 0.5 - 1.8, 5.2, 0);
   group.add(canopy);
 
-  // Rooftop glowing "ТРЦ АВТОМОЛ" sign facing the road
+  // Rooftop glowing "ТРЦ АВТОМОЛ" sign facing the road (-X side)
   const signBoard = new THREE.Mesh(
     new THREE.PlaneGeometry(24, 5.2),
     new THREE.MeshBasicMaterial({ map: textures.mallSign }),
   );
-  signBoard.rotation.y = Math.PI / 2;
-  signBoard.position.set(mallX + mallW * 0.5 + 0.2, mallH + 2.8, 0);
+  signBoard.rotation.y = -Math.PI / 2;
+  signBoard.position.set(mallX - mallW * 0.5 - 0.2, mallH + 2.8, 0);
   group.add(signBoard);
 
   addOrientedBoxObstacle(
@@ -1058,10 +1132,8 @@ export function buildWorld(
   textures: RoadTextures,
   isSoftwareGl: boolean,
 ): WorldEnvironment {
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  let envTex = createSkyReflectionEnv(renderer, 'day');
   scene.environment = envTex;
-  pmrem.dispose();
 
   const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3f4d36, 0.72);
   scene.add(hemiLight);
@@ -1463,13 +1535,22 @@ export function buildWorld(
     scene.add(trunks, crowns);
   }
 
+  let currentTod: TimeOfDay = 'day';
   const setTimeOfDay = (tod: TimeOfDay) => {
+    if (tod !== currentTod) {
+      currentTod = tod;
+      const nextEnv = createSkyReflectionEnv(renderer, tod);
+      scene.environment = nextEnv;
+      envTex.dispose();
+      envTex = nextEnv;
+    }
+
     if (tod === 'day') {
       scene.background = new THREE.Color(0x9ec5e8);
       (scene.fog as THREE.FogExp2).color.setHex(0x9ec5e8);
       (scene.fog as THREE.FogExp2).density = 0.002;
       sunLight.color.setHex(0xfff4dc);
-      sunLight.intensity = 1.9;
+      sunLight.intensity = 1.95;
       sunLight.position.set(160, 220, 140);
       hemiLight.color.setHex(0x93c5fd);
       hemiLight.groundColor.setHex(0x3f4d36);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CarFront, Play, Sliders } from 'lucide-react';
+import { CarFront, Play, Sliders, Upload } from 'lucide-react';
 import { CockpitHud, type MapLandmark } from './components/CockpitHud';
 import { SteeringWheelModal, type ModalTab } from './components/SteeringWheelModal';
 import { AudioEngine } from './sim/audioEngine';
@@ -15,13 +15,20 @@ import type {
   TransmissionMode,
 } from './types/sim';
 
-const CAR_STORAGE_KEY = 'avtotrenazher_car_custom_v1';
+const CAR_STORAGE_KEY = 'avtotrenazher_car_custom_v2';
 
 function loadCarCustomization(): CarCustomization {
   try {
     const raw = localStorage.getItem(CAR_STORAGE_KEY);
     if (!raw) return { ...DEFAULT_CAR_CUSTOMIZATION };
-    return { ...DEFAULT_CAR_CUSTOMIZATION, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Partial<CarCustomization>;
+    return {
+      ...DEFAULT_CAR_CUSTOMIZATION,
+      ...parsed,
+      customModelUrl: undefined,
+      customModelName: undefined,
+      customModelRotateY: 0,
+    };
   } catch {
     return { ...DEFAULT_CAR_CUSTOMIZATION };
   }
@@ -30,7 +37,8 @@ function loadCarCustomization(): CarCustomization {
 const INITIAL_TELEMETRY: DrivingTelemetry = {
   speedKmh: 0,
   rpm: 850,
-  gear: '1',
+  maxRpm: 6400,
+  gear: 'D1',
   steerAngle: 0,
   throttle: 0,
   brake: 0,
@@ -41,6 +49,15 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   rightBlinker: false,
   headlights: false,
   mirrorsEnabled: true,
+  tcEnabled: true,
+  absEnabled: true,
+  doorsOpen: false,
+  activeWingRatio: 0,
+  airbrakeActive: false,
+  aeroFlapsRatio: 0,
+  downforceKg: 0,
+  isDrifting: false,
+  assetId: 'VE-911-992.2',
   distanceKm: 0,
   trackLengthKm: 2.68,
   lapDrivenKm: 0,
@@ -87,6 +104,8 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [carCustomization, setCarCustomization] = useState<CarCustomization>(loadCarCustomization);
+  const customGlbInputRef = useRef<HTMLInputElement | null>(null);
+  const activeBlobUrlRef = useRef<string | null>(null);
 
   const handleToggleFullscreen = useCallback(async () => {
     try {
@@ -150,6 +169,10 @@ export default function App() {
     setMapLandmarks(engine.getMapLandmarks());
 
     return () => {
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+        activeBlobUrlRef.current = null;
+      }
       engine.dispose();
       input.dispose();
       audio.dispose();
@@ -188,9 +211,9 @@ export default function App() {
     engineRef.current?.setTimeOfDay(tod);
   };
 
-  const handleTransmissionChange = (tr: TransmissionMode) => {
-    setTransmission(tr);
-    engineRef.current?.setTransmission(tr);
+  const handleTransmissionChange = (_tr: TransmissionMode) => {
+    setTransmission('auto');
+    engineRef.current?.setTransmission('auto');
   };
 
   const handleToggleMirrors = () => {
@@ -206,9 +229,23 @@ export default function App() {
   };
 
   const handleCarCustomizationChange = (next: CarCustomization) => {
+    const prevUrl = activeBlobUrlRef.current;
+    if (prevUrl && prevUrl !== next.customModelUrl) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    activeBlobUrlRef.current =
+      next.customModelUrl && next.customModelUrl.startsWith('blob:')
+        ? next.customModelUrl
+        : null;
+
     setCarCustomization(next);
     try {
-      localStorage.setItem(CAR_STORAGE_KEY, JSON.stringify(next));
+      const toPersist: CarCustomization = {
+        model: next.model,
+        color: next.color,
+        wheelStyle: next.wheelStyle,
+      };
+      localStorage.setItem(CAR_STORAGE_KEY, JSON.stringify(toPersist));
     } catch {
       // Ignore quota errors
     }
@@ -248,6 +285,10 @@ export default function App() {
           onToggleHeadlights={() => engineRef.current?.setHeadlights(!telemetry.headlights)}
           onToggleLeftBlinker={() => engineRef.current?.toggleLeftBlinker()}
           onToggleRightBlinker={() => engineRef.current?.toggleRightBlinker()}
+          onToggleTractionControl={() =>
+            engineRef.current?.setTractionControl(!telemetry.tcEnabled)
+          }
+          onToggleAbs={() => engineRef.current?.setAbsEnabled(!telemetry.absEnabled)}
           onOpenWheelSetup={(tab) => openModal(tab ?? 'wheel')}
           onResetCar={() => engineRef.current?.resetPlayerCar()}
           onClearFines={() => engineRef.current?.clearFines()}
@@ -315,6 +356,37 @@ export default function App() {
                 <CarFront className="h-4 w-4 text-amber-400" />
                 <span>Авто, колір і колеса</span>
               </button>
+
+              <input
+                ref={customGlbInputRef}
+                type="file"
+                accept=".glb,.gltf"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  const url = URL.createObjectURL(file);
+                  handleCarCustomizationChange({
+                    ...carCustomization,
+                    customModelUrl: url,
+                    customModelName: file.name,
+                    customModelRotateY: 0,
+                  });
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => customGlbInputRef.current?.click()}
+                className="inline-flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-400/12 px-4 py-3 text-sm font-semibold text-amber-200 hover:bg-amber-400/20 transition-colors cursor-pointer"
+              >
+                <Upload className="h-4 w-4 text-amber-400" />
+                <span>
+                  {carCustomization.customModelName
+                    ? `Модель: ${carCustomization.customModelName.slice(0, 18)}`
+                    : 'Завантажити 3D-модель (.glb)'}
+                </span>
+              </button>
             </div>
           </div>
         </div>
@@ -331,11 +403,19 @@ export default function App() {
           transmission={transmission}
           mirrorsEnabled={mirrorsEnabled}
           isFullscreen={isFullscreen}
+          tcEnabled={telemetry.tcEnabled}
+          absEnabled={telemetry.absEnabled}
+          doorsOpen={telemetry.doorsOpen}
           onChangeCarCustomization={handleCarCustomizationChange}
           onCameraChange={handleCameraChange}
           onTimeChange={handleTimeChange}
           onTransmissionChange={handleTransmissionChange}
           onToggleMirrors={handleToggleMirrors}
+          onToggleTractionControl={() =>
+            engineRef.current?.setTractionControl(!telemetry.tcEnabled)
+          }
+          onToggleAbs={() => engineRef.current?.setAbsEnabled(!telemetry.absEnabled)}
+          onToggleDoors={() => engineRef.current?.toggleDoors()}
           onToggleFullscreen={() => {
             void handleToggleFullscreen();
           }}

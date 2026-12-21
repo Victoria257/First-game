@@ -3,13 +3,20 @@ import {
   Camera,
   CarFront,
   Check,
+  Code2,
+  Copy,
+  DoorOpen,
   Eye,
   Gamepad2,
   Gauge,
   Maximize2,
   Palette,
   RotateCcw,
+  RotateCw,
+  ShieldCheck,
   Sliders,
+  Trash2,
+  Upload,
   Usb,
   X,
   Zap,
@@ -24,6 +31,7 @@ import {
   CAR_MODEL_OPTIONS,
   WHEEL_STYLE_OPTIONS,
 } from '../sim/vehicleModels';
+import { GTS_911_ASSET_JSON } from '../sim/vehicleSpec';
 import type {
   CameraMode,
   CarCustomization,
@@ -47,11 +55,17 @@ interface SteeringWheelModalProps {
   transmission: TransmissionMode;
   mirrorsEnabled: boolean;
   isFullscreen: boolean;
+  tcEnabled: boolean;
+  absEnabled: boolean;
+  doorsOpen: boolean;
   onChangeCarCustomization: (next: CarCustomization) => void;
   onCameraChange: (cam: CameraMode) => void;
   onTimeChange: (tod: TimeOfDay) => void;
   onTransmissionChange: (tr: TransmissionMode) => void;
   onToggleMirrors: () => void;
+  onToggleTractionControl: () => void;
+  onToggleAbs: () => void;
+  onToggleDoors: () => void;
   onToggleFullscreen: () => void;
   onClose: () => void;
 }
@@ -76,14 +90,20 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   carCustomization,
   cameraMode,
   timeOfDay,
-  transmission,
+  transmission: _transmission,
   mirrorsEnabled,
   isFullscreen,
+  tcEnabled,
+  absEnabled,
+  doorsOpen,
   onChangeCarCustomization,
   onCameraChange,
   onTimeChange,
-  onTransmissionChange,
+  onTransmissionChange: _onTransmissionChange,
   onToggleMirrors,
+  onToggleTractionControl,
+  onToggleAbs,
+  onToggleDoors,
   onToggleFullscreen,
   onClose,
 }) => {
@@ -98,10 +118,13 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   const [lastPressedBtn, setLastPressedBtn] = useState<number | null>(null);
   const [ffbStatus, setFfbStatus] = useState<string | null>(null);
   const [hidName, setHidName] = useState<string | null>(() => inputManager.getWebHidDeviceName());
+  const [showAssetJson, setShowAssetJson] = useState(false);
+  const [copiedAssetJson, setCopiedAssetJson] = useState(false);
 
   const activityRef = useRef<Record<number, AxisActivityInfo>>({});
   const prevButtonsRef = useRef<boolean[]>([]);
   const trackedGamepadIdxRef = useRef<number | null>(null);
+  const glbInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -518,14 +541,14 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   <input
                     type="range"
                     min={40}
-                    max={200}
+                    max={310}
                     step={5}
                     value={config.maxSpeedKmh}
                     onChange={(e) => updateCfg({ maxSpeedKmh: Number(e.target.value) })}
                     className="flex-1 min-w-[200px] accent-amber-400"
                   />
-                  <div className="flex items-center gap-1.5">
-                    {[60, 90, 120, 160, 200].map((spd) => (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[60, 90, 120, 160, 200, 260, 300].map((spd) => (
                       <button
                         key={spd}
                         type="button"
@@ -995,6 +1018,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                       {(
                         [
                           ['cockpit', 'Зсередини'],
+                          ['bumper', 'Бампер'],
                           ['hood', 'Капот'],
                           ['chase', 'Зовні'],
                           ['topdown', 'Зверху'],
@@ -1074,27 +1098,12 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
 
                   <div>
                     <div className="text-[11px] text-zinc-400 mb-1.5">Коробка передач</div>
-                    <div className="flex gap-1.5">
-                      {(
-                        [
-                          ['auto', 'Автомат'],
-                          ['manual', 'Ручна'],
-                        ] as [TransmissionMode, string][]
-                      ).map(([tr, label]) => (
-                        <button
-                          key={tr}
-                          type="button"
-                          onClick={() => onTransmissionChange(tr)}
-                          className={`flex-1 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${
-                            transmission === tr
-                              ? 'bg-zinc-100 text-zinc-950 font-semibold'
-                              : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      ))}
+                    <div className="rounded-lg bg-zinc-100 px-3 py-2 text-center text-xs font-semibold text-zinc-950">
+                      Автомат (8-ст. PDK / АКП)
                     </div>
+                    <p className="mt-1.5 text-[11px] text-zinc-400">
+                      Z / X або пелюстки перемикають D ↔ R.
+                    </p>
                   </div>
                 </div>
               </div>
@@ -1221,10 +1230,16 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                     <span className="font-mono-num text-zinc-100">Пробіл</span> — Ручне гальмо
                   </div>
                   <div>
-                    <span className="font-mono-num text-zinc-100">Z / X</span> — Передачі / Задній хід
+                    <span className="font-mono-num text-zinc-100">Z / X</span> — Режим R (Назад) / D (Вперед)
                   </div>
                   <div>
-                    <span className="font-mono-num text-zinc-100">R</span> — Повернути авто на смугу
+                    <span className="font-mono-num text-zinc-100">T</span> — Трекшн-контроль / Drift
+                  </div>
+                  <div>
+                    <span className="font-mono-num text-zinc-100">G</span> — Відкрити / закрити двері
+                  </div>
+                  <div>
+                    <span className="font-mono-num text-zinc-100">R</span> — Повернути авто на старт
                   </div>
                   <div>
                     <span className="font-mono-num text-zinc-100">F</span> — Повний екран
@@ -1237,6 +1252,98 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
           {/* TAB 3: CAR SELECTION, PAINT COLOR & WHEELS */}
           {activeTab === 'car' && (
             <div className="space-y-5">
+              {/* Custom 3D Model (.glb / .gltf) Upload */}
+              <div className="rounded-xl border border-amber-400/30 bg-zinc-950/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                      <Upload className="h-4 w-4 text-amber-400" />
+                      <span>Власна 3D-модель автомобіля (.glb / .gltf)</span>
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-400">
+                      Завантажте файл 3D-моделі авто з комп’ютера або телефона (масштаб і посадка на
+                      колеса вирівнюються автоматично).
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={glbInputRef}
+                      type="file"
+                      accept=".glb,.gltf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        const url = URL.createObjectURL(file);
+                        onChangeCarCustomization({
+                          ...carCustomization,
+                          customModelUrl: url,
+                          customModelName: file.name,
+                          customModelRotateY: 0,
+                        });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => glbInputRef.current?.click()}
+                      className="inline-flex items-center gap-2 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300 transition-colors cursor-pointer"
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>
+                        {carCustomization.customModelUrl
+                          ? 'Завантажити іншу модель'
+                          : 'Завантажити 3D-модель'}
+                      </span>
+                    </button>
+
+                    {carCustomization.customModelUrl && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeCarCustomization({
+                              ...carCustomization,
+                              customModelRotateY:
+                                carCustomization.customModelRotateY === Math.PI ? 0 : Math.PI,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-zinc-900 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
+                        >
+                          <RotateCw className="h-3.5 w-3.5 text-amber-400" />
+                          <span>Розвернути 180°</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeCarCustomization({
+                              ...carCustomization,
+                              customModelUrl: undefined,
+                              customModelName: undefined,
+                              customModelRotateY: 0,
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-200 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>Прибрати</span>
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {carCustomization.customModelUrl && (
+                  <div className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-950/25 px-3 py-2 text-xs text-emerald-200">
+                    Активна власна модель:{' '}
+                    <strong className="text-white">
+                      {carCustomization.customModelName || 'model.glb'}
+                    </strong>
+                  </div>
+                )}
+              </div>
+
               {/* Car Model */}
               <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-4">
                 <div className="flex items-center gap-2 text-sm font-semibold text-white mb-3">
@@ -1245,13 +1352,20 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                 </div>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {CAR_MODEL_OPTIONS.map((m) => {
-                    const selected = carCustomization.model === m.value;
+                    const selected =
+                      !carCustomization.customModelUrl && carCustomization.model === m.value;
                     return (
                       <button
                         key={m.value}
                         type="button"
                         onClick={() =>
-                          onChangeCarCustomization({ ...carCustomization, model: m.value })
+                          onChangeCarCustomization({
+                            ...carCustomization,
+                            model: m.value,
+                            customModelUrl: undefined,
+                            customModelName: undefined,
+                            customModelRotateY: 0,
+                          })
                         }
                         className={`flex items-start justify-between rounded-xl border p-3.5 text-left transition-colors ${
                           selected
@@ -1345,6 +1459,111 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Electronic Systems & Doors Showcase */}
+              <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-4">
+                <div className="flex items-center gap-2 text-sm font-semibold text-white mb-3">
+                  <ShieldCheck className="h-4 w-4 text-amber-400" />
+                  <span>Системи стабілізації та огляд дверей</span>
+                </div>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={onToggleTractionControl}
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                      tcEnabled
+                        ? 'border-emerald-500/40 bg-emerald-950/20 text-emerald-200'
+                        : 'border-amber-400 bg-amber-400/15 text-amber-200'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">
+                      Трекшн (TC): {tcEnabled ? 'Увімкнено' : 'Вимкнено (DRIFT)'}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-zinc-400">
+                      Клавіша T — дозволяє контрольований занос
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onToggleAbs}
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                      absEnabled
+                        ? 'border-sky-500/40 bg-sky-950/20 text-sky-200'
+                        : 'border-white/10 bg-zinc-900/70 text-zinc-300'
+                    }`}
+                  >
+                    <div className="text-xs font-semibold">
+                      ABS: {absEnabled ? 'Увімкнено' : 'Вимкнено'}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-zinc-400">
+                      Запобігає блокуванню коліс (4500 Н·м)
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onToggleDoors}
+                    className={`flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                      doorsOpen
+                        ? 'border-amber-400 bg-amber-400/15 text-amber-200'
+                        : 'border-white/10 bg-zinc-900/70 text-zinc-200 hover:bg-zinc-800'
+                    }`}
+                  >
+                    <div>
+                      <div className="text-xs font-semibold">
+                        Двері: {doorsOpen ? 'Відчинено' : 'Зачинено'}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-zinc-400">
+                        Клавіша G (при зупинці)
+                      </div>
+                    </div>
+                    <DoorOpen className="h-4 w-4 text-amber-400 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Data Asset JSON (VE-911-992.2) */}
+              <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-white">
+                    <Code2 className="h-4 w-4 text-amber-400" />
+                    <span>Паспорт активу (Data Asset JSON · VE-911-992.2)</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(
+                          JSON.stringify(GTS_911_ASSET_JSON, null, 2),
+                        );
+                        setCopiedAssetJson(true);
+                        window.setTimeout(() => setCopiedAssetJson(false), 1800);
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors"
+                    >
+                      {copiedAssetJson ? (
+                        <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5 text-amber-400" />
+                      )}
+                      <span>{copiedAssetJson ? 'Скопійовано' : 'Копіювати JSON'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowAssetJson((v) => !v)}
+                      className="rounded-lg bg-white/10 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/20 transition-colors"
+                    >
+                      {showAssetJson ? 'Сховати' : 'Переглянути'}
+                    </button>
+                  </div>
+                </div>
+                {showAssetJson && (
+                  <pre className="mt-3 max-h-60 overflow-auto rounded-xl border border-white/10 bg-zinc-900/90 p-3 font-mono-num text-[11px] leading-relaxed text-zinc-300">
+                    {JSON.stringify(GTS_911_ASSET_JSON, null, 2)}
+                  </pre>
+                )}
               </div>
             </div>
           )}
