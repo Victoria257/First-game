@@ -181,6 +181,16 @@ export class DrivingEngine {
   private lastImpactAt = 0;
   private brakeReleasedSinceStop = false;
 
+  // 360-degree Orbit inspection camera state
+  private orbitYaw = Math.PI * 0.24;
+  private orbitPitch = 0.24;
+  private orbitDistance = 5.3;
+  private orbitAutoRotate = false;
+  private isDraggingOrbit = false;
+  private orbitLastPointerX = 0;
+  private orbitLastPointerY = 0;
+  private activeOrbitPointerId: number | null = null;
+
   // Driving training, score, parking & traffic fines state
   private distanceMeters = 0;
   private driveActiveSec = 0;
@@ -206,6 +216,10 @@ export class DrivingEngine {
   private onResizeBound: () => void;
   private onContextLostBound: (e: Event) => void;
   private onContextRestoredBound: () => void;
+  private onPointerDownBound: (e: PointerEvent) => void;
+  private onPointerMoveBound: (e: PointerEvent) => void;
+  private onPointerUpBound: (e: PointerEvent) => void;
+  private onWheelBound: (e: WheelEvent) => void;
 
   constructor(opts: {
     container: HTMLElement;
@@ -246,6 +260,33 @@ export class DrivingEngine {
     };
     this.onContextRestoredBound = () => {
       this.onContextLostChange?.(false);
+    };
+    this.onPointerDownBound = (e: PointerEvent) => {
+      if (this.cameraMode !== 'orbit') return;
+      this.activeOrbitPointerId = e.pointerId;
+      this.isDraggingOrbit = true;
+      this.orbitAutoRotate = false;
+      this.orbitLastPointerX = e.clientX;
+      this.orbitLastPointerY = e.clientY;
+    };
+    this.onPointerMoveBound = (e: PointerEvent) => {
+      if (!this.isDraggingOrbit || this.activeOrbitPointerId !== e.pointerId) return;
+      const dx = e.clientX - this.orbitLastPointerX;
+      const dy = e.clientY - this.orbitLastPointerY;
+      this.orbitLastPointerX = e.clientX;
+      this.orbitLastPointerY = e.clientY;
+      this.orbitYaw -= dx * 0.0085;
+      this.orbitPitch = THREE.MathUtils.clamp(this.orbitPitch + dy * 0.006, 0.04, 1.18);
+    };
+    this.onPointerUpBound = (e: PointerEvent) => {
+      if (this.activeOrbitPointerId === e.pointerId) {
+        this.isDraggingOrbit = false;
+        this.activeOrbitPointerId = null;
+      }
+    };
+    this.onWheelBound = (e: WheelEvent) => {
+      if (this.cameraMode !== 'orbit') return;
+      this.orbitDistance = THREE.MathUtils.clamp(this.orbitDistance + e.deltaY * 0.004, 2.8, 11.5);
     };
 
     this.initScene();
@@ -350,6 +391,11 @@ export class DrivingEngine {
     }
 
     window.addEventListener('resize', this.onResizeBound);
+    this.renderer.domElement.addEventListener('pointerdown', this.onPointerDownBound);
+    window.addEventListener('pointermove', this.onPointerMoveBound);
+    window.addEventListener('pointerup', this.onPointerUpBound);
+    window.addEventListener('pointercancel', this.onPointerUpBound);
+    this.renderer.domElement.addEventListener('wheel', this.onWheelBound, { passive: true });
 
     this.running = true;
     this.clock.start();
@@ -683,6 +729,8 @@ export class DrivingEngine {
   }
 
   public setCarCustomization(custom: CarCustomization): void {
+    const prevUrl = this.carCustomization.customModelUrl;
+    const prevRot = this.carCustomization.customModelRotateY ?? 0;
     this.carCustomization = { ...custom };
     this.currentSpec = getVehiclePhysicsSpec(custom.model);
     if (!this.scene || !this.playerRig) return;
@@ -691,7 +739,11 @@ export class DrivingEngine {
 
     if (custom.customModelUrl) {
       const label = custom.customModelName || '3D-модель';
-      this.emitNotice(`Завантаження моделі ${label}...`, 'info');
+      const isFlipOnly =
+        prevUrl === custom.customModelUrl && prevRot !== (custom.customModelRotateY ?? 0);
+      if (!isFlipOnly) {
+        this.emitNotice(`Завантаження моделі ${label}...`, 'info');
+      }
       void loadCustomGlbVehicle(custom.customModelUrl, custom)
         .then((rig) => {
           if (!this.running || seq !== this.modelLoadSeq) {
@@ -699,7 +751,10 @@ export class DrivingEngine {
             return;
           }
           this.swapPlayerRig(rig);
-          this.emitNotice(`3D-модель завантажено: ${label}`, 'good');
+          this.emitNotice(
+            isFlipOnly ? 'Модель розвернуто на 180°' : `3D-модель завантажено: ${label}`,
+            'good',
+          );
         })
         .catch(() => {
           if (!this.running || seq !== this.modelLoadSeq) return;
@@ -714,7 +769,45 @@ export class DrivingEngine {
 
   public setCameraMode(mode: CameraMode): void {
     this.cameraMode = mode;
+    this.renderer.domElement.style.touchAction = mode === 'orbit' ? 'none' : 'auto';
+    if (mode !== 'orbit') {
+      this.orbitAutoRotate = false;
+      this.isDraggingOrbit = false;
+    }
     this.onCameraChange?.(mode);
+  }
+
+  public setOrbitAutoRotate(enabled: boolean): void {
+    this.orbitAutoRotate = enabled;
+  }
+
+  public setOrbitViewPreset(preset: 'front34' | 'front' | 'side' | 'rear' | 'top'): void {
+    this.orbitAutoRotate = false;
+    if (preset === 'front') {
+      this.orbitYaw = 0;
+      this.orbitPitch = 0.16;
+      this.orbitDistance = 5.0;
+    } else if (preset === 'side') {
+      this.orbitYaw = Math.PI * 0.5;
+      this.orbitPitch = 0.15;
+      this.orbitDistance = 5.4;
+    } else if (preset === 'rear') {
+      this.orbitYaw = Math.PI;
+      this.orbitPitch = 0.18;
+      this.orbitDistance = 5.0;
+    } else if (preset === 'top') {
+      this.orbitYaw = Math.PI * 0.25;
+      this.orbitPitch = 1.05;
+      this.orbitDistance = 6.2;
+    } else {
+      this.orbitYaw = Math.PI * 0.24;
+      this.orbitPitch = 0.24;
+      this.orbitDistance = 5.3;
+    }
+  }
+
+  public zoomOrbit(delta: number): void {
+    this.orbitDistance = THREE.MathUtils.clamp(this.orbitDistance + delta, 2.8, 11.5);
   }
 
   public setTimeOfDay(tod: TimeOfDay): void {
@@ -1056,7 +1149,7 @@ export class DrivingEngine {
       if (events.setCamera) {
         this.setCameraMode(events.setCamera);
       } else if (events.cycleCamera) {
-        const order: CameraMode[] = ['cockpit', 'bumper', 'hood', 'chase', 'topdown'];
+        const order: CameraMode[] = ['cockpit', 'bumper', 'hood', 'chase', 'orbit', 'topdown'];
         const next = order[(order.indexOf(this.cameraMode) + 1) % order.length];
         this.setCameraMode(next);
       }
@@ -2171,6 +2264,32 @@ export class DrivingEngine {
       this.camera.lookAt(_camLookTarget);
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 58, 6, dt);
       this.camera.updateProjectionMatrix();
+    } else if (this.cameraMode === 'orbit') {
+      if (this.orbitAutoRotate && !this.isDraggingOrbit) {
+        this.orbitYaw += dt * 0.45;
+      }
+      const lenScale = Math.max(1.0, (this.playerRig.chassisLength || 4.52) / 4.52);
+      const dist = this.orbitDistance * lenScale;
+      const horizDist = Math.cos(this.orbitPitch) * dist;
+      const vertDist = Math.sin(this.orbitPitch) * dist;
+      const dirX = rightX * Math.sin(this.orbitYaw) + fwdX * Math.cos(this.orbitYaw);
+      const dirZ = rightZ * Math.sin(this.orbitYaw) + fwdZ * Math.cos(this.orbitYaw);
+      const centerY = this.carCustomization.model === 'bus' ? 1.25 : 0.72;
+
+      _camPosTarget.set(
+        this.carX + dirX * horizDist + joltX,
+        this.carY + centerY + vertDist + joltY,
+        this.carZ + dirZ * horizDist,
+      );
+      _camLookTarget.set(this.carX, this.carY + centerY, this.carZ);
+
+      const dampLambda = dt > 1 || this.isDraggingOrbit ? 30 : 12;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camPosTarget.x, dampLambda, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camPosTarget.y, dampLambda, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPosTarget.z, dampLambda, dt);
+      this.camera.lookAt(_camLookTarget);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 52, 6, dt);
+      this.camera.updateProjectionMatrix();
     } else {
       const lenBonus = Math.max(0, (this.playerRig.chassisLength || 4.44) - 4.5) * 0.65;
       const chaseDist = 5.9 + lenBonus + Math.min(1.2, (speedKmh / 140) * 1.2);
@@ -2307,6 +2426,11 @@ export class DrivingEngine {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     window.removeEventListener('resize', this.onResizeBound);
+    this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDownBound);
+    window.removeEventListener('pointermove', this.onPointerMoveBound);
+    window.removeEventListener('pointerup', this.onPointerUpBound);
+    window.removeEventListener('pointercancel', this.onPointerUpBound);
+    this.renderer.domElement.removeEventListener('wheel', this.onWheelBound);
     this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound);
     this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound);
 

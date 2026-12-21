@@ -80,6 +80,9 @@ export async function loadCustomGlbVehicle(
   // Enable shadows and rich automotive reflections on loaded materials
   const detectedWheels: THREE.Object3D[] = [];
   let detectedSteeringWheel: THREE.Object3D | null = null;
+  const wheelBox = new THREE.Box3();
+  const wheelCenter = new THREE.Vector3();
+  const wheelWorldPos = new THREE.Vector3();
 
   rawModel.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
@@ -99,7 +102,6 @@ export async function loadCustomGlbVehicle(
     }
     if (/^(wheel|tyre|tire|rim|колес)/.test(nameLower) || /(fl|fr|rl|rr)$/.test(nameLower)) {
       if (obj.children.length > 0 || obj instanceof THREE.Mesh) {
-        // Avoid duplicating nested child meshes of an already tracked wheel group
         let ancestorTracked = false;
         let p = obj.parent;
         while (p) {
@@ -110,7 +112,12 @@ export async function loadCustomGlbVehicle(
           p = p.parent;
         }
         if (!ancestorTracked) {
-          detectedWheels.push(obj);
+          wheelBox.setFromObject(obj);
+          wheelBox.getCenter(wheelCenter);
+          obj.getWorldPosition(wheelWorldPos);
+          if (wheelWorldPos.distanceTo(wheelCenter) < 0.18) {
+            detectedWheels.push(obj);
+          }
         }
       }
     }

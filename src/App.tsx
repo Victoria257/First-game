@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { CarFront, Play, Sliders, Upload } from 'lucide-react';
+import {
+  ArrowLeft,
+  CarFront,
+  Eye,
+  Pause,
+  Play,
+  RotateCw,
+  Sliders,
+  Trash2,
+  Upload,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
 import { CockpitHud, type MapLandmark } from './components/CockpitHud';
 import { SteeringWheelModal, type ModalTab } from './components/SteeringWheelModal';
 import { AudioEngine } from './sim/audioEngine';
@@ -86,6 +98,8 @@ export default function App() {
   const audioRef = useRef<AudioEngine | null>(null);
 
   const [started, setStarted] = useState(false);
+  const [showcaseOpen, setShowcaseOpen] = useState(false);
+  const [showcaseAutoRotate, setShowcaseAutoRotate] = useState(true);
   const [wheelModalOpen, setWheelModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<ModalTab>('wheel');
   const [contextLost, setContextLost] = useState(false);
@@ -106,6 +120,7 @@ export default function App() {
   const [carCustomization, setCarCustomization] = useState<CarCustomization>(loadCarCustomization);
   const customGlbInputRef = useRef<HTMLInputElement | null>(null);
   const activeBlobUrlRef = useRef<string | null>(null);
+  const savedCameraRef = useRef<CameraMode>('cockpit');
 
   const handleToggleFullscreen = useCallback(async () => {
     try {
@@ -192,12 +207,43 @@ export default function App() {
   }, [notices.length]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(!started || wheelModalOpen);
-    engineRef.current?.setHudActive(started && !wheelModalOpen);
-  }, [started, wheelModalOpen]);
+    engineRef.current?.setPaused(!started || wheelModalOpen || showcaseOpen);
+    engineRef.current?.setHudActive(started && !wheelModalOpen && !showcaseOpen);
+  }, [started, wheelModalOpen, showcaseOpen]);
+
+  const enterShowcase360 = () => {
+    savedCameraRef.current = cameraMode === 'orbit' ? 'cockpit' : cameraMode;
+    setWheelModalOpen(false);
+    setShowcaseOpen(true);
+    setShowcaseAutoRotate(true);
+    setCameraMode('orbit');
+    engineRef.current?.setCameraMode('orbit');
+    engineRef.current?.setOrbitViewPreset('front34');
+    engineRef.current?.setOrbitAutoRotate(true);
+  };
+
+  const exitShowcase360 = (startDrive = false) => {
+    setShowcaseOpen(false);
+    engineRef.current?.setOrbitAutoRotate(false);
+    if (startDrive) {
+      const restore = savedCameraRef.current;
+      setCameraMode(restore);
+      engineRef.current?.setCameraMode(restore);
+      audioRef.current?.init();
+      setStarted(true);
+    } else if (!started) {
+      const restore = savedCameraRef.current;
+      setCameraMode(restore);
+      engineRef.current?.setCameraMode(restore);
+    }
+  };
 
   const handleStartDrive = () => {
     audioRef.current?.init();
+    if (showcaseOpen) {
+      exitShowcase360(true);
+      return;
+    }
     setStarted(true);
   };
 
@@ -252,6 +298,14 @@ export default function App() {
     engineRef.current?.setCarCustomization(next);
   };
 
+  const handleFlipCustomModel = () => {
+    if (!carCustomization.customModelUrl) return;
+    handleCarCustomizationChange({
+      ...carCustomization,
+      customModelRotateY: carCustomization.customModelRotateY === Math.PI ? 0 : Math.PI,
+    });
+  };
+
   const openModal = (tab: ModalTab = 'wheel') => {
     audioRef.current?.init();
     setModalTab(tab);
@@ -262,7 +316,7 @@ export default function App() {
     <div className="relative h-screen w-screen overflow-hidden bg-zinc-950">
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {started && !wheelModalOpen && (
+      {started && !wheelModalOpen && !showcaseOpen && (
         <CockpitHud
           telemetry={telemetry}
           notices={notices}
@@ -274,6 +328,7 @@ export default function App() {
           mirrorsEnabled={mirrorsEnabled}
           isFullscreen={isFullscreen}
           muted={muted}
+          hasCustomModel={Boolean(carCustomization.customModelUrl)}
           onCameraChange={handleCameraChange}
           onTimeChange={handleTimeChange}
           onTransmissionChange={handleTransmissionChange}
@@ -290,12 +345,164 @@ export default function App() {
           }
           onToggleAbs={() => engineRef.current?.setAbsEnabled(!telemetry.absEnabled)}
           onOpenWheelSetup={(tab) => openModal(tab ?? 'wheel')}
+          onFlipCustomModel={handleFlipCustomModel}
+          onOrbitPreset={(preset) => engineRef.current?.setOrbitViewPreset(preset)}
+          onZoomOrbit={(delta) => engineRef.current?.zoomOrbit(delta)}
           onResetCar={() => engineRef.current?.resetPlayerCar()}
           onClearFines={() => engineRef.current?.clearFines()}
         />
       )}
 
-      {!started && !wheelModalOpen && (
+      {/* Unobstructed 360-degree 3D Model Showcase Bar */}
+      {showcaseOpen && !wheelModalOpen && (
+        <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => exitShowcase360(false)}
+              className="pointer-events-auto inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-950/90 px-4 py-2 text-xs font-semibold text-zinc-100 hover:bg-zinc-900 shadow-lg cursor-pointer"
+            >
+              <ArrowLeft className="h-4 w-4 text-amber-400" />
+              <span>{started ? 'Повернутися до їзди' : 'Назад у меню'}</span>
+            </button>
+
+            <div className="pointer-events-auto rounded-xl border border-white/10 bg-zinc-950/90 px-3.5 py-2 text-xs text-zinc-200 shadow-lg">
+              Огляд 360° — тягніть мишкою або пальцем, коліщатко — наближення
+            </div>
+
+            {!started && (
+              <button
+                type="button"
+                onClick={() => exitShowcase360(true)}
+                className="pointer-events-auto inline-flex items-center gap-2 rounded-xl bg-amber-400 px-4 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300 shadow-lg cursor-pointer"
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>Почати поїздку</span>
+              </button>
+            )}
+          </div>
+
+          <div className="flex justify-center">
+            <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/15 bg-zinc-950/92 px-4 py-2.5 shadow-2xl">
+              <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
+                {(
+                  [
+                    ['front34', '3/4'],
+                    ['front', 'Спереду'],
+                    ['side', 'Збоку'],
+                    ['rear', 'Ззаду'],
+                    ['top', 'Зверху'],
+                  ] as ['front34' | 'front' | 'side' | 'rear' | 'top', string][]
+                ).map(([preset, label]) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => {
+                      setShowcaseAutoRotate(false);
+                      engineRef.current?.setOrbitViewPreset(preset);
+                    }}
+                    className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-amber-400 hover:text-zinc-950 transition-colors cursor-pointer"
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showcaseAutoRotate;
+                  setShowcaseAutoRotate(next);
+                  engineRef.current?.setOrbitAutoRotate(next);
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  showcaseAutoRotate
+                    ? 'bg-sky-500 text-zinc-950'
+                    : 'bg-zinc-900 border border-white/10 text-zinc-200 hover:bg-zinc-800'
+                }`}
+              >
+                {showcaseAutoRotate ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+                <span>Автооберт</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => engineRef.current?.zoomOrbit(-0.7)}
+                title="Наблизити"
+                className="rounded-xl bg-zinc-900 border border-white/10 p-2 text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => engineRef.current?.zoomOrbit(0.7)}
+                title="Віддалити"
+                className="rounded-xl bg-zinc-900 border border-white/10 p-2 text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => customGlbInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5 text-amber-400" />
+                <span>Завантажити .glb</span>
+              </button>
+
+              {carCustomization.customModelUrl && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleFlipCustomModel}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-300 transition-colors cursor-pointer"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    <span>Розвернути 180°</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCarCustomizationChange({
+                        ...carCustomization,
+                        customModelUrl: undefined,
+                        customModelName: undefined,
+                        customModelRotateY: 0,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Скинути</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      <input
+        ref={customGlbInputRef}
+        type="file"
+        accept=".glb,.gltf"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (!file) return;
+          const url = URL.createObjectURL(file);
+          handleCarCustomizationChange({
+            ...carCustomization,
+            customModelUrl: url,
+            customModelName: file.name,
+            customModelRotateY: 0,
+          });
+        }}
+      />
+
+      {!started && !wheelModalOpen && !showcaseOpen && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-6">
           <div className="w-full max-w-xl rounded-3xl border border-white/15 bg-zinc-950/94 p-8 shadow-2xl">
             <div className="flex items-center gap-3 text-amber-400">
@@ -329,6 +536,42 @@ export default function App() {
               )}
             </div>
 
+            {carCustomization.customModelUrl && (
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/30 px-3.5 py-2.5">
+                <div className="text-xs text-emerald-200">
+                  Завантажено 3D-модель:{' '}
+                  <strong className="text-white">
+                    {carCustomization.customModelName || 'model.glb'}
+                  </strong>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={handleFlipCustomModel}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-300 transition-colors cursor-pointer"
+                  >
+                    <RotateCw className="h-3.5 w-3.5" />
+                    <span>Розвернути 180°</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCarCustomizationChange({
+                        ...carCustomization,
+                        customModelUrl: undefined,
+                        customModelName: undefined,
+                        customModelRotateY: 0,
+                      })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>Прибрати</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="mt-6 flex flex-wrap items-center gap-3">
               <button
                 type="button"
@@ -357,24 +600,15 @@ export default function App() {
                 <span>Авто, колір і колеса</span>
               </button>
 
-              <input
-                ref={customGlbInputRef}
-                type="file"
-                accept=".glb,.gltf"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = '';
-                  if (!file) return;
-                  const url = URL.createObjectURL(file);
-                  handleCarCustomizationChange({
-                    ...carCustomization,
-                    customModelUrl: url,
-                    customModelName: file.name,
-                    customModelRotateY: 0,
-                  });
-                }}
-              />
+              <button
+                type="button"
+                onClick={enterShowcase360}
+                className="inline-flex items-center gap-2 rounded-xl border border-sky-400/35 bg-sky-500/15 px-4 py-3 text-sm font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors cursor-pointer"
+              >
+                <Eye className="h-4 w-4 text-sky-300" />
+                <span>Огляд 360°</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => customGlbInputRef.current?.click()}
@@ -383,7 +617,7 @@ export default function App() {
                 <Upload className="h-4 w-4 text-amber-400" />
                 <span>
                   {carCustomization.customModelName
-                    ? `Модель: ${carCustomization.customModelName.slice(0, 18)}`
+                    ? `Змінити: ${carCustomization.customModelName.slice(0, 16)}`
                     : 'Завантажити 3D-модель (.glb)'}
                 </span>
               </button>
@@ -419,6 +653,7 @@ export default function App() {
           onToggleFullscreen={() => {
             void handleToggleFullscreen();
           }}
+          onOpenShowcase={enterShowcase360}
           onClose={() => setWheelModalOpen(false)}
         />
       )}

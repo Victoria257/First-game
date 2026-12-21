@@ -20,6 +20,7 @@ export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
   { value: 'cameraBumper', label: 'Вид: Бампер (Спорт)' },
   { value: 'cameraHood', label: 'Вид: Капот' },
   { value: 'cameraChase', label: 'Вид: Зовні (За авто)' },
+  { value: 'cameraOrbit', label: 'Вид: Огляд 360° (З усіх сторін)' },
   { value: 'cameraTopDown', label: 'Вид: Зверху' },
   { value: 'cycleTimeOfDay', label: 'Час доби (День / Вечір / Ніч)' },
   { value: 'toggleTractionControl', label: 'Трекшн-контроль TC / Дрифт' },
@@ -84,7 +85,7 @@ export interface DiscreteInputEvents {
   toggleMirrors: boolean;
   toggleFullscreen: boolean;
   cycleCamera: boolean;
-  setCamera: 'cockpit' | 'bumper' | 'hood' | 'chase' | 'topdown' | null;
+  setCamera: 'cockpit' | 'bumper' | 'hood' | 'chase' | 'orbit' | 'topdown' | null;
   cycleTimeOfDay: boolean;
   toggleTransmission: boolean;
   toggleTractionControl: boolean;
@@ -832,6 +833,9 @@ export class InputManager {
         break;
       case 'cameraChase':
         this.pendingEvents.setCamera = 'chase';
+        break;
+      case 'cameraOrbit':
+        this.pendingEvents.setCamera = 'orbit';
         break;
       case 'cameraTopDown':
         this.pendingEvents.setCamera = 'topdown';

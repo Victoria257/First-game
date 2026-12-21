@@ -1,4 +1,4 @@
-export type CameraMode = 'cockpit' | 'bumper' | 'hood' | 'chase' | 'topdown';
+export type CameraMode = 'cockpit' | 'bumper' | 'hood' | 'chase' | 'orbit' | 'topdown';
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type TransmissionMode = 'auto' | 'manual';
 export type ZoneType = 'city' | 'countryside';
@@ -43,6 +43,7 @@ export type WheelCommand =
   | 'cameraBumper'
   | 'cameraHood'
   | 'cameraChase'
+  | 'cameraOrbit'
   | 'cameraTopDown'
   | 'cycleTimeOfDay'
   | 'toggleTransmission'

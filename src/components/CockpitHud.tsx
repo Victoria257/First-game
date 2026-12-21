@@ -12,12 +12,15 @@ import {
   Moon,
   ReceiptText,
   RotateCcw,
+  RotateCw,
   Sliders,
   Sun,
   Sunset,
   Trash2,
   Volume2,
   VolumeX,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react';
 import type {
   CameraMode,
@@ -45,6 +48,7 @@ interface CockpitHudProps {
   mirrorsEnabled: boolean;
   isFullscreen: boolean;
   muted: boolean;
+  hasCustomModel?: boolean;
   onCameraChange: (cam: CameraMode) => void;
   onTimeChange: (tod: TimeOfDay) => void;
   onTransmissionChange: (t: TransmissionMode) => void;
@@ -57,6 +61,9 @@ interface CockpitHudProps {
   onToggleTractionControl: () => void;
   onToggleAbs: () => void;
   onOpenWheelSetup: (tab?: 'wheel' | 'buttons' | 'car') => void;
+  onFlipCustomModel?: () => void;
+  onOrbitPreset?: (preset: 'front34' | 'front' | 'side' | 'rear' | 'top') => void;
+  onZoomOrbit?: (delta: number) => void;
   onResetCar: () => void;
   onClearFines: () => void;
 }
@@ -72,6 +79,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   mirrorsEnabled,
   isFullscreen,
   muted,
+  hasCustomModel = false,
   onCameraChange,
   onTimeChange,
   onTransmissionChange: _onTransmissionChange,
@@ -84,6 +92,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onToggleTractionControl,
   onToggleAbs,
   onOpenWheelSetup,
+  onFlipCustomModel,
+  onOrbitPreset,
+  onZoomOrbit,
   onResetCar,
   onClearFines,
 }) => {
@@ -520,6 +531,48 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
 
       {/* Bottom Center Collapsible Control Dock */}
       <div className="flex flex-col items-center">
+        {cameraMode === 'orbit' && (
+          <div className="pointer-events-auto mb-2 flex flex-wrap items-center justify-center gap-1.5 rounded-xl border border-amber-400/35 bg-zinc-950/92 px-3 py-1.5 text-xs shadow-xl">
+            <span className="mr-1 text-[11px] text-zinc-400">
+              Тягніть по екрану для обертання 360°:
+            </span>
+            {(
+              [
+                ['front34', '3/4'],
+                ['front', 'Спереду'],
+                ['side', 'Збоку'],
+                ['rear', 'Ззаду'],
+                ['top', 'Зверху'],
+              ] as ['front34' | 'front' | 'side' | 'rear' | 'top', string][]
+            ).map(([preset, label]) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => onOrbitPreset?.(preset)}
+                className="rounded-lg bg-zinc-800 px-2 py-1 text-[11px] font-medium text-zinc-200 hover:bg-amber-400 hover:text-zinc-950 transition-colors"
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => onZoomOrbit?.(-0.7)}
+              title="Наблизити"
+              className="rounded-lg bg-zinc-800 p-1 text-zinc-200 hover:bg-zinc-700"
+            >
+              <ZoomIn className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onZoomOrbit?.(0.7)}
+              title="Віддалити"
+              className="rounded-lg bg-zinc-800 p-1 text-zinc-200 hover:bg-zinc-700"
+            >
+              <ZoomOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
         <button
           type="button"
           onClick={() => setDockCollapsed((v) => !v)}
@@ -549,6 +602,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                     ['bumper', 'Бампер'],
                     ['hood', 'Капот'],
                     ['chase', 'Зовні'],
+                    ['orbit', 'Огляд 360°'],
                     ['topdown', 'Зверху'],
                   ] as [CameraMode, string][]
                 ).map(([mode, label]) => (
@@ -623,6 +677,18 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 <CarFront className="h-3.5 w-3.5 text-amber-400" />
                 <span>Авто і колеса</span>
               </button>
+
+              {hasCustomModel && onFlipCustomModel && (
+                <button
+                  type="button"
+                  onClick={onFlipCustomModel}
+                  title="Розвернути завантажену 3D-модель на 180°"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-2.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-300 whitespace-nowrap transition-colors"
+                >
+                  <RotateCw className="h-3.5 w-3.5" />
+                  <span>Розвернути 180°</span>
+                </button>
+              )}
 
               <button
                 type="button"

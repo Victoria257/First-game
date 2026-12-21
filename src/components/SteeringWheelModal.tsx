@@ -67,6 +67,7 @@ interface SteeringWheelModalProps {
   onToggleAbs: () => void;
   onToggleDoors: () => void;
   onToggleFullscreen: () => void;
+  onOpenShowcase?: () => void;
   onClose: () => void;
 }
 
@@ -105,6 +106,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   onToggleAbs,
   onToggleDoors,
   onToggleFullscreen,
+  onOpenShowcase,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>(initialTab);
@@ -1021,6 +1023,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                           ['bumper', 'Бампер'],
                           ['hood', 'Капот'],
                           ['chase', 'Зовні'],
+                          ['orbit', 'Огляд 360°'],
                           ['topdown', 'Зверху'],
                         ] as [CameraMode, string][]
                       ).map(([mode, label]) => (
@@ -1316,20 +1319,31 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
                             onChangeCarCustomization({
                               ...carCustomization,
                               customModelUrl: undefined,
                               customModelName: undefined,
                               customModelRotateY: 0,
-                            })
-                          }
+                            });
+                          }}
                           className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-2 text-xs font-medium text-rose-200 hover:bg-rose-500/25 transition-colors cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           <span>Прибрати</span>
                         </button>
                       </>
+                    )}
+
+                    {onOpenShowcase && (
+                      <button
+                        type="button"
+                        onClick={onOpenShowcase}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors cursor-pointer"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Огляд 360°</span>
+                      </button>
                     )}
                   </div>
                 </div>
