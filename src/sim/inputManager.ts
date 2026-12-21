@@ -14,6 +14,7 @@ export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
   { value: 'rightBlinker', label: 'Правий поворотник' },
   { value: 'headlights', label: 'Фари (увімкн./вимкн.)' },
   { value: 'toggleMirrors', label: 'Дзеркала заднього виду (вкл/викл)' },
+  { value: 'toggleFullscreen', label: 'Повний екран (вкл/викл)' },
   { value: 'camera', label: 'Перемикати вид камери (по колу)' },
   { value: 'cameraCockpit', label: 'Вид: Зсередини (Кабіна)' },
   { value: 'cameraHood', label: 'Вид: Капот' },
@@ -79,6 +80,7 @@ export interface DiscreteInputEvents {
   toggleRightBlinker: boolean;
   toggleHeadlights: boolean;
   toggleMirrors: boolean;
+  toggleFullscreen: boolean;
   cycleCamera: boolean;
   setCamera: 'cockpit' | 'hood' | 'chase' | 'topdown' | null;
   cycleTimeOfDay: boolean;
@@ -120,6 +122,7 @@ export class InputManager {
     toggleRightBlinker: false,
     toggleHeadlights: false,
     toggleMirrors: false,
+    toggleFullscreen: false,
     cycleCamera: false,
     setCamera: null,
     cycleTimeOfDay: false,
@@ -217,6 +220,7 @@ export class InputManager {
       if (code === 'KeyE') this.pendingEvents.toggleRightBlinker = true;
       if (code === 'KeyL') this.pendingEvents.toggleHeadlights = true;
       if (code === 'KeyM') this.pendingEvents.toggleMirrors = true;
+      if (code === 'KeyF') this.pendingEvents.toggleFullscreen = true;
       if (code === 'KeyC') this.pendingEvents.cycleCamera = true;
       if (code === 'KeyX' || code === 'BracketRight' || code === 'Period') {
         this.pendingEvents.gearUp = true;
@@ -289,13 +293,28 @@ export class InputManager {
     return null;
   }
 
-  public triggerForceFeedback(strong = 0.85, weak = 0.65, durationMs = 240): void {
-    const gp = this.pickActiveGamepadRaw();
-    if (!gp) return;
-    try {
-      const actuator = (
-        gp as unknown as {
+  public triggerForceFeedback(strong = 0.95, weak = 0.75, durationMs = 320): boolean {
+    if (!navigator.getGamepads) return false;
+    const pads = navigator.getGamepads();
+    const candidates: Gamepad[] = [];
+    const primary = this.pickActiveGamepadRaw();
+    if (primary) candidates.push(primary);
+    for (let i = 0; i < pads.length; i++) {
+      const p = pads[i];
+      if (p && p.connected && !candidates.includes(p)) {
+        candidates.push(p);
+      }
+    }
+
+    let triggered = false;
+    const sVal = Math.min(1, Math.max(0.15, strong));
+    const wVal = Math.min(1, Math.max(0.1, weak));
+
+    for (const gp of candidates) {
+      try {
+        const gpAny = gp as unknown as {
           vibrationActuator?: {
+            effects?: string[];
             playEffect?: (
               type: string,
               params: {
@@ -303,34 +322,65 @@ export class InputManager {
                 duration: number;
                 weakMagnitude: number;
                 strongMagnitude: number;
+                leftTrigger?: number;
+                rightTrigger?: number;
               },
-            ) => Promise<void>;
+            ) => Promise<string | void>;
           };
           hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
-        }
-      ).vibrationActuator;
+        };
 
-      if (actuator?.playEffect) {
-        void actuator.playEffect('dual-rumble', {
-          startDelay: 0,
-          duration: durationMs,
-          weakMagnitude: Math.min(1, Math.max(0, weak)),
-          strongMagnitude: Math.min(1, Math.max(0, strong)),
-        });
-        return;
-      }
+        const actuator = gpAny.vibrationActuator;
+        if (actuator?.playEffect) {
+          triggered = true;
+          void actuator
+            .playEffect('dual-rumble', {
+              startDelay: 0,
+              duration: durationMs,
+              weakMagnitude: wVal,
+              strongMagnitude: sVal,
+            })
+            .catch(() => {});
 
-      const haptics = (
-        gp as unknown as {
-          hapticActuators?: Array<{ pulse?: (value: number, duration: number) => Promise<boolean> }>;
+          if (!actuator.effects || actuator.effects.includes('trigger-rumble')) {
+            void actuator
+              .playEffect('trigger-rumble', {
+                startDelay: 0,
+                duration: Math.round(durationMs * 0.75),
+                weakMagnitude: wVal,
+                strongMagnitude: sVal,
+                leftTrigger: sVal,
+                rightTrigger: wVal,
+              })
+              .catch(() => {});
+          }
+
+          // Secondary kick shudder for stronger tactile collision bump
+          window.setTimeout(() => {
+            void actuator
+              .playEffect?.('dual-rumble', {
+                startDelay: 0,
+                duration: Math.round(durationMs * 0.45),
+                weakMagnitude: Math.min(1, wVal * 0.8),
+                strongMagnitude: Math.min(1, sVal * 0.7),
+              })
+              .catch(() => {});
+          }, 80);
         }
-      ).hapticActuators;
-      if (haptics && haptics[0]?.pulse) {
-        void haptics[0].pulse(Math.min(1, Math.max(strong, weak)), durationMs);
+
+        if (gpAny.hapticActuators && gpAny.hapticActuators.length > 0) {
+          for (const ha of gpAny.hapticActuators) {
+            if (ha?.pulse) {
+              triggered = true;
+              void ha.pulse(sVal, durationMs).catch(() => {});
+            }
+          }
+        }
+      } catch {
+        // Hardware FFB unsupported by driver
       }
-    } catch {
-      // Hardware FFB unsupported by driver
     }
+    return triggered;
   }
 
   private pickActiveGamepad(): RawGamepadSnapshot | null {
@@ -451,6 +501,7 @@ export class InputManager {
     this.pendingEvents.toggleRightBlinker = false;
     this.pendingEvents.toggleHeadlights = false;
     this.pendingEvents.toggleMirrors = false;
+    this.pendingEvents.toggleFullscreen = false;
     this.pendingEvents.cycleCamera = false;
     this.pendingEvents.setCamera = null;
     this.pendingEvents.cycleTimeOfDay = false;
@@ -475,6 +526,9 @@ export class InputManager {
         break;
       case 'toggleMirrors':
         this.pendingEvents.toggleMirrors = true;
+        break;
+      case 'toggleFullscreen':
+        this.pendingEvents.toggleFullscreen = true;
         break;
       case 'camera':
         this.pendingEvents.cycleCamera = true;

@@ -25,6 +25,7 @@ export type WheelCommand =
   | 'rightBlinker'
   | 'headlights'
   | 'toggleMirrors'
+  | 'toggleFullscreen'
   | 'camera'
   | 'cameraCockpit'
   | 'cameraHood'
@@ -132,6 +133,9 @@ export interface DrivingTelemetry {
   headlights: boolean;
   mirrorsEnabled: boolean;
   distanceKm: number;
+  trackLengthKm: number;
+  lapDrivenKm: number;
+  remainingKm: number;
   score: number; // 0 .. 100
   violationsCount: number;
   cleanStreakSec: number;

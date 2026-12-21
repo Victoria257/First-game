@@ -6,10 +6,12 @@ import {
   Eye,
   Gamepad2,
   Gauge,
+  Maximize2,
   Palette,
   RotateCcw,
   Sliders,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   inferPedalCalibration,
@@ -43,11 +45,13 @@ interface SteeringWheelModalProps {
   timeOfDay: TimeOfDay;
   transmission: TransmissionMode;
   mirrorsEnabled: boolean;
+  isFullscreen: boolean;
   onChangeCarCustomization: (next: CarCustomization) => void;
   onCameraChange: (cam: CameraMode) => void;
   onTimeChange: (tod: TimeOfDay) => void;
   onTransmissionChange: (tr: TransmissionMode) => void;
   onToggleMirrors: () => void;
+  onToggleFullscreen: () => void;
   onClose: () => void;
 }
 
@@ -73,11 +77,13 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   timeOfDay,
   transmission,
   mirrorsEnabled,
+  isFullscreen,
   onChangeCarCustomization,
   onCameraChange,
   onTimeChange,
   onTransmissionChange,
   onToggleMirrors,
+  onToggleFullscreen,
   onClose,
 }) => {
   const [activeTab, setActiveTab] = useState<ModalTab>(initialTab);
@@ -89,6 +95,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   const [liveOutput, setLiveOutput] = useState({ steer: 0, throttle: 0, brake: 0 });
   const [axisActivity, setAxisActivity] = useState<Record<number, AxisActivityInfo>>({});
   const [lastPressedBtn, setLastPressedBtn] = useState<number | null>(null);
+  const [ffbStatus, setFfbStatus] = useState<string | null>(null);
 
   const activityRef = useRef<Record<number, AxisActivityInfo>>({});
   const prevButtonsRef = useRef<boolean[]>([]);
@@ -446,6 +453,28 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                       />
                     </div>
                   </div>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-white/10 pt-3">
+                  <div className="text-xs text-zinc-400">
+                    {ffbStatus ??
+                      'При зіткненні кермо в кабіні різко смикається, а браузер надсилає вібрацію на руль.'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const ok = inputManager.triggerForceFeedback(1.0, 0.95, 420);
+                      setFfbStatus(
+                        ok
+                          ? 'Сигнал вібрації (FFB) надіслано на пристрій!'
+                          : 'Драйвер руля не передає вібрацію через браузер — працює візуальний і фізичний удар у симуляторі.',
+                      );
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-amber-400/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 transition-colors"
+                  >
+                    <Zap className="h-3.5 w-3.5" />
+                    <span>Перевірити віддачу руля</span>
+                  </button>
                 </div>
               </div>
 
@@ -969,19 +998,33 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   </div>
 
                   <div>
-                    <div className="text-[11px] text-zinc-400 mb-1.5">Дзеркала заднього виду</div>
-                    <button
-                      type="button"
-                      onClick={onToggleMirrors}
-                      className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
-                        mirrorsEnabled
-                          ? 'bg-sky-500 text-zinc-950'
-                          : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
-                      }`}
-                    >
-                      <Eye className="h-4 w-4" />
-                      <span>{mirrorsEnabled ? 'Увімкнено' : 'Вимкнено'}</span>
-                    </button>
+                    <div className="text-[11px] text-zinc-400 mb-1.5">Дзеркала та Повний екран</div>
+                    <div className="flex flex-col gap-1.5">
+                      <button
+                        type="button"
+                        onClick={onToggleMirrors}
+                        className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          mirrorsEnabled
+                            ? 'bg-sky-500 text-zinc-950'
+                            : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                        }`}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Дзеркала: {mirrorsEnabled ? 'Увімк.' : 'Вимк.'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onToggleFullscreen}
+                        className={`inline-flex w-full items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                          isFullscreen
+                            ? 'bg-amber-400 text-zinc-950'
+                            : 'bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                        }`}
+                      >
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        <span>{isFullscreen ? 'Звичайний екран' : 'Повний екран (F)'}</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div>
@@ -1163,6 +1206,9 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   </div>
                   <div>
                     <span className="font-mono-num text-zinc-100">R</span> — Повернути авто на смугу
+                  </div>
+                  <div>
+                    <span className="font-mono-num text-zinc-100">F</span> — Повний екран
                   </div>
                 </div>
               </div>

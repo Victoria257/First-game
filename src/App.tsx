@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CarFront, Play, Sliders } from 'lucide-react';
-import { CockpitHud } from './components/CockpitHud';
+import { CockpitHud, type MapLandmark } from './components/CockpitHud';
 import { SteeringWheelModal, type ModalTab } from './components/SteeringWheelModal';
 import { AudioEngine } from './sim/audioEngine';
 import { DrivingEngine } from './sim/drivingEngine';
@@ -42,6 +42,9 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   headlights: false,
   mirrorsEnabled: true,
   distanceKm: 0,
+  trackLengthKm: 2.68,
+  lapDrivenKm: 0,
+  remainingKm: 2.68,
   score: 100,
   violationsCount: 0,
   cleanStreakSec: 0,
@@ -51,7 +54,7 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   playerX: 0,
   playerZ: 0,
   playerHeading: 0,
-  laneOffsetMeters: 2.25,
+  laneOffsetMeters: 5.9,
   nearestTrafficDist: 999,
   wheelConnected: false,
   wheelName: null,
@@ -75,13 +78,35 @@ export default function App() {
   const [roadPath, setRoadPath] = useState<
     { x: number; z: number; zone: 'city' | 'countryside' }[]
   >([]);
+  const [mapLandmarks, setMapLandmarks] = useState<MapLandmark[]>([]);
 
   const [cameraMode, setCameraMode] = useState<CameraMode>('cockpit');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('day');
   const [transmission, setTransmission] = useState<TransmissionMode>('auto');
   const [mirrorsEnabled, setMirrorsEnabled] = useState(true);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [carCustomization, setCarCustomization] = useState<CarCustomization>(loadCarCustomization);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    try {
+      if (!document.fullscreenElement) {
+        await document.documentElement.requestFullscreen();
+      } else {
+        await document.exitFullscreen();
+      }
+    } catch {
+      // Ignore fullscreen denial inside sandboxed iframes
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -108,6 +133,9 @@ export default function App() {
       onTimeOfDayChange: (tod) => setTimeOfDay(tod),
       onTransmissionChange: (tr) => setTransmission(tr),
       onMirrorsChange: (en) => setMirrorsEnabled(en),
+      onToggleFullscreen: () => {
+        void handleToggleFullscreen();
+      },
       onToggleMute: () => {
         setMuted((prev) => {
           const next = !prev;
@@ -119,6 +147,7 @@ export default function App() {
 
     engineRef.current = engine;
     setRoadPath(engine.getRoadPathPoints());
+    setMapLandmarks(engine.getMapLandmarks());
 
     return () => {
       engine.dispose();
@@ -128,9 +157,8 @@ export default function App() {
       inputRef.current = null;
       audioRef.current = null;
     };
-  }, []);
+  }, [handleToggleFullscreen]);
 
-  // Expire instructor notices smoothly after 3.8s
   useEffect(() => {
     if (notices.length === 0) return;
     const timer = window.setInterval(() => {
@@ -140,7 +168,6 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [notices.length]);
 
-  // Keep engine paused when start overlay or wheel modal is open, and sync mirror visibility
   useEffect(() => {
     engineRef.current?.setPaused(!started || wheelModalOpen);
     engineRef.current?.setHudActive(started && !wheelModalOpen);
@@ -196,24 +223,27 @@ export default function App() {
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-zinc-950">
-      {/* Isolated WebGL Mount Container */}
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {/* Active Driving HUD */}
       {started && !wheelModalOpen && (
         <CockpitHud
           telemetry={telemetry}
           notices={notices}
           roadPath={roadPath}
+          mapLandmarks={mapLandmarks}
           cameraMode={cameraMode}
           timeOfDay={timeOfDay}
           transmission={transmission}
           mirrorsEnabled={mirrorsEnabled}
+          isFullscreen={isFullscreen}
           muted={muted}
           onCameraChange={handleCameraChange}
           onTimeChange={handleTimeChange}
           onTransmissionChange={handleTransmissionChange}
           onToggleMirrors={handleToggleMirrors}
+          onToggleFullscreen={() => {
+            void handleToggleFullscreen();
+          }}
           onToggleMute={handleToggleMute}
           onToggleHeadlights={() => engineRef.current?.setHeadlights(!telemetry.headlights)}
           onToggleLeftBlinker={() => engineRef.current?.toggleLeftBlinker()}
@@ -224,7 +254,6 @@ export default function App() {
         />
       )}
 
-      {/* Initial Start Overlay over Live 3D City Backdrop */}
       {!started && !wheelModalOpen && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-6">
           <div className="w-full max-w-xl rounded-3xl border border-white/15 bg-zinc-950/94 p-8 shadow-2xl">
@@ -240,12 +269,11 @@ export default function App() {
             </h1>
 
             <p className="mt-3 text-sm leading-relaxed text-zinc-300">
-              Кільцевий маршрут із міською вулицею (ліміт 50 км/год, перехрестя зі світлофорами та
-              зебрами) і заміською трасою (90 км/год) з попутним і зустрічним трафіком. Підтримує
-              комп&apos;ютерний руль з педалями, вибір авто, дзеркала заднього виду та табло штрафів.
+              Широка 4-смугова траса з міською вулицею (будинок із заїздом у гараж, паркувальні
+              місця, ТРЦ «АВТОМОЛ» з парковкою, світлофори) та заміською ділянкою (звуження з 2
+              смуг в 1 і залізничний переїзд зі шлагбаумом і потягом).
             </p>
 
-            {/* Quick Wheel Connection Status */}
             <div className="mt-5 rounded-xl border border-white/10 bg-zinc-900/90 px-4 py-3 text-xs text-zinc-300">
               {telemetry.wheelConnected && telemetry.wheelName ? (
                 <span>
@@ -292,7 +320,6 @@ export default function App() {
         </div>
       )}
 
-      {/* Steering Wheel Calibration, Button Binding & Car Customization Modal */}
       {inputRef.current && (
         <SteeringWheelModal
           open={wheelModalOpen}
@@ -303,16 +330,19 @@ export default function App() {
           timeOfDay={timeOfDay}
           transmission={transmission}
           mirrorsEnabled={mirrorsEnabled}
+          isFullscreen={isFullscreen}
           onChangeCarCustomization={handleCarCustomizationChange}
           onCameraChange={handleCameraChange}
           onTimeChange={handleTimeChange}
           onTransmissionChange={handleTransmissionChange}
           onToggleMirrors={handleToggleMirrors}
+          onToggleFullscreen={() => {
+            void handleToggleFullscreen();
+          }}
           onClose={() => setWheelModalOpen(false)}
         />
       )}
 
-      {/* WebGL Context Lost Banner */}
       {contextLost && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/95 p-6 text-center">
           <div className="max-w-md rounded-2xl border border-white/10 bg-zinc-900 p-6">

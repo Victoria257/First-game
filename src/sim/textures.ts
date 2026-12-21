@@ -6,6 +6,7 @@ export interface RoadTextures {
   sidewalk: THREE.CanvasTexture;
   grass: THREE.CanvasTexture;
   crosswalk: THREE.CanvasTexture;
+  mallSign: THREE.CanvasTexture;
   buildingFacades: THREE.CanvasTexture[];
   signs: {
     limit50: THREE.CanvasTexture;
@@ -15,6 +16,9 @@ export interface RoadTextures {
     trafficLight: THREE.CanvasTexture;
     cityEnter: THREE.CanvasTexture;
     cityExit: THREE.CanvasTexture;
+    railway: THREE.CanvasTexture;
+    narrowRight: THREE.CanvasTexture;
+    parking: THREE.CanvasTexture;
   };
 }
 
@@ -46,27 +50,22 @@ function finalizeTexture(
 
 function createAsphaltTexture(isCity: boolean, anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 512);
-  // Base dark tarmac
   ctx.fillStyle = isCity ? '#2b2e33' : '#252930';
   ctx.fillRect(0, 0, 512, 512);
 
-  // Subtle tire wear tracks in right & left lanes
-  const gradLeft = ctx.createLinearGradient(80, 0, 210, 0);
-  gradLeft.addColorStop(0, 'rgba(0,0,0,0)');
-  gradLeft.addColorStop(0.5, 'rgba(15,17,20,0.24)');
-  gradLeft.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = gradLeft;
-  ctx.fillRect(80, 0, 130, 512);
-
-  const gradRight = ctx.createLinearGradient(300, 0, 430, 0);
-  gradRight.addColorStop(0, 'rgba(0,0,0,0)');
-  gradRight.addColorStop(0.5, 'rgba(15,17,20,0.24)');
-  gradRight.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = gradRight;
-  ctx.fillRect(300, 0, 130, 512);
+  // Subtle tire wear across 4 lanes
+  const laneCenters = [78, 194, 318, 434];
+  for (const lx of laneCenters) {
+    const grad = ctx.createLinearGradient(lx - 45, 0, lx + 45, 0);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.5, 'rgba(12,14,18,0.22)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(lx - 45, 0, 90, 512);
+  }
 
   // Fine aggregate grain
-  for (let i = 0; i < 9000; i++) {
+  for (let i = 0; i < 9500; i++) {
     const x = Math.random() * 512;
     const y = Math.random() * 512;
     const shade = 34 + Math.floor(Math.random() * 34);
@@ -74,18 +73,23 @@ function createAsphaltTexture(isCity: boolean, anisotropy: number): THREE.Canvas
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Crisp solid white edge lines (wider and brighter on highway)
+  // Crisp solid white outer edge lines
   ctx.fillStyle = '#f8fafc';
-  const edgeW = isCity ? 12 : 16;
-  ctx.fillRect(14, 0, edgeW, 512);
-  ctx.fillRect(512 - 14 - edgeW, 0, edgeW, 512);
+  const edgeW = isCity ? 9 : 11;
+  ctx.fillRect(10, 0, edgeW, 512);
+  ctx.fillRect(512 - 10 - edgeW, 0, edgeW, 512);
 
-  // Center dashed highway/city lane markings
+  // Double solid center line separating opposing traffic (2 lanes each way)
   ctx.fillStyle = isCity ? '#f4f4f5' : '#fde047';
-  const centerW = isCity ? 10 : 14;
-  const cx = 256 - centerW * 0.5;
-  ctx.fillRect(cx, 24, centerW, 196);
-  ctx.fillRect(cx, 280, centerW, 196);
+  ctx.fillRect(247, 0, 6, 512);
+  ctx.fillRect(259, 0, 6, 512);
+
+  // Dashed lane dividers between inner & outer lanes (left side ~134, right side ~378)
+  ctx.fillStyle = '#f1f5f9';
+  for (const divX of [131, 375]) {
+    ctx.fillRect(divX, 24, 6, 184);
+    ctx.fillRect(divX, 280, 6, 184);
+  }
 
   const tex = finalizeTexture(canvas, anisotropy, 1, 1);
   tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -98,7 +102,6 @@ function createSidewalkTexture(anisotropy: number): THREE.CanvasTexture {
   ctx.fillStyle = '#8b8f94';
   ctx.fillRect(0, 0, 256, 256);
 
-  // Concrete paver grid
   ctx.strokeStyle = '#6c7076';
   ctx.lineWidth = 2;
   for (let x = 0; x <= 256; x += 64) {
@@ -145,11 +148,27 @@ function createCrosswalkTexture(anisotropy: number): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 256);
   ctx.clearRect(0, 0, 512, 256);
   ctx.fillStyle = '#f3f4f6';
-  const stripeW = 28;
-  const gap = 28;
-  for (let x = 28; x < 484; x += stripeW + gap) {
+  const stripeW = 24;
+  const gap = 22;
+  for (let x = 20; x < 492; x += stripeW + gap) {
     ctx.fillRect(x, 20, stripeW, 216);
   }
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createMallSignTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 128);
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, 504, 120);
+
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = 'bold 54px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('ТРЦ АВТОМОЛ', 256, 66);
   return finalizeTexture(canvas, anisotropy);
 }
 
@@ -163,13 +182,11 @@ function createBuildingFacade(
   ctx.fillStyle = baseColor;
   ctx.fillRect(0, 0, 256, 512);
 
-  // Subtle horizontal floor bands
   ctx.fillStyle = 'rgba(0,0,0,0.12)';
   for (let y = 0; y < 512; y += 64) {
     ctx.fillRect(0, y, 256, 6);
   }
 
-  // Windows grid
   const cols = 4;
   const rows = 7;
   for (let r = 0; r < rows; r++) {
@@ -183,14 +200,12 @@ function createBuildingFacade(
       ctx.fillStyle = isLit ? windowLitColor : '#2c3d52';
       ctx.fillRect(wx, wy, 36, 40);
 
-      // Mullion cross
       ctx.fillStyle = 'rgba(20,25,33,0.7)';
       ctx.fillRect(wx + 17, wy, 2, 40);
       ctx.fillRect(wx, wy + 18, 36, 2);
     }
   }
 
-  // Ground floor storefront
   ctx.fillStyle = '#1f2937';
   ctx.fillRect(14, 456, 228, 56);
   ctx.fillStyle = '#475569';
@@ -225,11 +240,13 @@ function createSpeedSignTexture(limit: string, anisotropy: number): THREE.Canvas
   return finalizeTexture(canvas, anisotropy);
 }
 
-function createWarningTriangleTexture(type: 'crosswalk' | 'trafficLight', anisotropy: number): THREE.CanvasTexture {
+function createWarningTriangleTexture(
+  type: 'crosswalk' | 'trafficLight' | 'railway' | 'narrowRight',
+  anisotropy: number,
+): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
   ctx.clearRect(0, 0, 256, 256);
 
-  // White background triangle
   ctx.fillStyle = '#f8fafc';
   ctx.beginPath();
   ctx.moveTo(128, 18);
@@ -238,7 +255,6 @@ function createWarningTriangleTexture(type: 'crosswalk' | 'trafficLight', anisot
   ctx.closePath();
   ctx.fill();
 
-  // Red border
   ctx.strokeStyle = '#dc2626';
   ctx.lineWidth = 20;
   ctx.lineJoin = 'round';
@@ -259,8 +275,38 @@ function createWarningTriangleTexture(type: 'crosswalk' | 'trafficLight', anisot
     ctx.beginPath();
     ctx.arc(128, 176, 11, 0, Math.PI * 2);
     ctx.fill();
+  } else if (type === 'railway') {
+    // Steam / train icon inside warning triangle
+    ctx.fillStyle = '#18181b';
+    ctx.fillRect(88, 148, 80, 32);
+    ctx.fillRect(136, 116, 28, 34);
+    ctx.fillRect(96, 126, 16, 24);
+    ctx.beginPath();
+    ctx.arc(104, 190, 9, 0, Math.PI * 2);
+    ctx.arc(128, 190, 9, 0, Math.PI * 2);
+    ctx.arc(152, 190, 9, 0, Math.PI * 2);
+    ctx.fill();
+    // Smoke puffs
+    ctx.fillStyle = '#52525b';
+    ctx.beginPath();
+    ctx.arc(102, 108, 9, 0, Math.PI * 2);
+    ctx.arc(116, 94, 11, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (type === 'narrowRight') {
+    // Road narrowing lines (left vertical, right bends inward)
+    ctx.strokeStyle = '#18181b';
+    ctx.lineWidth = 14;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(104, 104);
+    ctx.lineTo(104, 202);
+    ctx.moveTo(164, 202);
+    ctx.lineTo(164, 165);
+    ctx.lineTo(140, 138);
+    ctx.lineTo(140, 104);
+    ctx.stroke();
   } else {
-    // Pedestrian crosswalk icon
     ctx.fillStyle = '#18181b';
     ctx.beginPath();
     ctx.arc(128, 108, 11, 0, Math.PI * 2);
@@ -278,12 +324,26 @@ function createWarningTriangleTexture(type: 'crosswalk' | 'trafficLight', anisot
     ctx.moveTo(127, 130);
     ctx.lineTo(148, 146);
     ctx.stroke();
-    // Zebra stripes
     ctx.fillRect(80, 198, 22, 10);
     ctx.fillRect(117, 198, 22, 10);
     ctx.fillRect(154, 198, 22, 10);
   }
 
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createParkingSignTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(10, 10, 236, 236);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 170px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('P', 128, 136);
   return finalizeTexture(canvas, anisotropy);
 }
 
@@ -319,6 +379,7 @@ export function createRoadTextures(anisotropy: number): RoadTextures {
     sidewalk: createSidewalkTexture(anisotropy),
     grass: createGrassTexture(anisotropy),
     crosswalk: createCrosswalkTexture(anisotropy),
+    mallSign: createMallSignTexture(anisotropy),
     buildingFacades: [
       createBuildingFacade('#cfd6df', '#fef08a', anisotropy, 1),
       createBuildingFacade('#b89b82', '#fde68a', anisotropy, 2),
@@ -333,6 +394,9 @@ export function createRoadTextures(anisotropy: number): RoadTextures {
       trafficLight: createWarningTriangleTexture('trafficLight', anisotropy),
       cityEnter: createCitySignTexture(false, anisotropy),
       cityExit: createCitySignTexture(true, anisotropy),
+      railway: createWarningTriangleTexture('railway', anisotropy),
+      narrowRight: createWarningTriangleTexture('narrowRight', anisotropy),
+      parking: createParkingSignTexture(anisotropy),
     },
   };
 }

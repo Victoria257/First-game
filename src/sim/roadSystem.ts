@@ -12,9 +12,9 @@ export interface RoadSample {
 
 export interface TrafficLightNode {
   id: number;
-  s: number; // position along track
-  stopLineS: number; // forward stop line before intersection
-  oppStopLineS: number; // opposing stop line after intersection
+  s: number;
+  stopLineS: number;
+  oppStopLineS: number;
   pos: THREE.Vector3;
   tangent: THREE.Vector3;
   right: THREE.Vector3;
@@ -26,13 +26,62 @@ export interface TrafficLightNode {
 
 export interface RoadSignPlacement {
   s: number;
-  d: number; // lateral offset (+ right, - left)
-  type: 'limit50' | 'limit90' | 'limit70' | 'crosswalk' | 'trafficLight' | 'cityEnter' | 'cityExit';
+  d: number;
+  type:
+    | 'limit50'
+    | 'limit90'
+    | 'limit70'
+    | 'crosswalk'
+    | 'trafficLight'
+    | 'cityEnter'
+    | 'cityExit'
+    | 'railway'
+    | 'narrowRight'
+    | 'parking';
   facingOpposite?: boolean;
 }
 
-export const ROAD_HALF_WIDTH = 5.0; // 10m total asphalt width (2x 4m lanes + 1m shoulders)
-export const LANE_OFFSET = 2.25; // Center of right lane (+2.25) and left lane (-2.25)
+export interface ParkingZoneSpec {
+  id: 'house_garage' | 'street_parking' | 'mall_parking';
+  label: string;
+  centerS: number;
+  sMin: number;
+  sMax: number;
+  dMax: number;
+  parkCheckSMin: number;
+  parkCheckSMax: number;
+  parkCheckDMin: number;
+  parkCheckDMax: number;
+  mapX: number;
+  mapZ: number;
+  shortTag: string;
+}
+
+export interface NarrowingZoneSpec {
+  startS: number;
+  coreStartS: number;
+  coreEndS: number;
+  endS: number;
+}
+
+export interface RailwayCrossingNode {
+  s: number;
+  stopLineS: number;
+  oppStopLineS: number;
+  pos: THREE.Vector3;
+  tangent: THREE.Vector3;
+  right: THREE.Vector3;
+  cycleDuration: number;
+  state: 'open' | 'warning' | 'closed';
+  barrierClosedRatio: number; // 0 = open (up), 1 = closed (horizontal)
+  trainProgress: number; // -1..+1 while crossing
+  trainVisible: boolean;
+  flashOn: boolean;
+}
+
+export const ROAD_HALF_WIDTH = 8.4; // 16.8m total width: 2 forward lanes + 2 opposing lanes
+export const LANE_OFFSET = 2.1; // Inner lane center (+2.1 fwd, -2.1 opp)
+export const OUTER_LANE_OFFSET = 5.9; // Outer lane center (+5.9 fwd, -5.9 opp)
 
 export class RoadNetwork {
   public readonly curve: THREE.CatmullRomCurve3;
@@ -40,16 +89,21 @@ export class RoadNetwork {
   public readonly totalLength: number;
   public readonly cityStartS: number;
   public readonly cityEndS: number;
+  public readonly playerStartS: number;
   public readonly trafficLights: TrafficLightNode[] = [];
   public readonly signPlacements: RoadSignPlacement[] = [];
   public readonly crosswalkPositionsS: number[] = [];
+  public readonly parkingZones: ParkingZoneSpec[] = [];
+  public readonly narrowingZone: NarrowingZoneSpec;
+  public readonly railCrossing: RailwayCrossingNode;
 
-  private readonly sampleCount = 900;
+  private readonly sampleCount = 960;
 
   constructor() {
-    // Closed loop (~2,600m):
-    // Bottom section (z ~ +220..+280): flat Urban Avenue (City Zone) with 2 intersections
-    // East curve -> North -> West -> South: Scenic Countryside Highway with gentle hills
+    // Closed loop (~2.68 km):
+    // Bottom section (z = +220): flat 4-lane Urban Avenue (City Zone) with intersections,
+    // house + drive-in garage, street parking pockets, and Shopping Mall ("ТРЦ АвтоМол") parking lot.
+    // East -> North -> West: 4-lane Countryside Highway with narrowing zone (2->1->2) and railway crossing.
     const controlPoints = [
       // City straight (West -> East)
       new THREE.Vector3(-280, 0, 220),
@@ -69,9 +123,9 @@ export class RoadNetwork {
       new THREE.Vector3(-45, 2.5, -320),
       new THREE.Vector3(-220, 6.5, -365),
       new THREE.Vector3(-395, 11.0, -315),
-      // West mountain bend descending back toward city
-      new THREE.Vector3(-490, 9.0, -180),
-      new THREE.Vector3(-495, 4.0, -25),
+      // West bend flattened around y=5.0 for level Railway Crossing
+      new THREE.Vector3(-490, 5.0, -180),
+      new THREE.Vector3(-495, 5.0, -25),
       new THREE.Vector3(-435, 1.0, 125),
       new THREE.Vector3(-365, 0, 200),
     ];
@@ -79,8 +133,6 @@ export class RoadNetwork {
     this.curve = new THREE.CatmullRomCurve3(controlPoints, true, 'centripetal', 0.5);
     this.totalLength = this.curve.getLength();
 
-    // City zone spans from roughly s = 0 to s = ~760m (or normalized u in [0, 0.28] and [0.95, 1.0])
-    // Let's sample uniformly in arc length using getPointAt(u)
     for (let i = 0; i < this.sampleCount; i++) {
       const u = i / this.sampleCount;
       const pos = this.curve.getPointAt(u);
@@ -88,7 +140,6 @@ export class RoadNetwork {
       const right = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
       const s = u * this.totalLength;
 
-      // Determine city vs countryside based on coordinates (z > 135 and |x| < 360)
       const inCity = pos.z > 135 && Math.abs(pos.x) < 355;
       this.samples.push({
         s,
@@ -100,21 +151,27 @@ export class RoadNetwork {
       });
     }
 
-    // Find contiguous city span around start
     let cStart = 0;
     let cEnd = 0;
     for (let i = 0; i < this.samples.length; i++) {
-      if (this.samples[i].zone === 'city' && this.samples[(i - 1 + this.samples.length) % this.samples.length].zone === 'countryside') {
+      if (
+        this.samples[i].zone === 'city' &&
+        this.samples[(i - 1 + this.samples.length) % this.samples.length].zone === 'countryside'
+      ) {
         cStart = this.samples[i].s;
       }
-      if (this.samples[i].zone === 'city' && this.samples[(i + 1) % this.samples.length].zone === 'countryside') {
+      if (
+        this.samples[i].zone === 'city' &&
+        this.samples[(i + 1) % this.samples.length].zone === 'countryside'
+      ) {
         cEnd = this.samples[i].s;
       }
     }
     this.cityStartS = cStart;
     this.cityEndS = cEnd;
+    this.playerStartS = this.wrapS(this.cityStartS + 42);
 
-    // Place 2 signalized intersections along the city straightaway
+    // Two signalized intersections along city straightaway
     const inter1S = this.findNearestS(-90, 220);
     const inter2S = this.findNearestS(165, 220);
 
@@ -126,8 +183,8 @@ export class RoadNetwork {
       this.trafficLights.push({
         id: cfg.id,
         s: cfg.s,
-        stopLineS: this.wrapS(cfg.s - 10),
-        oppStopLineS: this.wrapS(cfg.s + 10),
+        stopLineS: this.wrapS(cfg.s - 13),
+        oppStopLineS: this.wrapS(cfg.s + 13),
         pos: sample.pos.clone(),
         tangent: sample.tangent.clone(),
         right: sample.right.clone(),
@@ -136,36 +193,132 @@ export class RoadNetwork {
         state: 'green',
         crossState: 'red',
       });
-      this.crosswalkPositionsS.push(this.wrapS(cfg.s - 7.5), this.wrapS(cfg.s + 7.5));
+      this.crosswalkPositionsS.push(this.wrapS(cfg.s - 10.5), this.wrapS(cfg.s + 10.5));
     });
 
-    // Extra mid-city crosswalk
     const midCrossS = this.findNearestS(40, 220);
     this.crosswalkPositionsS.push(midCrossS);
 
-    // Populate realistic Ukrainian road signs
+    // City Drive-In Landmarks (all safely positioned on right side d > ROAD_HALF_WIDTH)
+    const houseS = this.findNearestS(-215, 220);
+    const houseSample = this.getSampleAtS(houseS);
+    const houseMapPos = houseSample.pos.clone().addScaledVector(houseSample.right, 22);
+
+    const streetParkS = this.findNearestS(-25, 220);
+    const streetParkSample = this.getSampleAtS(streetParkS);
+    const streetParkMapPos = streetParkSample.pos
+      .clone()
+      .addScaledVector(streetParkSample.right, 12);
+
+    const mallS = this.findNearestS(260, 220);
+    const mallSample = this.getSampleAtS(mallS);
+    const mallMapPos = mallSample.pos.clone().addScaledVector(mallSample.right, 28);
+
+    this.parkingZones.push(
+      {
+        id: 'house_garage',
+        label: 'Приватний дім і гараж',
+        centerS: houseS,
+        sMin: this.wrapS(houseS - 20),
+        sMax: this.wrapS(houseS + 20),
+        dMax: 29,
+        parkCheckSMin: this.wrapS(houseS + 1.5),
+        parkCheckSMax: this.wrapS(houseS + 8.5),
+        parkCheckDMin: 18.5,
+        parkCheckDMax: 27.5,
+        mapX: houseMapPos.x,
+        mapZ: houseMapPos.z,
+        shortTag: 'Гараж',
+      },
+      {
+        id: 'street_parking',
+        label: 'Міська парковка біля дороги',
+        centerS: streetParkS,
+        sMin: this.wrapS(streetParkS - 18),
+        sMax: this.wrapS(streetParkS + 18),
+        dMax: 15.6,
+        parkCheckSMin: this.wrapS(streetParkS - 14),
+        parkCheckSMax: this.wrapS(streetParkS + 14),
+        parkCheckDMin: 9.2,
+        parkCheckDMax: 15.0,
+        mapX: streetParkMapPos.x,
+        mapZ: streetParkMapPos.z,
+        shortTag: 'P',
+      },
+      {
+        id: 'mall_parking',
+        label: 'Парковка ТРЦ «АВТОМОЛ»',
+        centerS: mallS,
+        sMin: this.wrapS(mallS - 38),
+        sMax: this.wrapS(mallS + 38),
+        dMax: 39.5,
+        parkCheckSMin: this.wrapS(mallS - 32),
+        parkCheckSMax: this.wrapS(mallS + 32),
+        parkCheckDMin: 14.5,
+        parkCheckDMax: 36.5,
+        mapX: mallMapPos.x,
+        mapZ: mallMapPos.z,
+        shortTag: 'ТЦ',
+      },
+    );
+
+    // Road Narrowing Zone (2 -> 1 -> 2 lanes per direction) on eastern countryside highway
+    const nStart = this.wrapS(this.cityEndS + 310);
+    this.narrowingZone = {
+      startS: nStart,
+      coreStartS: this.wrapS(nStart + 58),
+      coreEndS: this.wrapS(nStart + 310),
+      endS: this.wrapS(nStart + 368),
+    };
+
+    // Animated Railway Crossing on the flattened western highway stretch
+    const railS = this.findNearestS(-492, -105);
+    const railSample = this.getSampleAtS(railS);
+    this.railCrossing = {
+      s: railS,
+      stopLineS: this.wrapS(railS - 12),
+      oppStopLineS: this.wrapS(railS + 12),
+      pos: railSample.pos.clone(),
+      tangent: railSample.tangent.clone(),
+      right: railSample.right.clone(),
+      cycleDuration: 42,
+      state: 'open',
+      barrierClosedRatio: 0,
+      trainProgress: -1,
+      trainVisible: false,
+      flashOn: false,
+    };
+
+    const signDist = ROAD_HALF_WIDTH + 0.95; // 9.35m from road centerline
+
     this.signPlacements.push(
-      // Entering city from West -> City sign + 50 limit
-      { s: this.wrapS(this.cityStartS + 8), d: 5.8, type: 'cityEnter' },
-      { s: this.wrapS(this.cityStartS + 16), d: 5.8, type: 'limit50' },
-      // Leaving city to East -> City Exit + 90 limit
-      { s: this.wrapS(this.cityEndS - 6), d: 5.8, type: 'cityExit' },
-      { s: this.wrapS(this.cityEndS + 14), d: 5.8, type: 'limit90' },
-      // Traffic light warnings before intersections
-      { s: this.wrapS(inter1S - 45), d: 5.8, type: 'trafficLight' },
-      { s: this.wrapS(inter2S - 45), d: 5.8, type: 'trafficLight' },
-      // Crosswalk warning before mid-city zebra
-      { s: this.wrapS(midCrossS - 28), d: 5.8, type: 'crosswalk' },
-      // Highway curve speed advisories (70) & return to 90
-      { s: this.wrapS(this.cityEndS + 260), d: 5.8, type: 'limit70' },
-      { s: this.wrapS(this.cityEndS + 520), d: 5.8, type: 'limit90' },
-      { s: this.wrapS(this.cityEndS + 1050), d: 5.8, type: 'limit70' },
-      { s: this.wrapS(this.cityEndS + 1320), d: 5.8, type: 'limit90' },
-      // Opposing lane city entry/exit signs
-      { s: this.wrapS(this.cityEndS - 10), d: -5.8, type: 'cityEnter', facingOpposite: true },
-      { s: this.wrapS(this.cityEndS - 18), d: -5.8, type: 'limit50', facingOpposite: true },
-      { s: this.wrapS(this.cityStartS + 4), d: -5.8, type: 'cityExit', facingOpposite: true },
-      { s: this.wrapS(this.cityStartS - 16), d: -5.8, type: 'limit90', facingOpposite: true },
+      // City entry & speed 50
+      { s: this.wrapS(this.cityStartS + 8), d: signDist, type: 'cityEnter' },
+      { s: this.wrapS(this.cityStartS + 16), d: signDist, type: 'limit50' },
+      // City exit & speed 90
+      { s: this.wrapS(this.cityEndS - 6), d: signDist, type: 'cityExit' },
+      { s: this.wrapS(this.cityEndS + 14), d: signDist, type: 'limit90' },
+      // Parking signs
+      { s: this.wrapS(streetParkS - 19), d: signDist, type: 'parking' },
+      { s: this.wrapS(mallS - 39), d: signDist, type: 'parking' },
+      // Traffic light warnings
+      { s: this.wrapS(inter1S - 45), d: signDist, type: 'trafficLight' },
+      { s: this.wrapS(inter2S - 45), d: signDist, type: 'trafficLight' },
+      // Mid-city crosswalk warning
+      { s: this.wrapS(midCrossS - 28), d: signDist, type: 'crosswalk' },
+      // Narrowing zone warning & speed advisory
+      { s: this.wrapS(nStart - 45), d: signDist, type: 'narrowRight' },
+      { s: this.wrapS(nStart - 22), d: signDist, type: 'limit70' },
+      { s: this.wrapS(this.narrowingZone.endS + 20), d: signDist, type: 'limit90' },
+      // Railway crossing warning signs (both approaches)
+      { s: this.wrapS(railS - 65), d: signDist, type: 'railway' },
+      { s: this.wrapS(railS + 65), d: -signDist, type: 'railway', facingOpposite: true },
+      // Opposing narrowing & city signs
+      { s: this.wrapS(this.narrowingZone.endS + 45), d: -signDist, type: 'narrowRight', facingOpposite: true },
+      { s: this.wrapS(this.cityEndS - 10), d: -signDist, type: 'cityEnter', facingOpposite: true },
+      { s: this.wrapS(this.cityEndS - 18), d: -signDist, type: 'limit50', facingOpposite: true },
+      { s: this.wrapS(this.cityStartS + 4), d: -signDist, type: 'cityExit', facingOpposite: true },
+      { s: this.wrapS(this.cityStartS - 16), d: -signDist, type: 'limit90', facingOpposite: true },
     );
   }
 
@@ -179,6 +332,44 @@ export class RoadNetwork {
     if (diff > this.totalLength * 0.5) diff -= this.totalLength;
     if (diff < -this.totalLength * 0.5) diff += this.totalLength;
     return diff;
+  }
+
+  public isSWithinSpan(s: number, spanStartS: number, spanEndS: number): boolean {
+    const wS = this.wrapS(s);
+    const a = this.wrapS(spanStartS);
+    const b = this.wrapS(spanEndS);
+    if (a <= b) {
+      return wS >= a && wS <= b;
+    }
+    return wS >= a || wS <= b;
+  }
+
+  public getNarrowingFactorAtS(s: number): number {
+    // Returns 0 (full 4 lanes) .. 1 (narrowed to 1 lane per direction)
+    const dFromStart = this.wrapS(s - this.narrowingZone.startS);
+    const totalSpan = this.wrapS(this.narrowingZone.endS - this.narrowingZone.startS);
+    if (dFromStart > totalSpan) return 0;
+
+    const entryLen = this.wrapS(this.narrowingZone.coreStartS - this.narrowingZone.startS);
+    const coreEndFromStart = this.wrapS(this.narrowingZone.coreEndS - this.narrowingZone.startS);
+
+    if (dFromStart < entryLen) {
+      return dFromStart / Math.max(1, entryLen);
+    }
+    if (dFromStart <= coreEndFromStart) {
+      return 1;
+    }
+    const exitLen = Math.max(1, totalSpan - coreEndFromStart);
+    return Math.max(0, 1 - (dFromStart - coreEndFromStart) / exitLen);
+  }
+
+  public getParkingZoneAtS(s: number): ParkingZoneSpec | null {
+    for (const pz of this.parkingZones) {
+      if (this.isSWithinSpan(s, pz.sMin, pz.sMax)) {
+        return pz;
+      }
+    }
+    return null;
   }
 
   public getSampleAtS(s: number): RoadSample {
@@ -231,7 +422,7 @@ export class RoadNetwork {
 
     if (hintS !== undefined) {
       const centerIdx = Math.floor((this.wrapS(hintS) / this.totalLength) * this.sampleCount);
-      for (let offset = -35; offset <= 35; offset++) {
+      for (let offset = -40; offset <= 40; offset++) {
         const idx = (centerIdx + offset + this.sampleCount) % this.sampleCount;
         const p = this.samples[idx].pos;
         const dx = x - p.x;
@@ -244,7 +435,7 @@ export class RoadNetwork {
       }
     }
 
-    if (bestDistSq > 400) {
+    if (bestDistSq > 1600) {
       for (let i = 0; i < this.samples.length; i++) {
         const p = this.samples[i].pos;
         const dx = x - p.x;
@@ -272,7 +463,11 @@ export class RoadNetwork {
   }
 
   public groundHeightAt(x: number, z: number): number {
-    // Smooth terrain height anchored to nearest road height so road never clips
+    // Keep entire urban area flat at y = -0.1 so parking lots, house/garage, and sidewalks never clip
+    if (z > 135 && Math.abs(x) < 365) {
+      return -0.1;
+    }
+
     let bestDistSq = Infinity;
     let roadY = 0;
     let inCity = false;
@@ -307,7 +502,6 @@ export class RoadNetwork {
   public updateTrafficLights(elapsedSec: number): void {
     for (const tl of this.trafficLights) {
       const t = (elapsedSec + tl.phaseOffset) % tl.cycleDuration;
-      // 0..10s green, 10..12.5s yellow, 12.5..22s red
       if (t < 10.0) {
         tl.state = 'green';
         tl.crossState = 'red';
@@ -321,6 +515,44 @@ export class RoadNetwork {
         tl.state = 'red';
         tl.crossState = 'yellow';
       }
+    }
+  }
+
+  public updateRailwayCrossing(elapsedSec: number): void {
+    const rc = this.railCrossing;
+    const t = elapsedSec % rc.cycleDuration;
+    rc.flashOn = Math.floor(elapsedSec * 2.5) % 2 === 0;
+
+    // 0..24s: open
+    // 24..28s: warning + barriers lowering
+    // 28..37s: closed + train passing across (-1 -> +1)
+    // 37..40.5s: barriers raising
+    // 40.5..42s: open
+    if (t < 24.0) {
+      rc.state = 'open';
+      rc.barrierClosedRatio = 0;
+      rc.trainVisible = false;
+      rc.trainProgress = -1;
+    } else if (t < 28.0) {
+      rc.state = 'warning';
+      rc.barrierClosedRatio = Math.min(1, Math.max(0, (t - 24.5) / 3.0));
+      rc.trainVisible = false;
+      rc.trainProgress = -1;
+    } else if (t < 37.0) {
+      rc.state = 'closed';
+      rc.barrierClosedRatio = 1;
+      rc.trainVisible = true;
+      rc.trainProgress = -1 + ((t - 28.0) / 9.0) * 2;
+    } else if (t < 40.5) {
+      rc.state = 'warning';
+      rc.barrierClosedRatio = Math.max(0, 1 - (t - 37.0) / 3.0);
+      rc.trainVisible = false;
+      rc.trainProgress = 1;
+    } else {
+      rc.state = 'open';
+      rc.barrierClosedRatio = 0;
+      rc.trainVisible = false;
+      rc.trainProgress = -1;
     }
   }
 }

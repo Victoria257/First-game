@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import type { TimeOfDay } from '../types/sim';
 import { RoadNetwork, ROAD_HALF_WIDTH } from './roadSystem';
 import type { RoadTextures } from './textures';
+import { createTrafficVehicle, type TrafficVehicleKind } from './vehicleModels';
 
 export interface TrafficLightVisual {
   nodeId: number;
@@ -30,8 +31,10 @@ export interface WorldEnvironment {
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   lampBulbsMat: THREE.MeshStandardMaterial;
+  trainWorldPos: THREE.Vector3;
   setTimeOfDay: (tod: TimeOfDay) => void;
   updateTrafficLightMeshes: () => void;
+  updateRailwayMeshes: () => void;
   dispose: () => void;
 }
 
@@ -50,10 +53,9 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
 
     positions.push(pL.x, pL.y + 0.1, pL.z);
     positions.push(pR.x, pR.y + 0.1, pR.z);
-
     normals.push(0, 1, 0, 0, 1, 0);
 
-    const vCoord = (i / N) * (road.totalLength / 11);
+    const vCoord = (i / N) * (road.totalLength / 14);
     uvs.push(0, vCoord, 1, vCoord);
   }
 
@@ -107,7 +109,7 @@ function buildHighwayShoulders(road: RoadNetwork): THREE.Mesh {
   const indices: number[] = [];
 
   const innerOffset = ROAD_HALF_WIDTH;
-  const outerOffset = ROAD_HALF_WIDTH + 3.0;
+  const outerOffset = ROAD_HALF_WIDTH + 3.2;
 
   const buildShoulderSide = (sideSign: number) => {
     const baseVertex = positions.length / 3;
@@ -177,15 +179,20 @@ function buildSidewalks(road: RoadNetwork, textures: RoadTextures): THREE.Mesh {
     }
     for (let i = 0; i < N; i++) {
       if (road.samples[i].zone !== 'city') continue;
-      // Leave gap at intersections so cross streets remain clean
+
       let nearIntersection = false;
       for (const tl of road.trafficLights) {
-        if (Math.abs(road.signedDeltaS(road.samples[i].s, tl.s)) < 8.5) {
+        if (Math.abs(road.signedDeltaS(road.samples[i].s, tl.s)) < 11.5) {
           nearIntersection = true;
           break;
         }
       }
       if (nearIntersection) continue;
+
+      // Leave sidewalk open at parking zones / garage driveway on right side
+      if (sideSign === 1 && road.getParkingZoneAtS(road.samples[i].s) !== null) {
+        continue;
+      }
 
       const a = baseVertex + i * 2;
       const b = a + 1;
@@ -264,19 +271,16 @@ function createBuilding(
     roughness: 0.85,
   });
 
-  // Main tower
   const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), baseMat);
   body.position.y = height * 0.5;
   body.castShadow = true;
   body.receiveShadow = true;
   group.add(body);
 
-  // Ground plinth
   const plinth = new THREE.Mesh(new THREE.BoxGeometry(width + 0.5, 1.4, depth + 0.5), trimMat);
   plinth.position.y = 0.7;
   group.add(plinth);
 
-  // Roof cornice & penthouse block
   const cornice = new THREE.Mesh(new THREE.BoxGeometry(width + 0.6, 0.5, depth + 0.6), trimMat);
   cornice.position.y = height + 0.25;
   group.add(cornice);
@@ -299,7 +303,7 @@ function createTrafficLightPole(
   right: THREE.Vector3,
 ): { group: THREE.Group; visual: TrafficLightVisual } {
   const group = new THREE.Group();
-  const polePos = pos.clone().addScaledVector(right, ROAD_HALF_WIDTH + 0.8);
+  const polePos = pos.clone().addScaledVector(right, ROAD_HALF_WIDTH + 0.85);
   group.position.copy(polePos);
 
   const angle = Math.atan2(-tangent.x, -tangent.z);
@@ -311,24 +315,22 @@ function createTrafficLightPole(
     metalness: 0.78,
   });
 
-  // Vertical mast
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 6.2, 12), steelMat);
-  mast.position.y = 3.1;
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 7.1, 12), steelMat);
+  mast.position.y = 3.55;
   mast.castShadow = true;
   group.add(mast);
 
-  // Cantilever arm reaching over the right lane
-  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 4.4, 10), steelMat);
+  // Extended cantilever arm reaching across both forward lanes
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 6.4, 10), steelMat);
   arm.rotation.z = Math.PI / 2;
-  arm.position.set(-2.1, 5.9, 0);
+  arm.position.set(-3.1, 6.75, 0);
   group.add(arm);
 
-  // Signal housing box over lane (facing oncoming driver along -Z -> +Z)
-  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.48, 1.32, 0.36), new THREE.MeshStandardMaterial({
-    color: 0x18181b,
-    roughness: 0.6,
-  }));
-  housing.position.set(-3.1, 5.5, 0);
+  const housing = new THREE.Mesh(
+    new THREE.BoxGeometry(0.76, 1.98, 0.46),
+    new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.6 }),
+  );
+  housing.position.set(-4.35, 5.9, 0);
   group.add(housing);
 
   const redMat = new THREE.MeshStandardMaterial({
@@ -347,33 +349,32 @@ function createTrafficLightPole(
     emissiveIntensity: 1.5,
   });
 
-  const lensGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.06, 16);
+  const lensGeo = new THREE.CylinderGeometry(0.23, 0.23, 0.07, 18);
   lensGeo.rotateX(Math.PI / 2);
 
   const redLens = new THREE.Mesh(lensGeo, redMat);
-  redLens.position.set(-3.1, 5.92, 0.18);
+  redLens.position.set(-4.35, 6.52, 0.24);
   const yellowLens = new THREE.Mesh(lensGeo, yellowMat);
-  yellowLens.position.set(-3.1, 5.5, 0.18);
+  yellowLens.position.set(-4.35, 5.9, 0.24);
   const greenLens = new THREE.Mesh(lensGeo, greenMat);
-  greenLens.position.set(-3.1, 5.08, 0.18);
+  greenLens.position.set(-4.35, 5.28, 0.24);
   group.add(redLens, yellowLens, greenLens);
 
-  // Secondary lower signal on mast
-  const sideHousing = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.96, 0.28), new THREE.MeshStandardMaterial({
-    color: 0x18181b,
-    roughness: 0.6,
-  }));
-  sideHousing.position.set(0, 3.3, 0.18);
+  const sideHousing = new THREE.Mesh(
+    new THREE.BoxGeometry(0.56, 1.5, 0.36),
+    new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.6 }),
+  );
+  sideHousing.position.set(0, 3.55, 0.22);
   group.add(sideHousing);
 
-  const sLensGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.05, 14);
+  const sLensGeo = new THREE.CylinderGeometry(0.17, 0.17, 0.06, 16);
   sLensGeo.rotateX(Math.PI / 2);
   const sRed = new THREE.Mesh(sLensGeo, redMat);
-  sRed.position.set(0, 3.60, 0.32);
+  sRed.position.set(0, 4.02, 0.41);
   const sYel = new THREE.Mesh(sLensGeo, yellowMat);
-  sYel.position.set(0, 3.30, 0.32);
+  sYel.position.set(0, 3.55, 0.41);
   const sGrn = new THREE.Mesh(sLensGeo, greenMat);
-  sGrn.position.set(0, 3.00, 0.32);
+  sGrn.position.set(0, 3.08, 0.41);
   group.add(sRed, sYel, sGrn);
 
   return {
@@ -402,14 +403,14 @@ function createRoadSign(
     metalness: 0.78,
     roughness: 0.32,
   });
-  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 2.75, 10), poleMat);
-  pole.position.y = 1.375;
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 3.35, 10), poleMat);
+  pole.position.y = 1.675;
   pole.castShadow = true;
   group.add(pole);
 
   let tex = textures.signs.limit50;
-  let w = 0.85;
-  let h = 0.85;
+  let w = 1.32;
+  let h = 1.32;
   let isCircle = true;
 
   switch (placement.type) {
@@ -430,16 +431,30 @@ function createRoadSign(
       tex = textures.signs.trafficLight;
       isCircle = false;
       break;
+    case 'railway':
+      tex = textures.signs.railway;
+      isCircle = false;
+      break;
+    case 'narrowRight':
+      tex = textures.signs.narrowRight;
+      isCircle = false;
+      break;
+    case 'parking':
+      tex = textures.signs.parking;
+      w = 1.24;
+      h = 1.24;
+      isCircle = false;
+      break;
     case 'cityEnter':
       tex = textures.signs.cityEnter;
-      w = 1.55;
-      h = 0.58;
+      w = 2.15;
+      h = 0.8;
       isCircle = false;
       break;
     case 'cityExit':
       tex = textures.signs.cityExit;
-      w = 1.55;
-      h = 0.58;
+      w = 2.15;
+      h = 0.8;
       isCircle = false;
       break;
   }
@@ -447,24 +462,593 @@ function createRoadSign(
   const faceGeo = isCircle
     ? new THREE.CircleGeometry(w * 0.5, 24)
     : new THREE.PlaneGeometry(w, h);
+  const isTriangle =
+    placement.type === 'crosswalk' ||
+    placement.type === 'trafficLight' ||
+    placement.type === 'railway' ||
+    placement.type === 'narrowRight';
+
   const faceMat = new THREE.MeshStandardMaterial({
     map: tex,
     roughness: 0.42,
     metalness: 0.08,
-    transparent: placement.type === 'crosswalk' || placement.type === 'trafficLight',
+    transparent: isTriangle,
     alphaTest: 0.1,
   });
   const frontFace = new THREE.Mesh(faceGeo, faceMat);
-  frontFace.position.set(0, 2.45, 0.055);
+  frontFace.position.set(0, 2.88, 0.07);
   group.add(frontFace);
 
   const backMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.5, metalness: 0.5 });
   const backPlate = new THREE.Mesh(faceGeo, backMat);
   backPlate.rotation.y = Math.PI;
-  backPlate.position.set(0, 2.45, 0.045);
+  backPlate.position.set(0, 2.88, 0.06);
   group.add(backPlate);
 
   return group;
+}
+
+function addOrientedBoxObstacle(
+  obstacles: WorldObstacle[],
+  origin: THREE.Vector3,
+  rotY: number,
+  localOffsetX: number,
+  localOffsetZ: number,
+  halfW: number,
+  halfD: number,
+  label: string,
+): void {
+  const cos = Math.cos(rotY);
+  const sin = Math.sin(rotY);
+  const wx = origin.x + localOffsetX * cos + localOffsetZ * sin;
+  const wz = origin.z - localOffsetX * sin + localOffsetZ * cos;
+  obstacles.push({
+    kind: 'box',
+    x: wx,
+    z: wz,
+    halfW,
+    halfD,
+    cos,
+    sin,
+    label,
+  });
+}
+
+function buildHouseAndGarage(
+  scene: THREE.Scene,
+  road: RoadNetwork,
+  obstacles: WorldObstacle[],
+): void {
+  const zone = road.parkingZones.find((z) => z.id === 'house_garage');
+  if (!zone) return;
+
+  const sample = road.getSampleAtS(zone.centerS);
+  const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+  const group = new THREE.Group();
+  group.position.set(sample.pos.x, sample.pos.y, sample.pos.z);
+  group.rotation.y = rotY;
+  scene.add(group);
+
+  // In local space: -X points along sample.right (+d), -Z points along sample.tangent (+s)
+  // Paved asphalt/stone yard pad connecting seamlessly from road edge (x = -8.4 .. -30)
+  const apronMat = new THREE.MeshStandardMaterial({ color: 0x3f434a, roughness: 0.88 });
+  const apron = new THREE.Mesh(new THREE.BoxGeometry(22.5, 0.08, 36), apronMat);
+  apron.position.set(-19.4, 0.055, 0);
+  apron.receiveShadow = true;
+  group.add(apron);
+
+  // Green lawn plot behind/around house
+  const lawnMat = new THREE.MeshStandardMaterial({ color: 0x4d7c3f, roughness: 0.94 });
+  const lawn = new THREE.Mesh(new THREE.BoxGeometry(15, 0.06, 36), lawnMat);
+  lawn.position.set(-28, 0.04, 0);
+  group.add(lawn);
+
+  // 1. Cozy Private House (local x = -23.5, z = +7.5)
+  const houseX = -23.5;
+  const houseZ = 7.5;
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0xe7dfd3, roughness: 0.8 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x8b3a2b, roughness: 0.72 });
+  const winMat = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    emissive: 0xfde68a,
+    emissiveIntensity: 0.5,
+  });
+  const doorMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.65 });
+
+  const houseBody = new THREE.Mesh(new THREE.BoxGeometry(9.6, 5.4, 11.2), wallMat);
+  houseBody.position.set(houseX, 2.7, houseZ);
+  houseBody.castShadow = true;
+  houseBody.receiveShadow = true;
+  group.add(houseBody);
+
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(7.9, 2.8, 4), roofMat);
+  roof.position.set(houseX, 6.75, houseZ);
+  roof.rotation.y = Math.PI / 4;
+  roof.castShadow = true;
+  group.add(roof);
+
+  // House door + glowing windows facing road (+X side)
+  const frontDoor = new THREE.Mesh(new THREE.BoxGeometry(0.14, 2.2, 1.25), doorMat);
+  frontDoor.position.set(houseX + 4.82, 1.15, houseZ);
+  group.add(frontDoor);
+
+  const winGeo = new THREE.BoxGeometry(0.12, 1.25, 1.5);
+  for (const wz of [houseZ - 3.2, houseZ + 3.2]) {
+    const w1 = new THREE.Mesh(winGeo, winMat);
+    w1.position.set(houseX + 4.82, 1.85, wz);
+    const w2 = new THREE.Mesh(winGeo, winMat);
+    w2.position.set(houseX + 4.82, 4.05, wz);
+    group.add(w1, w2);
+  }
+
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, houseX, houseZ, 4.95, 5.75, 'житловий будинок');
+
+  // 2. Open Drive-In Garage (local x = -23.0, z = -5.0; entrance opens toward +X road side!)
+  const garX = -23.0;
+  const garZ = -5.0;
+  const garHalfW = 4.6; // X depth = 9.2m (from -18.4 to -27.6)
+  const garHalfD = 3.1; // Z width = 6.2m
+  const garH = 3.35;
+
+  const garageWallMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.78 });
+  const garageTrimMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
+
+  // Concrete garage pad + yellow guide stripes on floor
+  const garFloor = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.08, 6.2), apronMat);
+  garFloor.position.set(garX, 0.08, garZ);
+  group.add(garFloor);
+
+  const guideMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 });
+  const guideL = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 0.16), guideMat);
+  guideL.rotation.x = -Math.PI / 2;
+  guideL.position.set(garX, 0.13, garZ - 1.35);
+  const guideR = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 0.16), guideMat);
+  guideR.rotation.x = -Math.PI / 2;
+  guideR.position.set(garX, 0.13, garZ + 1.35);
+  group.add(guideL, guideR);
+
+  // Left wall (-Z), Right wall (+Z), Back wall (-X), Roof (OPEN at +X!)
+  const wallSideGeo = new THREE.BoxGeometry(garHalfW * 2, garH, 0.36);
+  const gWallLeft = new THREE.Mesh(wallSideGeo, garageWallMat);
+  gWallLeft.position.set(garX, garH * 0.5, garZ - garHalfD);
+  gWallLeft.castShadow = true;
+
+  const gWallRight = new THREE.Mesh(wallSideGeo, garageWallMat);
+  gWallRight.position.set(garX, garH * 0.5, garZ + garHalfD);
+  gWallRight.castShadow = true;
+
+  const gWallBack = new THREE.Mesh(new THREE.BoxGeometry(0.4, garH, garHalfD * 2 + 0.36), garageWallMat);
+  gWallBack.position.set(garX - garHalfW, garH * 0.5, garZ);
+  gWallBack.castShadow = true;
+
+  const gRoof = new THREE.Mesh(new THREE.BoxGeometry(garHalfW * 2 + 0.7, 0.32, garHalfD * 2 + 0.8), roofMat);
+  gRoof.position.set(garX, garH + 0.16, garZ);
+  gRoof.castShadow = true;
+
+  // Rolled-up garage door frame header above open bay
+  const doorHeader = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.55, garHalfD * 2 - 0.2), garageTrimMat);
+  doorHeader.position.set(garX + garHalfW, garH - 0.25, garZ);
+
+  group.add(gWallLeft, gWallRight, gWallBack, gRoof, doorHeader);
+
+  // Garage wall colliders (ONLY sides & back so car drives freely inside!)
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX, garZ - garHalfD, garHalfW, 0.25, 'стіна гаража');
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX, garZ + garHalfD, garHalfW, 0.25, 'стіна гаража');
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX - garHalfW, garZ, 0.28, garHalfD, 'задня стіна гаража');
+}
+
+function buildStreetParkingPocket(scene: THREE.Scene, road: RoadNetwork): void {
+  const zone = road.parkingZones.find((z) => z.id === 'street_parking');
+  if (!zone) return;
+
+  const sample = road.getSampleAtS(zone.centerS);
+  const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+  const group = new THREE.Group();
+  group.position.set(sample.pos.x, sample.pos.y, sample.pos.z);
+  group.rotation.y = rotY;
+  scene.add(group);
+
+  // Paved bay right beside road (d = 8.4 .. 15.8 -> local x = -8.4 .. -15.8)
+  const bayMat = new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.86 });
+  const bay = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.08, 34), bayMat);
+  bay.position.set(-12.1, 0.058, 0);
+  bay.receiveShadow = true;
+  group.add(bay);
+
+  const lineMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+  // 4 generous parallel/angled parking stalls
+  for (let i = -2; i <= 2; i++) {
+    const zLine = i * 7.8;
+    const divider = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 0.16), lineMat);
+    divider.rotation.x = -Math.PI / 2;
+    divider.position.set(-12.1, 0.112, zLine);
+    group.add(divider);
+  }
+  const backBorder = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 31.4), lineMat);
+  backBorder.rotation.x = -Math.PI / 2;
+  backBorder.position.set(-15.4, 0.112, 0);
+  group.add(backBorder);
+}
+
+function buildShoppingMallAndParking(
+  scene: THREE.Scene,
+  road: RoadNetwork,
+  textures: RoadTextures,
+  obstacles: WorldObstacle[],
+): void {
+  const zone = road.parkingZones.find((z) => z.id === 'mall_parking');
+  if (!zone) return;
+
+  const sample = road.getSampleAtS(zone.centerS);
+  const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+  const group = new THREE.Group();
+  group.position.set(sample.pos.x, sample.pos.y, sample.pos.z);
+  group.rotation.y = rotY;
+  scene.add(group);
+
+  // Large paved parking lot apron (local x = -8.4 .. -40.5, z = -37 .. +37)
+  const lotMat = new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.88 });
+  const lot = new THREE.Mesh(new THREE.BoxGeometry(32.5, 0.09, 74), lotMat);
+  lot.position.set(-24.4, 0.055, 0);
+  lot.receiveShadow = true;
+  group.add(lot);
+
+  // Crisp white parking stalls along outer & inner rows
+  const lineMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
+  const stallCenterZs = [-25, -18, -11, -4, 4, 11, 18, 25];
+  for (const rowX of [-16.5, -31.5]) {
+    const spine = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 56), lineMat);
+    spine.rotation.x = -Math.PI / 2;
+    spine.position.set(rowX - 3.0, 0.112, 0);
+    group.add(spine);
+
+    for (let k = 0; k <= stallCenterZs.length; k++) {
+      const zMark = k === 0 ? -28.5 : k === stallCenterZs.length ? 28.5 : (stallCenterZs[k - 1] + stallCenterZs[k]) * 0.5;
+      const tick = new THREE.Mesh(new THREE.PlaneGeometry(5.8, 0.15), lineMat);
+      tick.rotation.x = -Math.PI / 2;
+      tick.position.set(rowX, 0.112, zMark);
+      group.add(tick);
+    }
+  }
+
+  // Place 3 realistic static parked cars in a few stalls (leaving plenty of open spaces!)
+  const parkedSpecs: { kind: TrafficVehicleKind; colorIdx: number; x: number; z: number }[] = [
+    { kind: 'suv', colorIdx: 4, x: -31.5, z: -25 },
+    { kind: 'sedan', colorIdx: 1, x: -31.5, z: 11 },
+    { kind: 'pickup', colorIdx: 3, x: -16.5, z: 25 },
+  ];
+  for (const p of parkedSpecs) {
+    const carRig = createTrafficVehicle(p.kind, p.colorIdx);
+    carRig.root.position.set(p.x, 0.1, p.z);
+    carRig.root.rotation.y = -Math.PI / 2;
+    group.add(carRig.root);
+    addOrientedBoxObstacle(
+      obstacles,
+      sample.pos,
+      rotY,
+      p.x,
+      p.z,
+      carRig.length * 0.5 + 0.15,
+      carRig.width * 0.5 + 0.1,
+      'припарковане авто',
+    );
+  }
+
+  // Shopping Mall Building ("ТРЦ АВТОМОЛ") at local x = -48.5
+  const mallX = -48.5;
+  const mallW = 15.5;
+  const mallD = 62;
+  const mallH = 11.5;
+
+  const mallBodyMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.62, metalness: 0.15 });
+  const mallTrimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45, metalness: 0.25 });
+  const mallGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x93c5fd,
+    emissive: 0x38bdf8,
+    emissiveIntensity: 0.22,
+    roughness: 0.15,
+    metalness: 0.6,
+  });
+
+  const mallBody = new THREE.Mesh(new THREE.BoxGeometry(mallW, mallH, mallD), mallBodyMat);
+  mallBody.position.set(mallX, mallH * 0.5, 0);
+  mallBody.castShadow = true;
+  mallBody.receiveShadow = true;
+  group.add(mallBody);
+
+  // Glass entrance atrium facing parking lot
+  const atrium = new THREE.Mesh(new THREE.BoxGeometry(1.8, 6.2, 18), mallGlassMat);
+  atrium.position.set(mallX + mallW * 0.5 + 0.6, 3.1, 0);
+  group.add(atrium);
+
+  // Entrance canopy
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.35, 20), mallTrimMat);
+  canopy.position.set(mallX + mallW * 0.5 + 1.8, 5.2, 0);
+  group.add(canopy);
+
+  // Rooftop glowing "ТРЦ АВТОМОЛ" sign facing the road
+  const signBoard = new THREE.Mesh(
+    new THREE.PlaneGeometry(24, 5.2),
+    new THREE.MeshBasicMaterial({ map: textures.mallSign }),
+  );
+  signBoard.rotation.y = Math.PI / 2;
+  signBoard.position.set(mallX + mallW * 0.5 + 0.2, mallH + 2.8, 0);
+  group.add(signBoard);
+
+  addOrientedBoxObstacle(
+    obstacles,
+    sample.pos,
+    rotY,
+    mallX,
+    0,
+    mallW * 0.5 + 0.5,
+    mallD * 0.5 + 0.5,
+    'будівля ТРЦ «АВТОМОЛ»',
+  );
+}
+
+function buildNarrowingZone(
+  scene: THREE.Scene,
+  road: RoadNetwork,
+  obstacles: WorldObstacle[],
+): void {
+  const nz = road.narrowingZone;
+  const totalSpan = road.wrapS(nz.endS - nz.startS);
+
+  const conePositions: { pos: THREE.Vector3; rotY: number }[] = [];
+  for (let offset = 0; offset <= totalSpan; offset += 12) {
+    const s = road.wrapS(nz.startS + offset);
+    const factor = road.getNarrowingFactorAtS(s);
+    if (factor <= 0.04) continue;
+
+    const sample = road.getSampleAtS(s);
+    const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+    // Taper outer edge inward from 7.8m -> 4.05m (closing outer lane on both sides)
+    const lateral = THREE.MathUtils.lerp(ROAD_HALF_WIDTH - 0.5, 4.05, factor);
+
+    for (const side of [-1, 1]) {
+      const p = sample.pos.clone().addScaledVector(sample.right, side * lateral);
+      conePositions.push({ pos: p, rotY });
+      obstacles.push({
+        kind: 'circle',
+        x: p.x,
+        z: p.z,
+        radius: 0.34,
+        label: 'дорожній конус звуження',
+      });
+    }
+  }
+
+  if (conePositions.length > 0) {
+    const baseGeo = new THREE.BoxGeometry(0.54, 0.08, 0.54);
+    const baseMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.8 });
+    const coneGeo = new THREE.ConeGeometry(0.24, 0.92, 12);
+    const coneMat = new THREE.MeshStandardMaterial({
+      color: 0xf97316,
+      emissive: 0xea580c,
+      emissiveIntensity: 0.18,
+      roughness: 0.45,
+    });
+    const bandGeo = new THREE.CylinderGeometry(0.14, 0.18, 0.22, 12);
+    const bandMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      emissive: 0xffffff,
+      emissiveIntensity: 0.25,
+    });
+
+    const baseInst = new THREE.InstancedMesh(baseGeo, baseMat, conePositions.length);
+    const coneInst = new THREE.InstancedMesh(coneGeo, coneMat, conePositions.length);
+    const bandInst = new THREE.InstancedMesh(bandGeo, bandMat, conePositions.length);
+    const dummy = new THREE.Object3D();
+
+    conePositions.forEach((cp, idx) => {
+      dummy.position.set(cp.pos.x, cp.pos.y + 0.12, cp.pos.z);
+      dummy.rotation.set(0, cp.rotY, 0);
+      dummy.updateMatrix();
+      baseInst.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(cp.pos.x, cp.pos.y + 0.56, cp.pos.z);
+      dummy.updateMatrix();
+      coneInst.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(cp.pos.x, cp.pos.y + 0.62, cp.pos.z);
+      dummy.updateMatrix();
+      bandInst.setMatrixAt(idx, dummy.matrix);
+    });
+    baseInst.computeBoundingSphere();
+    coneInst.computeBoundingSphere();
+    bandInst.computeBoundingSphere();
+    scene.add(baseInst, coneInst, bandInst);
+  }
+}
+
+function buildRailwayCrossing(
+  scene: THREE.Scene,
+  road: RoadNetwork,
+  obstacles: WorldObstacle[],
+): { updateRailwayMeshes: () => void; trainWorldPos: THREE.Vector3 } {
+  const rc = road.railCrossing;
+  const group = new THREE.Group();
+  group.position.copy(rc.pos);
+  const rotY = Math.atan2(-rc.tangent.x, -rc.tangent.z);
+  group.rotation.y = rotY;
+  scene.add(group);
+
+  const trackHalfSpan = 96;
+  const ballastMat = new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.96 });
+  const ballast = new THREE.Mesh(new THREE.BoxGeometry(trackHalfSpan * 2, 0.16, 4.8), ballastMat);
+  ballast.position.y = 0.03;
+  ballast.receiveShadow = true;
+  group.add(ballast);
+
+  // Twin steel rails perpendicular to road (along local X)
+  const railMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.88, roughness: 0.25 });
+  for (const rz of [-0.78, 0.78]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(trackHalfSpan * 2, 0.11, 0.11), railMat);
+    rail.position.set(0, 0.125, rz);
+    group.add(rail);
+  }
+
+  // Wooden sleepers
+  const sleeperGeo = new THREE.BoxGeometry(0.28, 0.09, 2.55);
+  const sleeperMat = new THREE.MeshStandardMaterial({ color: 0x3f2e21, roughness: 0.92 });
+  const sleeperCount = 96;
+  const sleeperInst = new THREE.InstancedMesh(sleeperGeo, sleeperMat, sleeperCount);
+  const dummy = new THREE.Object3D();
+  for (let i = 0; i < sleeperCount; i++) {
+    const sx = -trackHalfSpan + 2 + i * ((trackHalfSpan * 2 - 4) / (sleeperCount - 1));
+    dummy.position.set(sx, 0.09, 0);
+    dummy.rotation.set(0, 0, 0);
+    dummy.updateMatrix();
+    sleeperInst.setMatrixAt(i, dummy.matrix);
+  }
+  sleeperInst.computeBoundingSphere();
+  group.add(sleeperInst);
+
+  // Crossing stop lines on the road
+  const stopMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.7 });
+  const stopFwd = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 0.48), stopMat);
+  stopFwd.rotation.x = -Math.PI / 2;
+  stopFwd.position.set(-4.2, 0.125, 11.5);
+  const stopOpp = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 0.48), stopMat);
+  stopOpp.rotation.x = -Math.PI / 2;
+  stopOpp.position.set(4.2, 0.125, -11.5);
+  group.add(stopFwd, stopOpp);
+
+  // Animated Barrier Gates + Flashing Signals on both approach sides
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.4 });
+  const redPaint = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+  const whitePaint = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+  const lampLeftMat = new THREE.MeshStandardMaterial({
+    color: 0x450a0a,
+    emissive: 0xef4444,
+    emissiveIntensity: 0.05,
+  });
+  const lampRightMat = new THREE.MeshStandardMaterial({
+    color: 0x450a0a,
+    emissive: 0xef4444,
+    emissiveIntensity: 0.05,
+  });
+
+  const makeGatePost = (localX: number, localZ: number, armDirX: number) => {
+    const postGroup = new THREE.Group();
+    postGroup.position.set(localX, 0, localZ);
+    group.add(postGroup);
+
+    const ped = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.3, 0.55), steelMat);
+    ped.position.y = 0.65;
+    postGroup.add(ped);
+
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 3.6, 10), steelMat);
+    mast.position.set(armDirX * -0.45, 1.8, 0);
+    postGroup.add(mast);
+
+    // St Andrew's Cross (Х)
+    const crossGeo = new THREE.BoxGeometry(1.15, 0.18, 0.07);
+    const c1 = new THREE.Mesh(crossGeo, redPaint);
+    c1.position.set(armDirX * -0.45, 3.35, 0.1 * Math.sign(localZ));
+    c1.rotation.z = Math.PI / 4;
+    const c2 = new THREE.Mesh(crossGeo, whitePaint);
+    c2.position.set(armDirX * -0.45, 3.35, 0.1 * Math.sign(localZ));
+    c2.rotation.z = -Math.PI / 4;
+    postGroup.add(c1, c2);
+
+    // Flashing red dual lamps
+    const lampGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.08, 14);
+    lampGeo.rotateX(Math.PI / 2);
+    const l1 = new THREE.Mesh(lampGeo, lampLeftMat);
+    l1.position.set(armDirX * -0.45 - 0.24, 2.55, 0.12 * Math.sign(localZ));
+    const l2 = new THREE.Mesh(lampGeo, lampRightMat);
+    l2.position.set(armDirX * -0.45 + 0.24, 2.55, 0.12 * Math.sign(localZ));
+    postGroup.add(l1, l2);
+
+    // Pivoting barrier arm (7.8m long)
+    const armPivot = new THREE.Group();
+    armPivot.position.set(0, 1.05, 0);
+    postGroup.add(armPivot);
+
+    const segCount = 8;
+    const segLen = 7.6 / segCount;
+    for (let k = 0; k < segCount; k++) {
+      const seg = new THREE.Mesh(
+        new THREE.BoxGeometry(segLen, 0.14, 0.1),
+        k % 2 === 0 ? redPaint : whitePaint,
+      );
+      seg.position.set(armDirX * (k + 0.5) * segLen, 0, 0);
+      armPivot.add(seg);
+    }
+
+    addOrientedBoxObstacle(obstacles, rc.pos, rotY, localX, localZ, 0.45, 0.45, 'опора шлагбаума');
+    return armPivot;
+  };
+
+  // Note: in group local space, right side (+d) is -X, forward motion (+s) is -Z
+  const armPivotFwd = makeGatePost(-8.9, 4.2, 1);
+  const armPivotOpp = makeGatePost(8.9, -4.2, -1);
+
+  // Animated 3D Train (Locomotive + 3 Cars) moving along local X
+  const trainGroup = new THREE.Group();
+  trainGroup.position.set(-90, 0.18, 0);
+  trainGroup.visible = false;
+  group.add(trainGroup);
+
+  const locoMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, roughness: 0.4, metalness: 0.3 });
+  const locoStripeMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.4 });
+  const carMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.55 });
+  const darkMetal = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.7 });
+
+  // Locomotive (front at +X)
+  const loco = new THREE.Mesh(new THREE.BoxGeometry(13.5, 3.6, 2.7), locoMat);
+  loco.position.set(0, 2.1, 0);
+  loco.castShadow = true;
+  trainGroup.add(loco);
+
+  const locoStripe = new THREE.Mesh(new THREE.BoxGeometry(13.56, 0.4, 2.74), locoStripeMat);
+  locoStripe.position.set(0, 1.4, 0);
+  trainGroup.add(locoStripe);
+
+  const trainHeadlight = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.28, 0.12, 14),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfef08a, emissiveIntensity: 2.2 }),
+  );
+  trainHeadlight.rotation.z = Math.PI / 2;
+  trainHeadlight.position.set(6.8, 2.5, 0);
+  trainGroup.add(trainHeadlight);
+
+  for (let c = 1; c <= 3; c++) {
+    const cx = -c * 14.5;
+    const wagon = new THREE.Mesh(new THREE.BoxGeometry(12.8, 3.35, 2.65), carMat);
+    wagon.position.set(cx, 1.95, 0);
+    wagon.castShadow = true;
+    trainGroup.add(wagon);
+
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.45, 2.5), darkMetal);
+    chassis.position.set(cx, 0.42, 0);
+    trainGroup.add(chassis);
+  }
+
+  const trainWorldPos = new THREE.Vector3();
+
+  const updateRailwayMeshes = () => {
+    const ratio = rc.barrierClosedRatio;
+    // Open = rotated upward ~82 deg; Closed = horizontal (0)
+    const openAngle = Math.PI * 0.46;
+    armPivotFwd.rotation.z = (1 - ratio) * openAngle;
+    armPivotOpp.rotation.z = -(1 - ratio) * openAngle;
+
+    const blinking = rc.state === 'warning' || rc.state === 'closed';
+    lampLeftMat.emissiveIntensity = blinking && rc.flashOn ? 2.6 : 0.05;
+    lampRightMat.emissiveIntensity = blinking && !rc.flashOn ? 2.6 : 0.05;
+
+    trainGroup.visible = rc.trainVisible;
+    if (rc.trainVisible) {
+      const localX = rc.trainProgress * 78;
+      trainGroup.position.x = localX;
+      trainGroup.getWorldPosition(trainWorldPos);
+    }
+  };
+
+  return { updateRailwayMeshes, trainWorldPos };
 }
 
 export function buildWorld(
@@ -474,13 +1058,11 @@ export function buildWorld(
   textures: RoadTextures,
   isSoftwareGl: boolean,
 ): WorldEnvironment {
-  // Studio environment reflection for car paint, chrome & glass
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = envTex;
   pmrem.dispose();
 
-  // Warm/Cool Outdoor Lighting Rig
   const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3f4d36, 0.72);
   scene.add(hemiLight);
 
@@ -502,20 +1084,19 @@ export function buildWorld(
   scene.add(sunLight);
   scene.add(sunLight.target);
 
-  // Sky + Fog
   const skyColor = new THREE.Color(0x9ec5e8);
   scene.background = skyColor;
   scene.fog = new THREE.FogExp2(0x9ec5e8, 0.0022);
 
   const obstacles: WorldObstacle[] = [];
 
-  // 1. Terrain & Road & Sidewalks & Highway Shoulders
+  // 1. Terrain, 4-lane Road, Shoulders & Sidewalks
   scene.add(buildTerrain(road, textures));
   scene.add(buildRoadRibbon(road, textures));
   scene.add(buildHighwayShoulders(road));
   scene.add(buildSidewalks(road, textures));
 
-  // 2. Cross-streets at signalized intersections
+  // 2. Widened Cross-streets at signalized intersections
   const crossStreetMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltCity,
     roughness: 0.86,
@@ -524,7 +1105,7 @@ export function buildWorld(
     polygonOffsetUnits: -1,
   });
   for (const tl of road.trafficLights) {
-    const crossGeo = new THREE.PlaneGeometry(10, 190);
+    const crossGeo = new THREE.PlaneGeometry(16.8, 190);
     crossGeo.rotateX(-Math.PI / 2);
     const crossMesh = new THREE.Mesh(crossGeo, crossStreetMat);
     crossMesh.position.set(tl.pos.x, tl.pos.y + 0.092, tl.pos.z);
@@ -533,7 +1114,7 @@ export function buildWorld(
     scene.add(crossMesh);
   }
 
-  // 3. Crosswalk markings & white stop lines
+  // 3. Widened Crosswalk markings & 2-lane stop lines
   const crossMat = new THREE.MeshStandardMaterial({
     map: textures.crosswalk,
     transparent: true,
@@ -552,7 +1133,7 @@ export function buildWorld(
 
   for (const sPos of road.crosswalkPositionsS) {
     const sample = road.getSampleAtS(sPos);
-    const cw = new THREE.Mesh(new THREE.PlaneGeometry(9.2, 3.6), crossMat);
+    const cw = new THREE.Mesh(new THREE.PlaneGeometry(15.8, 3.8), crossMat);
     cw.rotation.x = -Math.PI / 2;
     cw.rotation.z = -Math.atan2(sample.tangent.x, sample.tangent.z);
     cw.position.copy(sample.pos).setY(sample.pos.y + 0.118);
@@ -561,18 +1142,18 @@ export function buildWorld(
 
   for (const tl of road.trafficLights) {
     const sFwd = road.getSampleAtS(tl.stopLineS);
-    const lineFwd = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 0.45), stopLineMat);
+    const lineFwd = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 0.5), stopLineMat);
     lineFwd.rotation.x = -Math.PI / 2;
     lineFwd.rotation.z = -Math.atan2(sFwd.tangent.x, sFwd.tangent.z);
-    lineFwd.position.copy(sFwd.pos).addScaledVector(sFwd.right, 2.25);
+    lineFwd.position.copy(sFwd.pos).addScaledVector(sFwd.right, 4.1);
     lineFwd.position.y += 0.122;
     scene.add(lineFwd);
 
     const sOpp = road.getSampleAtS(tl.oppStopLineS);
-    const lineOpp = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 0.45), stopLineMat);
+    const lineOpp = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 0.5), stopLineMat);
     lineOpp.rotation.x = -Math.PI / 2;
     lineOpp.rotation.z = -Math.atan2(sOpp.tangent.x, sOpp.tangent.z);
-    lineOpp.position.copy(sOpp.pos).addScaledVector(sOpp.right, -2.25);
+    lineOpp.position.copy(sOpp.pos).addScaledVector(sOpp.right, -4.1);
     lineOpp.position.y += 0.122;
     scene.add(lineOpp);
   }
@@ -580,8 +1161,7 @@ export function buildWorld(
   // 4. Traffic Light Poles
   const trafficLightVisuals: TrafficLightVisual[] = [];
   for (const tl of road.trafficLights) {
-    // Forward direction signal (placed just across intersection so driver sees it while stopped)
-    const fwdSample = road.getSampleAtS(road.wrapS(tl.s + 7.5));
+    const fwdSample = road.getSampleAtS(road.wrapS(tl.s + 10.5));
     const fwdRig = createTrafficLightPole(tl.id, fwdSample.pos, fwdSample.tangent, fwdSample.right);
     scene.add(fwdRig.group);
     trafficLightVisuals.push(fwdRig.visual);
@@ -593,8 +1173,7 @@ export function buildWorld(
       label: 'опора світлофора',
     });
 
-    // Opposing direction signal
-    const oppSample = road.getSampleAtS(road.wrapS(tl.s - 7.5));
+    const oppSample = road.getSampleAtS(road.wrapS(tl.s - 10.5));
     const oppRig = createTrafficLightPole(
       tl.id,
       oppSample.pos,
@@ -625,14 +1204,14 @@ export function buildWorld(
     });
   }
 
-  // 6. City Buildings along the urban stretch (never blocking intersections)
+  // 6. City Buildings (skipping intersections AND right-side drive-in zones!)
   for (let i = 0; i < road.samples.length; i += 9) {
     const sample = road.samples[i];
     if (sample.zone !== 'city') continue;
 
     let nearCross = false;
     for (const tl of road.trafficLights) {
-      if (Math.abs(road.signedDeltaS(sample.s, tl.s)) < 26) {
+      if (Math.abs(road.signedDeltaS(sample.s, tl.s)) < 28) {
         nearCross = true;
         break;
       }
@@ -640,13 +1219,23 @@ export function buildWorld(
     if (nearCross) continue;
 
     for (const side of [-1, 1]) {
+      // Never place generic city blocks over House+Garage, Roadside Parking, or Mall+Parking on right side
+      if (side === 1 && road.getParkingZoneAtS(sample.s) !== null) continue;
+      if (
+        side === 1 &&
+        (road.getParkingZoneAtS(road.wrapS(sample.s - 14)) !== null ||
+          road.getParkingZoneAtS(road.wrapS(sample.s + 14)) !== null)
+      ) {
+        continue;
+      }
+
       const seed = i * 3 + side;
       const bw = 14 + ((seed * 17) % 10);
       const bd = 13 + ((seed * 23) % 8);
       const bh = 11 + ((seed * 31) % 24);
       const tex = textures.buildingFacades[Math.abs(seed) % textures.buildingFacades.length];
       const bldg = createBuilding(bw, bd, bh, tex);
-      const offsetDist = ROAD_HALF_WIDTH + 9.5 + bd * 0.5;
+      const offsetDist = ROAD_HALF_WIDTH + 9.8 + bd * 0.5;
       const bPos = sample.pos.clone().addScaledVector(sample.right, side * offsetDist);
       const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
       bldg.position.set(bPos.x, sample.pos.y - 0.1, bPos.z);
@@ -665,7 +1254,16 @@ export function buildWorld(
     }
   }
 
-  // 7. Street Lamps (Instanced poles + glowing lamp bulbs)
+  // 6b. Special Drive-In Landmarks: House+Garage, Roadside Parking, Shopping Mall ("ТРЦ АВТОМОЛ")
+  buildHouseAndGarage(scene, road, obstacles);
+  buildStreetParkingPocket(scene, road);
+  buildShoppingMallAndParking(scene, road, textures, obstacles);
+
+  // 6c. Countryside Road Narrowing Zone (2 -> 1 -> 2) & Animated Railway Crossing
+  buildNarrowingZone(scene, road, obstacles);
+  const { updateRailwayMeshes, trainWorldPos } = buildRailwayCrossing(scene, road, obstacles);
+
+  // 7. Street Lamps (skipping right-side parking/garage entrances)
   const lampBulbsMat = new THREE.MeshStandardMaterial({
     color: 0xfef3c7,
     emissive: 0xfde68a,
@@ -682,7 +1280,9 @@ export function buildWorld(
     const s = road.samples[i];
     if (s.zone !== 'city') continue;
     for (const side of [-1, 1]) {
-      const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 1.1));
+      if (side === 1 && road.getParkingZoneAtS(s.s) !== null) continue;
+
+      const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 1.15));
       lampPositions.push({
         pos: p,
         rotY: Math.atan2(-s.tangent.x, -s.tangent.z) + (side === 1 ? 0 : Math.PI),
@@ -720,11 +1320,13 @@ export function buildWorld(
     scene.add(poleInst, bulbInst);
   }
 
-  // 8. Instanced Guardrail Posts along Countryside Curves
+  // 8. Instanced Guardrail Posts along Countryside Curves (keep open at Railway Crossing)
   const guardrailPosts: { pos: THREE.Vector3; rotY: number }[] = [];
   for (let i = 0; i < road.samples.length; i += 4) {
     const s = road.samples[i];
     if (s.zone !== 'countryside') continue;
+    if (Math.abs(road.signedDeltaS(s.s, road.railCrossing.s)) < 12) continue;
+
     for (const side of [-1, 1]) {
       const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 0.65));
       guardrailPosts.push({
@@ -760,11 +1362,12 @@ export function buildWorld(
     scene.add(postInst, railInst);
   }
 
-  // 8b. Highway Reflective Delineator Posts (white/red road markers outside the city)
+  // 8b. Highway Reflective Delineator Posts
   const delineators: { pos: THREE.Vector3; rotY: number }[] = [];
   for (let i = 0; i < road.samples.length; i += 10) {
     const s = road.samples[i];
     if (s.zone !== 'countryside') continue;
+    if (Math.abs(road.signedDeltaS(s.s, road.railCrossing.s)) < 14) continue;
     for (const side of [-1, 1]) {
       const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 0.48));
       delineators.push({
@@ -801,24 +1404,22 @@ export function buildWorld(
     scene.add(delInst, refInst);
   }
 
-  // 9. Instanced Trees across Countryside & Boulevards
+  // 9. Instanced Trees (clear of widened road, Mall lot, House, and Railway tracks)
   const treeCoords: { x: number; y: number; z: number; scale: number; tint: THREE.Color }[] = [];
   for (let i = 0; i < 480; i++) {
-    // Deterministic scatter
     const rx = (Math.sin(i * 12.9898) * 43758.5453) % 1;
     const rz = (Math.sin(i * 78.233) * 43758.5453) % 1;
     const x = (Math.abs(rx) - 0.5) * 1350;
     const z = (Math.abs(rz) - 0.5) * 1050 - 70;
 
-    // Keep trees well outside road + city buildings corridor
     const sd = road.worldToTrackSD(x, z);
-    const minMargin = sd.sample.zone === 'city' ? 28 : 13;
+    const minMargin = sd.sample.zone === 'city' ? 62 : 17.5;
     if (Math.abs(sd.d) < minMargin) continue;
-    // Also avoid cross streets
-    if (sd.sample.zone === 'city' && (Math.abs(x + 90) < 16 || Math.abs(x - 165) < 16)) continue;
+    if (sd.sample.zone === 'city' && (Math.abs(x + 90) < 20 || Math.abs(x - 165) < 20)) continue;
+    if (Math.abs(road.signedDeltaS(sd.s, road.railCrossing.s)) < 18) continue;
 
     const y = road.groundHeightAt(x, z);
-    const scale = 0.8 + (Math.abs(Math.sin(i * 3.1)) * 0.65);
+    const scale = 0.8 + Math.abs(Math.sin(i * 3.1)) * 0.65;
     const greenShift = 0.85 + Math.abs(Math.cos(i * 5.7)) * 0.3;
     const tint = new THREE.Color(0.18 * greenShift, 0.38 * greenShift, 0.16 * greenShift);
     treeCoords.push({ x, y, z, scale, tint });
@@ -866,7 +1467,7 @@ export function buildWorld(
     if (tod === 'day') {
       scene.background = new THREE.Color(0x9ec5e8);
       (scene.fog as THREE.FogExp2).color.setHex(0x9ec5e8);
-      (scene.fog as THREE.FogExp2).density = 0.0020;
+      (scene.fog as THREE.FogExp2).density = 0.002;
       sunLight.color.setHex(0xfff4dc);
       sunLight.intensity = 1.9;
       sunLight.position.set(160, 220, 140);
@@ -919,8 +1520,10 @@ export function buildWorld(
     sunLight,
     hemiLight,
     lampBulbsMat,
+    trainWorldPos,
     setTimeOfDay,
     updateTrafficLightMeshes,
+    updateRailwayMeshes,
     dispose,
   };
 }
