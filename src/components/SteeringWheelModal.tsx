@@ -6,11 +6,14 @@ import {
   Code2,
   Copy,
   DoorOpen,
+  Download,
   Eye,
+  FileUp,
   Gamepad2,
   Gauge,
   Maximize2,
   Palette,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   ShieldCheck,
@@ -126,11 +129,13 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   const [hidName, setHidName] = useState<string | null>(() => inputManager.getWebHidDeviceName());
   const [showAssetJson, setShowAssetJson] = useState(false);
   const [copiedAssetJson, setCopiedAssetJson] = useState(false);
+  const [configNotice, setConfigNotice] = useState<string | null>(null);
 
   const activityRef = useRef<Record<number, AxisActivityInfo>>({});
   const prevButtonsRef = useRef<boolean[]>([]);
   const trackedGamepadIdxRef = useRef<number | null>(null);
   const glbInputRef = useRef<HTMLInputElement | null>(null);
+  const configFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -142,6 +147,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
     activityRef.current = {};
     setAxisActivity({});
     setLastPressedBtn(null);
+    setConfigNotice(null);
     prevButtonsRef.current = [];
     trackedGamepadIdxRef.current = null;
   }, [open, initialTab, inputManager]);
@@ -149,9 +155,20 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   useEffect(() => {
     if (!open) return;
 
-    const interval = window.setInterval(() => {
+    const scanNow = () => {
       const list = inputManager.getConnectedGamepads();
       setGamepads(list);
+      return list;
+    };
+
+    const onGpEvent = () => {
+      scanNow();
+    };
+    window.addEventListener('gamepadconnected', onGpEvent);
+    window.addEventListener('gamepaddisconnected', onGpEvent);
+
+    const interval = window.setInterval(() => {
+      const list = scanNow();
 
       const polled = inputManager.poll(0.05);
       setLiveOutput({
@@ -230,7 +247,11 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
       prevButtonsRef.current = [...activeGp.buttons];
     }, 50);
 
-    return () => window.clearInterval(interval);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('gamepadconnected', onGpEvent);
+      window.removeEventListener('gamepaddisconnected', onGpEvent);
+    };
   }, [open, inputManager, config.preferredGamepadIndex]);
 
   if (!open) return null;
@@ -292,8 +313,17 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
       return;
     }
 
+    if (!activeGp || activeGp.axes[axisIdx] === undefined) {
+      if (role === 'throttle') {
+        updateCfg({ throttleAxis: axisIdx });
+      } else {
+        updateCfg({ brakeAxis: axisIdx });
+      }
+      return;
+    }
+
     const act = activityRef.current[axisIdx];
-    const currentVal = activeGp?.axes[axisIdx] ?? 0;
+    const currentVal = activeGp.axes[axisIdx];
     const restVal = act?.baseline ?? currentVal;
     const currentDelta = Math.abs(currentVal - restVal);
     const movedVal =
@@ -337,9 +367,56 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
     updateCfg({ buttonBindings: nextBindings });
   };
 
-  const axisCount = activeGp ? activeGp.axes.length : 6;
+  const axisCount = activeGp ? activeGp.axes.length : 8;
   const buttonCount = activeGp ? Math.max(12, activeGp.buttons.length) : 12;
   const nowMs = Date.now();
+
+  const refreshGamepadsNow = () => {
+    const list = inputManager.getConnectedGamepads();
+    setGamepads(list);
+    if (list.length > 0) {
+      setConfigNotice(`Знайдено контролер: ${list[0].id}`);
+    } else {
+      setConfigNotice(
+        'Контролер ще не прокинувся. Натисніть будь-яку кнопку на рулі, покрутіть кермо або натисніть педаль.',
+      );
+    }
+  };
+
+  const applyWheelPreset = (preset: 't248' | 'logitech' | 'xinput', label: string) => {
+    const next = inputManager.applyPreset(preset);
+    setConfig({
+      ...next,
+      buttonBindings: { ...next.buttonBindings },
+    });
+    setConfigNotice(`Застосовано профіль «${label}».`);
+  };
+
+  const handleExportConfig = () => {
+    const json = inputManager.exportConfigJson();
+    const blob = new Blob([json], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'avtotrenazher-wheel-settings.json';
+    a.click();
+    URL.revokeObjectURL(url);
+    setConfigNotice('Файл налаштувань збережено — його можна імпортувати на будь-якому комп’ютері.');
+  };
+
+  const handleImportConfigFile = async (file: File) => {
+    try {
+      const text = await file.text();
+      const restored = inputManager.importConfigJson(text);
+      setConfig({
+        ...restored,
+        buttonBindings: { ...restored.buttonBindings },
+      });
+      setConfigNotice(`Налаштування відновлено з файлу «${file.name}».`);
+    } catch {
+      setConfigNotice('Не вдалося прочитати файл налаштувань (.json). Перевірте формат.');
+    }
+  };
 
   const analogAxes: { idx: number; val: number }[] = [];
   const ignoredHatAxes: { idx: number; val: number }[] = [];
@@ -572,148 +649,224 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                 </div>
               </div>
 
-              {/* Interactive Visual Axis Scales */}
-              {activeGp && (
-                <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <div>
-                      <h3 className="text-sm font-semibold text-white">
-                        Шкали осей руля і педалей
-                      </h3>
-                      <p className="text-xs text-zinc-400 mt-0.5">
-                        Натисніть педаль газу або гальма — відповідна шкала підсвітиться, і ви
-                        зможете одразу обрати її призначення.
-                      </p>
-                    </div>
+              {/* Interactive Visual Axis Scales (Always visible — works both live and pre-connection) */}
+              <div className="rounded-xl border border-white/10 bg-zinc-950/70 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      Шкали осей руля і педалей
+                    </h3>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      {activeGp
+                        ? 'Натисніть педаль газу або гальма — відповідна шкала підсвітиться, і ви зможете одразу обрати її призначення.'
+                        : 'Можна заздалегідь обрати осі або профіль руля, а після натискання педалі/кнопки з’являться живі шкали руху.'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {!activeGp && (
+                      <button
+                        type="button"
+                        onClick={refreshGamepadsNow}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-400/15 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-amber-400/25 transition-colors"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                        <span>Оновити пошук руля</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={recaptureBaseline}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors"
+                      disabled={!activeGp}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
                     >
                       <RotateCcw className="h-3.5 w-3.5 text-amber-400" />
                       <span>Оновити нуль (педалі відпущені)</span>
                     </button>
                   </div>
+                </div>
 
-                  <div className="space-y-2">
-                    {analogAxes.map(({ idx, val }) => {
-                      const act = axisActivity[idx];
-                      const baseVal = act?.baseline ?? val;
-                      const currDelta = Math.abs(val - baseVal);
-                      const recentlyMoved =
-                        currDelta > 0.1 ||
+                {/* Quick Presets + Transfer Notice */}
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-zinc-900/60 px-3 py-2">
+                  <span className="text-[11px] font-medium text-zinc-400">
+                    Швидкі профілі для нового ПК:
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => applyWheelPreset('t248', 'Thrustmaster T248')}
+                      className="rounded-lg border border-sky-400/35 bg-sky-400/15 px-2.5 py-1 text-xs font-semibold text-sky-200 hover:bg-sky-400/25 transition-colors"
+                    >
+                      Thrustmaster T248
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyWheelPreset('logitech', 'Logitech G29 / G920')}
+                      className="rounded-lg border border-white/15 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700 transition-colors"
+                    >
+                      Logitech G29 / G920
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => applyWheelPreset('xinput', 'Геймпад XInput')}
+                      className="rounded-lg border border-white/15 bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-700 transition-colors"
+                    >
+                      Геймпад XInput
+                    </button>
+                  </div>
+                </div>
+
+                {!activeGp && (
+                  <div className="mb-3 rounded-xl border border-amber-400/25 bg-amber-400/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100">
+                    <div className="font-semibold text-amber-300">
+                      На новому комп’ютері руль може не з’явитися автоматично:
+                    </div>
+                    <ul className="mt-1 list-disc pl-4 space-y-0.5 text-zinc-200">
+                      <li>
+                        Натисніть будь-яку кнопку на рулі або витисніть педаль — браузер Chrome/Edge
+                        активує Gamepad API лише після першого сигналу.
+                      </li>
+                      <li>
+                        Для Thrustmaster T248 / Logitech на Windows перевірте, що встановлено
+                        фірмовий драйвер ПК, USB увімкнено напряму та руль у режимі{' '}
+                        <span className="font-semibold">PC</span>.
+                      </li>
+                      <li>
+                        Налаштування зберігаються локально в браузері кожного ПК — використовуйте
+                        кнопки <span className="font-semibold">Експорт / Імпорт (.json)</span>{' '}
+                        унизу вікна для переносу профілю.
+                      </li>
+                    </ul>
+                  </div>
+                )}
+
+                {configNotice && (
+                  <div className="mb-3 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-200">
+                    {configNotice}
+                  </div>
+                )}
+
+                <div className="space-y-2">
+                  {(activeGp
+                    ? analogAxes
+                    : Array.from({ length: 8 }, (_, idx) => ({ idx, val: 0 }))
+                  ).map(({ idx, val }) => {
+                    const act = activeGp ? axisActivity[idx] : undefined;
+                    const baseVal = act?.baseline ?? val;
+                    const currDelta = activeGp ? Math.abs(val - baseVal) : 0;
+                    const recentlyMoved =
+                      Boolean(activeGp) &&
+                      (currDelta > 0.1 ||
                         (act !== undefined &&
                           act.maxDelta > 0.15 &&
-                          nowMs - act.lastMovedAt < 3000);
-                      const span = Math.abs(baseVal) > 0.55 ? 2.0 : 1.0;
-                      const barPct = Math.min(100, (currDelta / span) * 100);
+                          nowMs - act.lastMovedAt < 3000));
+                    const span = Math.abs(baseVal) > 0.55 ? 2.0 : 1.0;
+                    const barPct = activeGp ? Math.min(100, (currDelta / span) * 100) : 0;
 
-                      const isSteer = config.steerAxis === idx;
-                      const isThrottle = config.throttleAxis === idx;
-                      const isBrake = config.brakeAxis === idx;
+                    const isSteer = config.steerAxis === idx;
+                    const isThrottle = config.throttleAxis === idx;
+                    const isBrake = config.brakeAxis === idx;
 
-                      return (
-                        <div
-                          key={idx}
-                          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
-                            recentlyMoved
-                              ? 'border-amber-400 bg-amber-400/12'
-                              : isThrottle
-                                ? 'border-emerald-500/40 bg-emerald-950/20'
-                                : isBrake
-                                  ? 'border-rose-500/40 bg-rose-950/20'
-                                  : isSteer
-                                    ? 'border-sky-500/40 bg-sky-950/20'
-                                    : 'border-white/5 bg-zinc-900/70'
-                          }`}
-                        >
-                          <div className="flex min-w-[220px] flex-1 items-center gap-3">
-                            <div className="w-20 shrink-0">
-                              <div className="text-xs font-semibold text-white">Вісь {idx}</div>
-                              <div className="font-mono-num text-[11px] text-zinc-400">
-                                {val.toFixed(2)}
-                              </div>
+                    return (
+                      <div
+                        key={idx}
+                        className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3 py-2.5 transition-colors ${
+                          recentlyMoved
+                            ? 'border-amber-400 bg-amber-400/12'
+                            : isThrottle
+                              ? 'border-emerald-500/40 bg-emerald-950/20'
+                              : isBrake
+                                ? 'border-rose-500/40 bg-rose-950/20'
+                                : isSteer
+                                  ? 'border-sky-500/40 bg-sky-950/20'
+                                  : 'border-white/5 bg-zinc-900/70'
+                        }`}
+                      >
+                        <div className="flex min-w-[220px] flex-1 items-center gap-3">
+                          <div className="w-20 shrink-0">
+                            <div className="text-xs font-semibold text-white">Вісь {idx}</div>
+                            <div className="font-mono-num text-[11px] text-zinc-400">
+                              {activeGp ? val.toFixed(2) : 'очікування'}
                             </div>
-
-                            <div className="flex-1">
-                              <div className="h-3 w-full overflow-hidden rounded-full bg-zinc-800">
-                                <div
-                                  className={`h-full transition-all duration-75 ${
-                                    recentlyMoved
-                                      ? 'bg-amber-400'
-                                      : isThrottle
-                                        ? 'bg-emerald-500'
-                                        : isBrake
-                                          ? 'bg-rose-500'
-                                          : 'bg-zinc-500'
-                                  }`}
-                                  style={{
-                                    width: `${Math.max(currDelta > 0.03 ? 4 : 0, barPct)}%`,
-                                  }}
-                                />
-                              </div>
-                            </div>
-
-                            {recentlyMoved && (
-                              <span className="shrink-0 rounded-md bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-zinc-950">
-                                АКТИВНА
-                              </span>
-                            )}
                           </div>
 
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => assignAxisRole(idx, 'steer')}
-                              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                                isSteer
-                                  ? 'bg-sky-500 text-zinc-950 font-semibold'
-                                  : 'bg-white/10 text-zinc-200 hover:bg-white/20'
-                              }`}
-                            >
-                              {isSteer && <Check className="h-3 w-3" />}
-                              <span>Кермо</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => assignAxisRole(idx, 'throttle')}
-                              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                                isThrottle
-                                  ? 'bg-emerald-500 text-zinc-950 font-semibold'
-                                  : 'bg-white/10 text-zinc-200 hover:bg-emerald-500/30'
-                              }`}
-                            >
-                              {isThrottle && <Check className="h-3 w-3" />}
-                              <span>Це Газ</span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => assignAxisRole(idx, 'brake')}
-                              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
-                                isBrake
-                                  ? 'bg-rose-500 text-white font-semibold'
-                                  : 'bg-white/10 text-zinc-200 hover:bg-rose-500/30'
-                              }`}
-                            >
-                              {isBrake && <Check className="h-3 w-3" />}
-                              <span>Це Гальмо</span>
-                            </button>
+                          <div className="flex-1">
+                            <div className="h-3 w-full overflow-hidden rounded-full bg-zinc-800">
+                              <div
+                                className={`h-full transition-all duration-75 ${
+                                  recentlyMoved
+                                    ? 'bg-amber-400'
+                                    : isThrottle
+                                      ? 'bg-emerald-500'
+                                      : isBrake
+                                        ? 'bg-rose-500'
+                                        : 'bg-zinc-500'
+                                }`}
+                                style={{
+                                  width: `${Math.max(currDelta > 0.03 ? 4 : 0, barPct)}%`,
+                                }}
+                              />
+                            </div>
                           </div>
+
+                          {recentlyMoved && (
+                            <span className="shrink-0 rounded-md bg-amber-400 px-2 py-0.5 text-[10px] font-bold text-zinc-950">
+                              АКТИВНА
+                            </span>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
 
-                  {ignoredHatAxes.length > 0 && (
-                    <div className="mt-2.5 text-[11px] text-zinc-500">
-                      Службова вісь хрестовини (POV):{' '}
-                      {ignoredHatAxes.map((h) => `Вісь ${h.idx} (${h.val.toFixed(2)})`).join(', ')}
-                    </div>
-                  )}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => assignAxisRole(idx, 'steer')}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                              isSteer
+                                ? 'bg-sky-500 text-zinc-950 font-semibold'
+                                : 'bg-white/10 text-zinc-200 hover:bg-white/20'
+                            }`}
+                          >
+                            {isSteer && <Check className="h-3 w-3" />}
+                            <span>Кермо</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => assignAxisRole(idx, 'throttle')}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                              isThrottle
+                                ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                                : 'bg-white/10 text-zinc-200 hover:bg-emerald-500/30'
+                            }`}
+                          >
+                            {isThrottle && <Check className="h-3 w-3" />}
+                            <span>Це Газ</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => assignAxisRole(idx, 'brake')}
+                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors ${
+                              isBrake
+                                ? 'bg-rose-500 text-white font-semibold'
+                                : 'bg-white/10 text-zinc-200 hover:bg-rose-500/30'
+                            }`}
+                          >
+                            {isBrake && <Check className="h-3 w-3" />}
+                            <span>Це Гальмо</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              )}
+
+                {ignoredHatAxes.length > 0 && (
+                  <div className="mt-2.5 text-[11px] text-zinc-500">
+                    Службова вісь хрестовини (POV):{' '}
+                    {ignoredHatAxes.map((h) => `Вісь ${h.idx} (${h.val.toFixed(2)})`).join(', ')}
+                  </div>
+                )}
+              </div>
 
               {/* Steering & Pedals Stiffness / Sensitivity Tuning */}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -787,6 +940,21 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                       Вісь {config.throttleAxis}
                     </span>
                   </div>
+
+                  <label className="block text-xs text-zinc-400">
+                    Вісь педалі газу
+                    <select
+                      value={config.throttleAxis}
+                      onChange={(e) => assignAxisRole(Number(e.target.value), 'throttle')}
+                      className="mt-1 w-full rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
+                    >
+                      {Array.from({ length: Math.max(8, axisCount) }).map((_, i) => (
+                        <option key={i} value={i}>
+                          Вісь {i}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
                   <label className="block text-xs text-zinc-400">
                     Режим осі
@@ -878,6 +1046,21 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                       Вісь {config.brakeAxis}
                     </span>
                   </div>
+
+                  <label className="block text-xs text-zinc-400">
+                    Вісь педалі гальма
+                    <select
+                      value={config.brakeAxis}
+                      onChange={(e) => assignAxisRole(Number(e.target.value), 'brake')}
+                      className="mt-1 w-full rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs text-white"
+                    >
+                      {Array.from({ length: Math.max(8, axisCount) }).map((_, i) => (
+                        <option key={i} value={i}>
+                          Вісь {i}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
                   <label className="block text-xs text-zinc-400">
                     Режим осі
@@ -1002,6 +1185,23 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   <p className="text-xs text-zinc-400">
                     Дозволяє плавно повертати кермо рухом миші, а газ/гальма — клавішами W/S.
                   </p>
+                  {config.mouseSteering && (
+                    <label className="block pt-1 text-xs text-zinc-400">
+                      Чутливість миші:{' '}
+                      <span className="font-mono-num text-zinc-200">
+                        {config.mouseSensitivity.toFixed(2)}x
+                      </span>
+                      <input
+                        type="range"
+                        min={0.4}
+                        max={2.2}
+                        step={0.05}
+                        value={config.mouseSensitivity}
+                        onChange={(e) => updateCfg({ mouseSensitivity: Number(e.target.value) })}
+                        className="mt-1 w-full accent-amber-400"
+                      />
+                    </label>
+                  )}
                 </div>
               </div>
             </>
@@ -1743,21 +1943,53 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-white/10 px-6 py-4">
-          <button
-            type="button"
-            onClick={() => {
-              const reset = inputManager.resetConfig();
-              setConfig({
-                ...reset,
-                buttonBindings: { ...reset.buttonBindings },
-              });
-            }}
-            className="inline-flex items-center gap-2 rounded-lg border border-white/15 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-white/10 transition-colors"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            Скинути за замовчуванням
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/10 px-6 py-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const reset = inputManager.resetConfig();
+                setConfig({
+                  ...reset,
+                  buttonBindings: { ...reset.buttonBindings },
+                });
+                setConfigNotice('Скинуто до стандартних налаштувань.');
+              }}
+              className="inline-flex items-center gap-2 rounded-lg border border-white/15 px-3.5 py-2 text-xs font-medium text-zinc-300 hover:bg-white/10 transition-colors"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Скинути за замовчуванням
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportConfig}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-800/80 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 transition-colors"
+            >
+              <Download className="h-3.5 w-3.5 text-amber-400" />
+              <span>Експорт (.json)</span>
+            </button>
+
+            <input
+              ref={configFileInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void handleImportConfigFile(file);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => configFileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-zinc-800/80 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-700 transition-colors"
+            >
+              <FileUp className="h-3.5 w-3.5 text-sky-400" />
+              <span>Імпорт (.json)</span>
+            </button>
+          </div>
 
           <button
             type="button"

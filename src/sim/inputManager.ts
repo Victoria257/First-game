@@ -249,6 +249,84 @@ export class InputManager {
     return this.config;
   }
 
+  public applyPreset(preset: 't248' | 'logitech' | 'xinput'): WheelCalibrationConfig {
+    const base: WheelCalibrationConfig = {
+      ...this.config,
+      buttonBindings: { ...this.config.buttonBindings },
+    };
+
+    if (preset === 't248') {
+      base.steerAxis = 0;
+      base.steerInvert = false;
+      base.steerMaxAngleDeg = 900;
+      base.steerLinearity = 1.4;
+      base.throttleAxis = 1;
+      base.throttleMode = 'rest_positive';
+      base.throttleInvert = false;
+      base.throttleRestValue = 1;
+      base.throttleCalibrated = false;
+      base.brakeAxis = 5;
+      base.brakeMode = 'rest_positive';
+      base.brakeInvert = false;
+      base.brakeRestValue = 1;
+      base.brakeCalibrated = false;
+    } else if (preset === 'logitech') {
+      base.steerAxis = 0;
+      base.steerInvert = false;
+      base.steerMaxAngleDeg = 900;
+      base.steerLinearity = 1.35;
+      base.throttleAxis = 1;
+      base.throttleMode = 'rest_positive';
+      base.throttleInvert = false;
+      base.throttleRestValue = 1;
+      base.throttleCalibrated = false;
+      base.brakeAxis = 2;
+      base.brakeMode = 'rest_positive';
+      base.brakeInvert = false;
+      base.brakeRestValue = 1;
+      base.brakeCalibrated = false;
+    } else {
+      base.steerAxis = 0;
+      base.steerInvert = false;
+      base.steerMaxAngleDeg = 540;
+      base.steerLinearity = 1.25;
+      base.throttleAxis = 5;
+      base.throttleMode = 'rest_negative';
+      base.throttleInvert = false;
+      base.throttleRestValue = -1;
+      base.throttleCalibrated = false;
+      base.brakeAxis = 4;
+      base.brakeMode = 'rest_negative';
+      base.brakeInvert = false;
+      base.brakeRestValue = -1;
+      base.brakeCalibrated = false;
+    }
+
+    this.saveConfig(base);
+    return this.config;
+  }
+
+  public exportConfigJson(): string {
+    return JSON.stringify(this.config, null, 2);
+  }
+
+  public importConfigJson(rawJson: string): WheelCalibrationConfig {
+    const parsed = JSON.parse(rawJson) as Partial<WheelCalibrationConfig>;
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('Невірний формат файлу налаштувань.');
+    }
+    const merged: WheelCalibrationConfig = {
+      ...DEFAULT_WHEEL_CONFIG,
+      ...parsed,
+      buttonBindings: {
+        ...DEFAULT_BUTTON_BINDINGS,
+        ...(parsed.buttonBindings ?? {}),
+      },
+    };
+    this.saveConfig(merged);
+    return this.config;
+  }
+
   public captureRestSnapshot(gamepadIndex: number, axes: number[]): void {
     this.initialAxisRest.set(gamepadIndex, [...axes]);
   }
