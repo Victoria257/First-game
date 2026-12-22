@@ -203,6 +203,12 @@ export class DrivingEngine {
   private totalFinesUah = 0;
   private speedViolationTimer = 0;
   private oncomingViolationTimer = 0;
+  private doubleLineStraddleTimer = 0;
+  private doubleSolidCooldown = 0;
+  private wrongLaneTurnCooldown = 0;
+  private prevTrackD: number | null = null;
+  private prevTrackS: number | null = null;
+  private turnOriginD: number | null = null;
   private tailgateCooldown = 0;
   private collisionCooldown = 0;
   private speedNoticeCooldown = 0;
@@ -649,6 +655,13 @@ export class DrivingEngine {
     this.carSpeed = 0;
     this.currentS = startS;
     this.currentD = startD;
+    this.prevTrackD = null;
+    this.prevTrackS = null;
+    this.turnOriginD = null;
+    this.doubleLineStraddleTimer = 0;
+    this.doubleSolidCooldown = 0;
+    this.wrongLaneTurnCooldown = 0;
+    this.oncomingViolationTimer = 0;
     this.gearIndex = 1;
     this.prevGearIndex = 1;
     this.pdkShiftTimer = 0;
@@ -888,6 +901,9 @@ export class DrivingEngine {
     this.violationsCount = 0;
     this.score = 100;
     this.cleanStreakSec = 0;
+    this.speedViolationTimer = 0;
+    this.oncomingViolationTimer = 0;
+    this.doubleLineStraddleTimer = 0;
     this.emitNotice('Табло штрафів очищено — чистий старт', 'good');
   }
 
@@ -998,9 +1014,13 @@ export class DrivingEngine {
   private tick = (): void => {
     if (!this.running) return;
     const rawDelta = this.clock.getDelta();
-    const dt = Math.min(rawDelta, 0.05);
+    const totalDt = Math.min(rawDelta, 0.2);
+    const subSteps = Math.max(1, Math.min(6, Math.ceil(totalDt / 0.033)));
+    const subDt = totalDt / subSteps;
 
-    this.stepSimulation(dt);
+    for (let s = 0; s < subSteps; s++) {
+      this.stepSimulation(subDt);
+    }
     this.renderFrame();
 
     if (this.isSoftwareGl) {
@@ -1023,12 +1043,20 @@ export class DrivingEngine {
       const wideScreen = w >= 1200;
 
       this.mirrorFrameCounter++;
-      const renderAll = !this.isSoftwareGl;
+      const renderCenter = !this.isSoftwareGl
+        ? this.mirrorFrameCounter % 2 === 0
+        : this.mirrorFrameCounter % 3 === 0;
+      const renderLeft = !this.isSoftwareGl
+        ? this.mirrorFrameCounter % 4 === 1
+        : this.mirrorFrameCounter % 6 === 1;
+      const renderRight = !this.isSoftwareGl
+        ? this.mirrorFrameCounter % 4 === 3
+        : this.mirrorFrameCounter % 6 === 4;
 
       const eyeY = this.playerRig.cockpitEyeY ?? 1.18;
       const sideW = Math.max(1.12, this.playerRig.chassisWidth * 0.56);
 
-      if (renderAll || this.mirrorFrameCounter % 2 === 0) {
+      if (renderCenter) {
         this.mirrorCenterCam.position.set(
           this.carX - fwdX * (this.playerRig.chassisLength * 0.35),
           this.carY + eyeY + 0.38,
@@ -1044,7 +1072,7 @@ export class DrivingEngine {
         this.renderer.render(this.scene, this.mirrorCenterCam);
       }
 
-      if (wideScreen && (renderAll || this.mirrorFrameCounter % 3 === 1)) {
+      if (wideScreen && renderLeft) {
         this.mirrorLeftCam.position.set(
           this.carX - rightX * sideW - fwdX * 0.35,
           this.carY + eyeY - 0.16,
@@ -1060,7 +1088,7 @@ export class DrivingEngine {
         this.renderer.render(this.scene, this.mirrorLeftCam);
       }
 
-      if (wideScreen && (renderAll || this.mirrorFrameCounter % 3 === 2)) {
+      if (wideScreen && renderRight) {
         this.mirrorRightCam.position.set(
           this.carX + rightX * sideW - fwdX * 0.35,
           this.carY + eyeY - 0.16,
@@ -2006,6 +2034,8 @@ export class DrivingEngine {
 
     this.speedNoticeCooldown = Math.max(0, this.speedNoticeCooldown - dt);
     this.oncomingNoticeCooldown = Math.max(0, this.oncomingNoticeCooldown - dt);
+    this.doubleSolidCooldown = Math.max(0, this.doubleSolidCooldown - dt);
+    this.wrongLaneTurnCooldown = Math.max(0, this.wrongLaneTurnCooldown - dt);
     this.tailgateCooldown = Math.max(0, this.tailgateCooldown - dt);
 
     let hasActiveViolation = false;
@@ -2033,7 +2063,41 @@ export class DrivingEngine {
       this.speedViolationTimer = Math.max(0, this.speedViolationTimer - dt);
     }
 
-    // 2. Lane discipline (crossing double center line into oncoming lanes d < -0.5)
+    // 2. Crossing or riding the double solid center line (d = 0)
+    const continuousMove =
+      this.prevTrackS !== null && Math.abs(this.road.signedDeltaS(this.currentS, this.prevTrackS)) < 25;
+    const crossedDoubleSolid =
+      this.prevTrackD !== null &&
+      continuousMove &&
+      speedKmh > 8 &&
+      ((this.prevTrackD > 0.22 && this.currentD <= -0.22) ||
+        (this.prevTrackD < -0.22 && this.currentD >= 0.22));
+    if (Math.abs(this.currentD) < 0.52 && speedKmh > 10) {
+      hasActiveViolation = true;
+      this.doubleLineStraddleTimer += dt;
+    } else {
+      this.doubleLineStraddleTimer = 0;
+    }
+    if ((crossedDoubleSolid || this.doubleLineStraddleTimer > 0.35) && this.doubleSolidCooldown <= 0) {
+      hasActiveViolation = true;
+      this.doubleSolidCooldown = 5.5;
+      this.doubleLineStraddleTimer = 0;
+      this.oncomingNoticeCooldown = Math.max(this.oncomingNoticeCooldown, 2.8);
+      this.violationsCount++;
+      this.score = Math.max(0, this.score - 4);
+      this.addFine(
+        'ст. 122 ч.1 КУпАП',
+        'Перетин подвійної суцільної лінії розмітки',
+        340,
+        sample.zone,
+        speedKmh,
+      );
+      this.emitNotice('Перетин подвійної суцільної лінії! · Штраф 340 ₴', 'violation');
+    }
+    this.prevTrackD = this.currentD;
+    this.prevTrackS = this.currentS;
+
+    // 2b. Sustained driving in oncoming lanes (d < -0.5)
     if (this.currentD < -0.5 && speedKmh > 12) {
       hasActiveViolation = true;
       this.oncomingViolationTimer += dt;
@@ -2047,6 +2111,56 @@ export class DrivingEngine {
       }
     } else {
       this.oncomingViolationTimer = 0;
+    }
+
+    // 2c. Turning not from the proper outermost lane (ПДР п. 10.4)
+    if (this.carSpeed > 2.2) {
+      const carFwdX = -Math.sin(this.carHeading);
+      const carFwdZ = -Math.cos(this.carHeading);
+      const latSin = carFwdX * sample.right.x + carFwdZ * sample.right.z;
+
+      if (Math.abs(latSin) < 0.24 && this.currentD > 0.2 && this.currentD <= ROAD_HALF_WIDTH) {
+        this.turnOriginD = this.currentD;
+      } else if (this.currentD > ROAD_HALF_WIDTH + 3.0 || this.currentD < -0.5) {
+        this.turnOriginD = null;
+      } else if (this.turnOriginD !== null && this.wrongLaneTurnCooldown <= 0) {
+        const rightTurnFromInnerLane =
+          this.turnOriginD < 3.85 &&
+          (latSin > 0.5 || (this.currentD > ROAD_HALF_WIDTH - 0.35 && latSin > 0.34));
+        const leftTurnFromOuterLane = this.turnOriginD > 4.45 && latSin < -0.52;
+
+        if (rightTurnFromInnerLane) {
+          hasActiveViolation = true;
+          this.wrongLaneTurnCooldown = 5.5;
+          this.turnOriginD = null;
+          this.violationsCount++;
+          this.score = Math.max(0, this.score - 5);
+          this.addFine(
+            'ст. 122 ч.2 КУпАП',
+            'Поворот праворуч не з крайньої правої смуги',
+            510,
+            sample.zone,
+            speedKmh,
+          );
+          this.emitNotice('Поворот праворуч не з крайньої смуги! · Штраф 510 ₴', 'violation');
+        } else if (leftTurnFromOuterLane) {
+          hasActiveViolation = true;
+          this.wrongLaneTurnCooldown = 5.5;
+          this.turnOriginD = null;
+          this.violationsCount++;
+          this.score = Math.max(0, this.score - 5);
+          this.addFine(
+            'ст. 122 ч.2 КУпАП',
+            'Поворот ліворуч (розворот) не з крайньої лівої смуги',
+            510,
+            sample.zone,
+            speedKmh,
+          );
+          this.emitNotice('Поворот ліворуч не з крайньої смуги! · Штраф 510 ₴', 'violation');
+        }
+      }
+    } else {
+      this.turnOriginD = null;
     }
 
     // 3. Traffic Light red light violation & clean stop reward

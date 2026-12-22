@@ -116,6 +116,13 @@ export function inferPedalCalibration(
 interface HIDReportItemLike {
   reportSize?: number;
   reportCount?: number;
+  logicalMinimum?: number;
+  logicalMaximum?: number;
+  isConstant?: boolean;
+  isArray?: boolean;
+  usages?: number[];
+  usageMinimum?: number;
+  usageMaximum?: number;
 }
 
 interface HIDReportInfoLike {
@@ -126,8 +133,14 @@ interface HIDReportInfoLike {
 interface HIDCollectionInfoLike {
   usagePage?: number;
   usage?: number;
+  inputReports?: HIDReportInfoLike[];
   outputReports?: HIDReportInfoLike[];
   featureReports?: HIDReportInfoLike[];
+}
+
+interface HIDInputReportEventLike {
+  reportId: number;
+  data: DataView;
 }
 
 interface HIDDeviceLike {
@@ -139,12 +152,14 @@ interface HIDDeviceLike {
   open(): Promise<void>;
   close(): Promise<void>;
   sendReport(reportId: number, data: BufferSource): Promise<void>;
+  addEventListener?(type: string, listener: (e: HIDInputReportEventLike) => void): void;
+  removeEventListener?(type: string, listener: (e: HIDInputReportEventLike) => void): void;
 }
 
 interface NavigatorWithHID extends Navigator {
   hid?: {
     requestDevice(options: {
-      filters: Array<{ vendorId?: number; productId?: number; usagePage?: number }>;
+      filters: Array<{ vendorId?: number; productId?: number; usagePage?: number; usage?: number }>;
     }): Promise<HIDDeviceLike[]>;
     getDevices(): Promise<HIDDeviceLike[]>;
   };
@@ -156,12 +171,63 @@ export interface ForceFeedbackResult {
   message: string;
 }
 
+export interface GamepadDiagnostics {
+  apiSupported: boolean;
+  blockedByPolicy: boolean;
+  inIframe: boolean;
+  gamepadCount: number;
+  webHidSupported: boolean;
+  webHidConnected: boolean;
+  webHidName: string | null;
+  webHidReceivingInput: boolean;
+  webHidAxesCount: number;
+  lastError: string | null;
+}
+
+interface HidDecodedField {
+  kind: 'axis' | 'hat' | 'button';
+  bitOffset: number;
+  bitSize: number;
+  signed: boolean;
+  logicalMin: number;
+  logicalMax: number;
+  orderKey: number;
+}
+
+function readHidBits(data: DataView, bitOffset: number, bitSize: number, signed: boolean): number {
+  let val = 0;
+  for (let i = 0; i < bitSize; i++) {
+    const bitPos = bitOffset + i;
+    const byteIdx = bitPos >> 3;
+    if (byteIdx >= data.byteLength) break;
+    const bitInByte = bitPos & 7;
+    if ((data.getUint8(byteIdx) >> bitInByte) & 1) {
+      val |= 1 << i;
+    }
+  }
+  if (signed && bitSize > 0 && bitSize < 32) {
+    const signBit = 1 << (bitSize - 1);
+    if (val & signBit) {
+      val -= 1 << bitSize;
+    }
+  } else if (!signed && bitSize === 32) {
+    val = val >>> 0;
+  }
+  return val;
+}
+
 export class InputManager {
   public config: WheelCalibrationConfig;
   private keys = new Set<string>();
   private prevGamepadButtons: boolean[] = [];
   private initialAxisRest = new Map<number, number[]>();
   private hidDevice: HIDDeviceLike | null = null;
+  private hidSnapshot: RawGamepadSnapshot | null = null;
+  private hidLastInputAt = 0;
+  private hidReportMap = new Map<number, HidDecodedField[]>();
+  private onHidInputReportBound: ((e: HIDInputReportEventLike) => void) | null = null;
+  private gamepadBlockedByPolicy = false;
+  private lastGamepadError: string | null = null;
   private mouseSteerNormalized = 0;
   private keySteerSmooth = 0;
   private keyThrottleSmooth = 0;
@@ -200,6 +266,7 @@ export class InputManager {
     window.addEventListener('keyup', this.onKeyUpBound);
     window.addEventListener('mousemove', this.onMouseMoveBound);
     window.addEventListener('blur', this.onBlurBound);
+    void this.tryAutoAttachWebHid();
   }
 
   private loadConfig(): WheelCalibrationConfig {
@@ -377,49 +444,276 @@ export class InputManager {
     this.mouseSteerNormalized = Math.max(-1, Math.min(1, norm));
   }
 
-  public getConnectedGamepads(): RawGamepadSnapshot[] {
-    if (!navigator.getGamepads) return [];
-    const pads = navigator.getGamepads();
-    const list: RawGamepadSnapshot[] = [];
-    for (let i = 0; i < pads.length; i++) {
-      const gp = pads[i];
-      if (!gp || !gp.connected) continue;
-      const axesArr = Array.from(gp.axes);
-      if (!this.initialAxisRest.has(gp.index)) {
-        this.initialAxisRest.set(gp.index, [...axesArr]);
+  public getGamepadDiagnostics(): GamepadDiagnostics {
+    let rawCount = 0;
+    const apiSupported = typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function';
+    if (apiSupported) {
+      try {
+        const pads = navigator.getGamepads();
+        for (let i = 0; i < pads.length; i++) {
+          if (pads[i]?.connected) rawCount++;
+        }
+        this.gamepadBlockedByPolicy = false;
+        this.lastGamepadError = null;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastGamepadError = msg;
+        if (/policy|permission|security/i.test(msg)) {
+          this.gamepadBlockedByPolicy = true;
+        }
       }
+    }
+
+    let inIframe = false;
+    try {
+      inIframe = window.self !== window.top;
+    } catch {
+      inIframe = true;
+    }
+
+    const receiving =
+      this.hidSnapshot !== null && Date.now() - this.hidLastInputAt < 30000;
+
+    return {
+      apiSupported,
+      blockedByPolicy: this.gamepadBlockedByPolicy,
+      inIframe,
+      gamepadCount: rawCount,
+      webHidSupported: this.isWebHidSupported(),
+      webHidConnected: this.hidDevice !== null,
+      webHidName: this.getWebHidDeviceName(),
+      webHidReceivingInput: receiving,
+      webHidAxesCount: this.hidSnapshot?.axes.length ?? 0,
+      lastError: this.lastGamepadError,
+    };
+  }
+
+  private buildHidReportMap(dev: HIDDeviceLike): void {
+    this.hidReportMap.clear();
+    const collections = dev.collections ?? [];
+
+    for (const col of collections) {
+      for (const rep of col.inputReports ?? []) {
+        const rid = rep.reportId ?? 0;
+        if (this.hidReportMap.has(rid)) continue;
+        const fields: HidDecodedField[] = [];
+        let bitOffset = 0;
+
+        for (const item of rep.items ?? []) {
+          const size = Math.max(1, item.reportSize ?? 8);
+          const count = Math.max(1, item.reportCount ?? 1);
+          const lMin = item.logicalMinimum ?? 0;
+          const lMax = item.logicalMaximum ?? (size >= 16 ? 65535 : 255);
+          const signed = lMin < 0;
+
+          if (item.isConstant) {
+            bitOffset += size * count;
+            continue;
+          }
+
+          for (let c = 0; c < count; c++) {
+            let fullUsage = 0;
+            if (item.usages && item.usages.length > 0) {
+              fullUsage = item.usages[Math.min(c, item.usages.length - 1)] ?? 0;
+            } else if (item.usageMinimum !== undefined) {
+              fullUsage = item.usageMinimum + c;
+            }
+
+            const usagePage = (fullUsage >>> 16) & 0xffff;
+            const usageId = fullUsage & 0xffff;
+
+            if (usagePage === 0x09 || (size === 1 && lMax <= 1)) {
+              fields.push({
+                kind: 'button',
+                bitOffset,
+                bitSize: size,
+                signed: false,
+                logicalMin: lMin,
+                logicalMax: lMax,
+                orderKey: usageId || fields.length,
+              });
+            } else if (usagePage === 0x01 && usageId === 0x39) {
+              fields.push({
+                kind: 'hat',
+                bitOffset,
+                bitSize: size,
+                signed,
+                logicalMin: lMin,
+                logicalMax: lMax,
+                orderKey: 999,
+              });
+            } else if (
+              size >= 8 &&
+              (usagePage === 0x01 || usagePage === 0x02 || usagePage === 0)
+            ) {
+              fields.push({
+                kind: 'axis',
+                bitOffset,
+                bitSize: size,
+                signed,
+                logicalMin: lMin,
+                logicalMax: lMax,
+                orderKey: usageId || bitOffset,
+              });
+            }
+
+            bitOffset += size;
+          }
+        }
+
+        if (fields.length > 0) {
+          this.hidReportMap.set(rid, fields);
+        }
+      }
+    }
+  }
+
+  private handleHidInputReport(e: HIDInputReportEventLike): void {
+    const devName = this.getWebHidDeviceName() ?? 'USB Wheel';
+    const fields = this.hidReportMap.get(e.reportId) ?? this.hidReportMap.get(0);
+    const axes: number[] = [];
+    const buttons: boolean[] = [];
+
+    if (fields && fields.length > 0) {
+      for (const f of fields) {
+        const raw = readHidBits(e.data, f.bitOffset, f.bitSize, f.signed);
+        if (f.kind === 'button') {
+          buttons.push(raw > 0);
+        } else if (f.kind === 'hat') {
+          axes.push(1.3);
+        } else {
+          const span = Math.max(1, f.logicalMax - f.logicalMin);
+          const norm = ((raw - f.logicalMin) / span) * 2 - 1;
+          axes.push(Math.max(-1, Math.min(1, norm)));
+        }
+      }
+    } else if (e.data.byteLength >= 4) {
+      // Fallback for vendor-specific wheel reports without standard desktop descriptor items
+      const pairCount = Math.min(8, Math.floor(e.data.byteLength / 2));
+      for (let i = 0; i < pairCount; i++) {
+        const u16 = e.data.getUint16(i * 2, true);
+        axes.push((u16 / 65535) * 2 - 1);
+      }
+    }
+
+    if (axes.length === 0 && buttons.length === 0) return;
+
+    this.hidLastInputAt = Date.now();
+    this.hidSnapshot = {
+      index: 99,
+      id: `[WebHID] ${devName}`,
+      axes,
+      buttons,
+    };
+    if (!this.initialAxisRest.has(99)) {
+      this.initialAxisRest.set(99, [...axes]);
+    }
+  }
+
+  private async attachHidDevice(dev: HIDDeviceLike): Promise<void> {
+    if (this.hidDevice && this.onHidInputReportBound && this.hidDevice !== dev) {
+      this.hidDevice.removeEventListener?.('inputreport', this.onHidInputReportBound);
+    }
+
+    if (!dev.opened) {
+      await dev.open();
+    }
+    this.hidDevice = dev;
+    this.buildHidReportMap(dev);
+
+    if (this.onHidInputReportBound) {
+      dev.removeEventListener?.('inputreport', this.onHidInputReportBound);
+    }
+    this.onHidInputReportBound = (ev: HIDInputReportEventLike) => {
+      this.handleHidInputReport(ev);
+    };
+    dev.addEventListener?.('inputreport', this.onHidInputReportBound);
+  }
+
+  private async tryAutoAttachWebHid(): Promise<void> {
+    const nav = navigator as NavigatorWithHID;
+    if (!nav.hid?.getDevices) return;
+    try {
+      const granted = await nav.hid.getDevices();
+      const preferred =
+        granted.find((d) => d.vendorId === 0x044f || d.vendorId === 0x046d || d.vendorId === 0x0eb7) ??
+        granted[0];
+      if (preferred) {
+        await this.attachHidDevice(preferred);
+      }
+    } catch {
+      // Ignore silent auto-reconnect errors
+    }
+  }
+
+  public getConnectedGamepads(): RawGamepadSnapshot[] {
+    const list: RawGamepadSnapshot[] = [];
+    if (navigator.getGamepads) {
+      try {
+        const pads = navigator.getGamepads();
+        this.gamepadBlockedByPolicy = false;
+        this.lastGamepadError = null;
+        for (let i = 0; i < pads.length; i++) {
+          const gp = pads[i];
+          if (!gp || !gp.connected) continue;
+          const axesArr = Array.from(gp.axes);
+          if (!this.initialAxisRest.has(gp.index)) {
+            this.initialAxisRest.set(gp.index, [...axesArr]);
+          }
+          list.push({
+            index: gp.index,
+            id: gp.id,
+            axes: axesArr,
+            buttons: gp.buttons.map((b) => b.pressed || b.value > 0.5),
+          });
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        this.lastGamepadError = msg;
+        if (/policy|permission|security/i.test(msg)) {
+          this.gamepadBlockedByPolicy = true;
+        }
+      }
+    }
+
+    if (this.hidSnapshot && (list.length === 0 || Date.now() - this.hidLastInputAt < 30000)) {
       list.push({
-        index: gp.index,
-        id: gp.id,
-        axes: axesArr,
-        buttons: gp.buttons.map((b) => b.pressed || b.value > 0.5),
+        index: this.hidSnapshot.index,
+        id: this.hidSnapshot.id,
+        axes: [...this.hidSnapshot.axes],
+        buttons: [...this.hidSnapshot.buttons],
       });
     }
+
     return list;
   }
 
   private pickActiveGamepadRaw(): Gamepad | null {
     if (!this.config.enabled || !navigator.getGamepads) return null;
-    const pads = navigator.getGamepads();
-    if (this.config.preferredGamepadIndex !== null) {
-      const p = pads[this.config.preferredGamepadIndex];
-      if (p && p.connected) return p;
-    }
-    for (let i = 0; i < pads.length; i++) {
-      const p = pads[i];
-      if (
-        p &&
-        p.connected &&
-        /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|tmx|t128|driving|sim|b696/i.test(
-          p.id,
-        )
-      ) {
-        return p;
+    try {
+      const pads = navigator.getGamepads();
+      if (this.config.preferredGamepadIndex !== null) {
+        const p = pads[this.config.preferredGamepadIndex];
+        if (p && p.connected) return p;
       }
-    }
-    for (let i = 0; i < pads.length; i++) {
-      const p = pads[i];
-      if (p && p.connected) return p;
+      for (let i = 0; i < pads.length; i++) {
+        const p = pads[i];
+        if (
+          p &&
+          p.connected &&
+          /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|tmx|t128|t248|driving|sim|b696/i.test(
+            p.id,
+          )
+        ) {
+          return p;
+        }
+      }
+      for (let i = 0; i < pads.length; i++) {
+        const p = pads[i];
+        if (p && p.connected) return p;
+      }
+    } catch {
+      // Ignore policy blocks
     }
     return null;
   }
@@ -464,6 +758,12 @@ export class InputManager {
           { vendorId: 0x044f, productId: 0xb696 }, // Thrustmaster T248
           { vendorId: 0x044f }, // Thrustmaster wheels
           { vendorId: 0x046d }, // Logitech wheels
+          { vendorId: 0x0eb7 }, // Fanatec wheels
+          { vendorId: 0x346e }, // Moza wheels
+          { vendorId: 0x11ff }, // PXN wheels
+          { usagePage: 0x01, usage: 0x04 }, // Generic HID Joystick / Racing Wheel
+          { usagePage: 0x01, usage: 0x05 }, // Generic HID Gamepad
+          { usagePage: 0x01, usage: 0x08 }, // Multi-axis Controller
           { usagePage: 0x0f }, // USB HID Physical Interface Device (PID FFB)
         ],
       });
@@ -477,22 +777,28 @@ export class InputManager {
         };
       }
 
-      if (!dev.opened) {
-        await dev.open();
-      }
-      this.hidDevice = dev;
+      await this.attachHidDevice(dev);
 
       const collections = dev.collections ?? [];
       const hasPid = collections.some((c) => c.usagePage === 0x0f);
       const outReports = collections.flatMap((c) => c.outputReports ?? []);
+      const inReports = collections.flatMap((c) => c.inputReports ?? []);
       const hasTm60 = outReports.some((r) => r.reportId === 0x60);
       const devName = this.getWebHidDeviceName();
+
+      if (inReports.length > 0) {
+        return {
+          ok: true,
+          deviceName: devName,
+          message: `Підключено ${devName} через прямий USB (WebHID). Покрутіть руль або натисніть педаль — осі мають з’явитися автоматично.`,
+        };
+      }
 
       if (outReports.length === 0) {
         return {
           ok: true,
           deviceName: devName,
-          message: `Підключено ${devName}, але Windows не відкрив жодного вихідного FFB-каналу для браузера (DirectInput-драйвер Thrustmaster працює лише в нативних ПК-іграх).`,
+          message: `Підключено ${devName}, але Windows не відкрив вихідних каналів для браузера.`,
         };
       }
 
@@ -508,7 +814,7 @@ export class InputManager {
       return {
         ok: true,
         deviceName: devName,
-        message: `Підключено ${devName} (звіти ${ids}), але без каналу моторів (HID PID / 0x60). Драйвер Thrustmaster на Windows блокує FFB у браузері — у звичайних ПК-іграх використовується DirectInput.`,
+        message: `Підключено ${devName} (звіти ${ids}). Якщо осі ще не з’явилися, натисніть кнопку на рулі або перевірте драйвер Windows.`,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -757,7 +1063,7 @@ export class InputManager {
       if (preferred) return preferred;
     }
     const wheel = list.find((g) =>
-      /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|tmx|t128|driving|sim|b696/i.test(
+      /wheel|logitech|g29|g920|g923|thrustmaster|fanatec|t150|t300|tmx|t128|t248|driving|sim|b696|webhid/i.test(
         g.id,
       ),
     );
@@ -1064,5 +1370,8 @@ export class InputManager {
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('mousemove', this.onMouseMoveBound);
     window.removeEventListener('blur', this.onBlurBound);
+    if (this.hidDevice && this.onHidInputReportBound) {
+      this.hidDevice.removeEventListener?.('inputreport', this.onHidInputReportBound);
+    }
   }
 }

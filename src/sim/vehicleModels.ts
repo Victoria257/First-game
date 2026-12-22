@@ -563,6 +563,65 @@ function createLoftedBodyGeometry(
   archRadius: number,
   totalLength: number,
 ): THREE.BufferGeometry {
+  // Resample extra stations around front & rear wheel arches so lower side panels
+  // remain full-height between axles and trace crisp circular wheel-arch cutouts.
+  const zSet = new Set<number>();
+  for (const st of stations) zSet.add(st.z);
+  const zMin = stations[0].z;
+  const zMax = stations[stations.length - 1].z;
+  const archOffsets = [
+    -archRadius - 0.05,
+    -archRadius * 0.99,
+    -archRadius * 0.85,
+    -archRadius * 0.55,
+    0,
+    archRadius * 0.55,
+    archRadius * 0.85,
+    archRadius * 0.99,
+    archRadius + 0.05,
+  ];
+  for (const centerZ of [frontAxleZ, rearAxleZ]) {
+    for (const off of archOffsets) {
+      const z = centerZ + off;
+      if (z > zMin + 0.04 && z < zMax - 0.04) {
+        zSet.add(z);
+      }
+    }
+  }
+  const sortedZs = Array.from(zSet).sort((a, b) => a - b);
+  const dedupZs: number[] = [];
+  for (const z of sortedZs) {
+    if (dedupZs.length === 0 || z - dedupZs[dedupZs.length - 1] > 0.025) {
+      dedupZs.push(z);
+    }
+  }
+  if (dedupZs[dedupZs.length - 1] !== zMax) {
+    dedupZs[dedupZs.length - 1] = zMax;
+  }
+
+  const denseStations: LoftStation[] = dedupZs.map((z) => {
+    let hi = stations.findIndex((st) => st.z >= z);
+    if (hi <= 0) return stations[0];
+    if (hi >= stations.length) return stations[stations.length - 1];
+    const a = stations[hi - 1];
+    const b = stations[hi];
+    const span = Math.max(1e-5, b.z - a.z);
+    const t = THREE.MathUtils.clamp((z - a.z) / span, 0, 1);
+    return {
+      z,
+      halfWBottom: THREE.MathUtils.lerp(a.halfWBottom, b.halfWBottom, t),
+      halfWMid: THREE.MathUtils.lerp(a.halfWMid, b.halfWMid, t),
+      halfWBelt: THREE.MathUtils.lerp(a.halfWBelt, b.halfWBelt, t),
+      halfWCabin: THREE.MathUtils.lerp(a.halfWCabin, b.halfWCabin, t),
+      yBottom: THREE.MathUtils.lerp(a.yBottom, b.yBottom, t),
+      yMid: THREE.MathUtils.lerp(a.yMid, b.yMid, t),
+      yBelt: THREE.MathUtils.lerp(a.yBelt, b.yBelt, t),
+      yCrownCenter: THREE.MathUtils.lerp(a.yCrownCenter, b.yCrownCenter, t),
+      yFenderCrest: THREE.MathUtils.lerp(a.yFenderCrest, b.yFenderCrest, t),
+      flareOut: THREE.MathUtils.lerp(a.flareOut, b.flareOut, t),
+    };
+  });
+
   // Cross-section ring has 15 points from Right Bottom -> Right Top -> Center Top -> Left Top -> Left Bottom
   const ringPts = 15;
   const positions: number[] = [];
@@ -587,8 +646,8 @@ function createLoftedBodyGeometry(
     return { lift, flare };
   };
 
-  for (let s = 0; s < stations.length; s++) {
-    const st = stations[s];
+  for (let s = 0; s < denseStations.length; s++) {
+    const st = denseStations[s];
     const { lift, flare } = getArchLift(st.z);
     const skirtY = Math.min(st.yBelt - 0.08, st.yBottom + lift * 0.94);
     const midY = Math.max(skirtY + 0.04, st.yMid + lift * 0.36);
@@ -625,7 +684,7 @@ function createLoftedBodyGeometry(
     }
   }
 
-  for (let s = 0; s < stations.length - 1; s++) {
+  for (let s = 0; s < denseStations.length - 1; s++) {
     const rowA = s * ringPts;
     const rowB = (s + 1) * ringPts;
     for (let p = 0; p < ringPts - 1; p++) {
@@ -633,34 +692,35 @@ function createLoftedBodyGeometry(
       const b = rowA + p + 1;
       const c = rowB + p;
       const d = rowB + p + 1;
-      indices.push(a, c, b, b, c, d);
+      // Outward-facing CCW winding: (b - a) x (c - a) points outward (+X on right, +Y on top, -X on left)
+      indices.push(a, b, c, b, d, c);
     }
-    // Bottom undertray quad
+    // Bottom undertray quad (normal points -Y downward)
     const b0 = rowA + (ringPts - 1);
     const b1 = rowA;
     const b2 = rowB + (ringPts - 1);
     const b3 = rowB;
-    indices.push(b0, b2, b1, b1, b2, b3);
+    indices.push(b0, b1, b2, b1, b3, b2);
   }
 
-  // Front & rear end caps
+  // Front & rear end caps (outward normals: -Z at front, +Z at rear)
   const frontCenterIdx = positions.length / 3;
-  const fSt = stations[0];
+  const fSt = denseStations[0];
   positions.push(0, (fSt.yBottom + fSt.yCrownCenter) * 0.5, fSt.z - 0.025);
   uvs.push(0.5, 0);
   for (let p = 0; p < ringPts; p++) {
     const next = (p + 1) % ringPts;
-    indices.push(frontCenterIdx, p, next);
+    indices.push(frontCenterIdx, next, p);
   }
 
   const rearCenterIdx = positions.length / 3;
-  const rSt = stations[stations.length - 1];
-  const rBase = (stations.length - 1) * ringPts;
+  const rSt = denseStations[denseStations.length - 1];
+  const rBase = (denseStations.length - 1) * ringPts;
   positions.push(0, (rSt.yBottom + rSt.yCrownCenter) * 0.5, rSt.z + 0.02);
   uvs.push(0.5, 1);
   for (let p = 0; p < ringPts; p++) {
     const next = (p + 1) % ringPts;
-    indices.push(rearCenterIdx, rBase + next, rBase + p);
+    indices.push(rearCenterIdx, rBase + p, rBase + next);
   }
 
   const geo = new THREE.BufferGeometry();
@@ -706,7 +766,7 @@ function createLoftedCanopyGeometry(
       const b = rowA + p + 1;
       const c = rowB + p;
       const d = rowB + p + 1;
-      indices.push(a, c, b, b, c, d);
+      indices.push(a, b, c, b, d, c);
     }
   }
 
@@ -724,7 +784,7 @@ function addWheelWellLiners(
   axleZ: number,
   wheelRadius: number,
   wheelWidth: number,
-  linerMat: THREE.Material,
+  _linerMat: THREE.Material,
 ): void {
   const archR = wheelRadius + 0.075;
   const linerGeo = new THREE.CylinderGeometry(
@@ -737,12 +797,19 @@ function addWheelWellLiners(
     0,
     Math.PI,
   );
+  // rotateZ(PI/2) aligns cylinder along X axis with semi-circle arching over +Y
   linerGeo.rotateZ(Math.PI / 2);
-  linerGeo.rotateX(-Math.PI / 2);
+
+  const wellMat = new THREE.MeshStandardMaterial({
+    color: 0x0f1014,
+    roughness: 0.9,
+    metalness: 0.05,
+    side: THREE.DoubleSide,
+  });
 
   for (const sx of [-axleX * 0.94, axleX * 0.94]) {
     for (const sz of [-axleZ, axleZ]) {
-      const liner = new THREE.Mesh(linerGeo, linerMat);
+      const liner = new THREE.Mesh(linerGeo, wellMat);
       liner.position.set(sx, wheelRadius + 0.01, sz);
       parent.add(liner);
     }
@@ -2462,6 +2529,24 @@ export function createTrafficVehicle(
     );
     roofSkin.position.set(0, roofTopY - 0.01, (canopyZ0 + canopyZ1) * 0.5);
     root.add(roofSkin);
+
+    // Side B-pillars and C-pillars for clean side silhouette on traffic vehicles
+    const pillarH = Math.max(0.32, roofTopY - beltY);
+    const bPillarGeo = new THREE.BoxGeometry(0.04, pillarH, 0.09);
+    for (const sx of [-halfW * 0.69, halfW * 0.69]) {
+      const bp = new THREE.Mesh(bPillarGeo, trimMat);
+      bp.position.set(sx, (beltY + roofTopY) * 0.5, (canopyZ0 + canopyZ1) * 0.48);
+      bp.rotation.z = sx < 0 ? -0.22 : 0.22;
+      root.add(bp);
+    }
+    const cPillarGeo = new THREE.BoxGeometry(0.06, pillarH * 1.05, 0.18);
+    for (const sx of [-halfW * 0.69, halfW * 0.69]) {
+      const cp = new THREE.Mesh(cPillarGeo, paintMat);
+      cp.position.set(sx, (beltY + roofTopY) * 0.5, canopyZ1 - 0.24);
+      cp.rotation.x = kind === 'van' || kind === 'suv' || kind === 'hatchback' ? -0.26 : -0.52;
+      cp.rotation.z = sx < 0 ? -0.2 : 0.2;
+      root.add(cp);
+    }
 
     const grille = new THREE.Mesh(
       new THREE.BoxGeometry(0.92, 0.18, 0.06),

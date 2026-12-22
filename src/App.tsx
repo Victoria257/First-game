@@ -103,9 +103,9 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   isDrifting: false,
   assetId: 'VE-911-992.2',
   distanceKm: 0,
-  trackLengthKm: 2.68,
+  trackLengthKm: 2.74,
   lapDrivenKm: 0,
-  remainingKm: 2.68,
+  remainingKm: 2.74,
   score: 100,
   violationsCount: 0,
   cleanStreakSec: 0,
@@ -902,9 +902,13 @@ export default function App() {
             </h1>
 
             <p className="mt-3 text-sm leading-relaxed text-zinc-300">
-              Широка 4-смугова траса з міською вулицею (будинок із заїздом у гараж, паркувальні
-              місця, ТРЦ «АВТОМОЛ» з парковкою, світлофори) та заміською ділянкою (звуження з 2
-              смуг в 1 і залізничний переїзд зі шлагбаумом і потягом).
+              Кільцева 4-смугова траса завдовжки{' '}
+              <strong className="text-amber-300">
+                {telemetry.trackLengthKm.toFixed(2)} км
+              </strong>{' '}
+              (~1 хв 22 с на 120 км/год): міська вулиця (будинок із гаражем, парковки, ТРЦ
+              «АВТОМОЛ», світлофори) та заміська ділянка (дорожні роботи зі звуженням з 2 смуг в 1
+              і залізничний переїзд зі шлагбаумом).
             </p>
 
             <div className="mt-5 rounded-xl border border-white/10 bg-zinc-900/90 px-4 py-3 text-xs text-zinc-300">

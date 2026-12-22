@@ -37,6 +37,7 @@ export interface RoadSignPlacement {
     | 'cityExit'
     | 'railway'
     | 'narrowRight'
+    | 'roadworks'
     | 'parking';
   facingOpposite?: boolean;
 }
@@ -234,13 +235,13 @@ export class RoadNetwork {
         id: 'street_parking',
         label: 'Міська парковка біля дороги',
         centerS: streetParkS,
-        sMin: this.wrapS(streetParkS - 18),
-        sMax: this.wrapS(streetParkS + 18),
-        dMax: 15.6,
-        parkCheckSMin: this.wrapS(streetParkS - 14),
-        parkCheckSMax: this.wrapS(streetParkS + 14),
-        parkCheckDMin: 9.2,
-        parkCheckDMax: 15.0,
+        sMin: this.wrapS(streetParkS - 17),
+        sMax: this.wrapS(streetParkS + 17),
+        dMax: 12.1,
+        parkCheckSMin: this.wrapS(streetParkS - 14.5),
+        parkCheckSMax: this.wrapS(streetParkS + 14.5),
+        parkCheckDMin: 8.6,
+        parkCheckDMax: 11.7,
         mapX: streetParkMapPos.x,
         mapZ: streetParkMapPos.z,
         shortTag: 'P',
@@ -252,10 +253,10 @@ export class RoadNetwork {
         sMin: this.wrapS(mallS - 38),
         sMax: this.wrapS(mallS + 38),
         dMax: 39.5,
-        parkCheckSMin: this.wrapS(mallS - 32),
-        parkCheckSMax: this.wrapS(mallS + 32),
-        parkCheckDMin: 14.5,
-        parkCheckDMax: 36.5,
+        parkCheckSMin: this.wrapS(mallS - 27),
+        parkCheckSMax: this.wrapS(mallS + 27),
+        parkCheckDMin: 13.0,
+        parkCheckDMax: 34.5,
         mapX: mallMapPos.x,
         mapZ: mallMapPos.z,
         shortTag: 'ТЦ',
@@ -306,15 +307,18 @@ export class RoadNetwork {
       { s: this.wrapS(inter2S - 45), d: signDist, type: 'trafficLight' },
       // Mid-city crosswalk warning
       { s: this.wrapS(midCrossS - 28), d: signDist, type: 'crosswalk' },
-      // Narrowing zone warning & speed advisory
+      // Roadworks + Narrowing zone warning & speed advisory before traffic cones
+      { s: this.wrapS(nStart - 68), d: signDist, type: 'roadworks' },
       { s: this.wrapS(nStart - 45), d: signDist, type: 'narrowRight' },
       { s: this.wrapS(nStart - 22), d: signDist, type: 'limit70' },
       { s: this.wrapS(this.narrowingZone.endS + 20), d: signDist, type: 'limit90' },
       // Railway crossing warning signs (both approaches)
       { s: this.wrapS(railS - 65), d: signDist, type: 'railway' },
       { s: this.wrapS(railS + 65), d: -signDist, type: 'railway', facingOpposite: true },
-      // Opposing narrowing & city signs
+      // Opposing roadworks, narrowing & city signs
+      { s: this.wrapS(this.narrowingZone.endS + 68), d: -signDist, type: 'roadworks', facingOpposite: true },
       { s: this.wrapS(this.narrowingZone.endS + 45), d: -signDist, type: 'narrowRight', facingOpposite: true },
+      { s: this.wrapS(this.narrowingZone.endS + 22), d: -signDist, type: 'limit70', facingOpposite: true },
       { s: this.wrapS(this.cityEndS - 10), d: -signDist, type: 'cityEnter', facingOpposite: true },
       { s: this.wrapS(this.cityEndS - 18), d: -signDist, type: 'limit50', facingOpposite: true },
       { s: this.wrapS(this.cityStartS + 4), d: -signDist, type: 'cityExit', facingOpposite: true },

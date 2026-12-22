@@ -27,6 +27,7 @@ import {
 import {
   inferPedalCalibration,
   WHEEL_COMMAND_OPTIONS,
+  type GamepadDiagnostics,
   type InputManager,
 } from '../sim/inputManager';
 import {
@@ -130,6 +131,9 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   const [showAssetJson, setShowAssetJson] = useState(false);
   const [copiedAssetJson, setCopiedAssetJson] = useState(false);
   const [configNotice, setConfigNotice] = useState<string | null>(null);
+  const [diagnostics, setDiagnostics] = useState<GamepadDiagnostics>(() =>
+    inputManager.getGamepadDiagnostics(),
+  );
 
   const activityRef = useRef<Record<number, AxisActivityInfo>>({});
   const prevButtonsRef = useRef<boolean[]>([]);
@@ -158,6 +162,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
     const scanNow = () => {
       const list = inputManager.getConnectedGamepads();
       setGamepads(list);
+      setDiagnostics(inputManager.getGamepadDiagnostics());
       return list;
     };
 
@@ -491,8 +496,29 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                     <div className="mt-1 text-sm font-semibold text-white">
                       {activeGp
                         ? activeGp.id
-                        : 'Руль не знайдено — натисніть будь-яку кнопку на рулі або покрутіть його'}
+                        : diagnostics.blockedByPolicy
+                          ? 'Доступ Gamepad API заблоковано політикою вікна — підключіть руль по USB (WebHID) або відкрийте в окремій вкладці'
+                          : diagnostics.webHidConnected && !diagnostics.webHidReceivingInput
+                            ? `WebHID підключено (${diagnostics.webHidName}) — покрутіть руль або натисніть педаль/кнопку`
+                            : 'Руль не знайдено — натисніть будь-яку кнопку на рулі або покрутіть його'}
                     </div>
+                    {!activeGp && (
+                      <div className="mt-1 text-[11px] text-zinc-400">
+                        Gamepad API:{' '}
+                        {diagnostics.blockedByPolicy
+                          ? 'заблоковано у вбудованому вікні'
+                          : diagnostics.apiSupported
+                            ? `${diagnostics.gamepadCount} пристроїв у браузері`
+                            : 'не підтримується'}
+                        {' · '}
+                        WebHID:{' '}
+                        {diagnostics.webHidConnected
+                          ? `${diagnostics.webHidName} (${diagnostics.webHidReceivingInput ? 'сигнал є' : 'очікування сигналу'})`
+                          : diagnostics.webHidSupported
+                            ? 'готовий до прямого USB-підключення'
+                            : 'недоступний'}
+                      </div>
+                    )}
                   </div>
 
                   {gamepads.length > 1 && (
@@ -567,8 +593,8 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   <div className="max-w-xl text-xs leading-relaxed text-zinc-400">
                     {ffbStatus ??
                       (hidName
-                        ? `WebHID підключено (${hidName}). Натисніть «Перевірити віддачу руля», щоб перевірити імпульс.`
-                        : 'Для рулів Thrustmaster T248 у браузері потрібне WebHID-підключення (звичайні ПК-ігри використовують DirectInput).')}
+                        ? `WebHID підключено (${hidName}). Якщо стандартний руль не знаходиться, WebHID також читає руль і педалі напряму по USB.`
+                        : 'Якщо на ноутбуці руль не визначається автоматично, натисніть «Підключити руль (WebHID / USB)» — це зчитує кермо й педалі напряму по USB.')}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {inputManager.isWebHidSupported() && (
@@ -578,12 +604,14 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                           const res = await inputManager.connectWebHidFfb();
                           setHidName(res.deviceName);
                           setFfbStatus(res.message);
+                          setDiagnostics(inputManager.getGamepadDiagnostics());
+                          setGamepads(inputManager.getConnectedGamepads());
                         }}
                         className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-400/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-400/25 transition-colors"
                       >
                         <Usb className="h-3.5 w-3.5" />
                         <span>
-                          {hidName ? `WebHID: ${hidName.slice(0, 20)}` : 'Підключити руль (WebHID / T248)'}
+                          {hidName ? `WebHID: ${hidName.slice(0, 20)}` : 'Підключити руль (WebHID / USB)'}
                         </span>
                       </button>
                     )}
@@ -718,22 +746,26 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                 {!activeGp && (
                   <div className="mb-3 rounded-xl border border-amber-400/25 bg-amber-400/10 px-3.5 py-2.5 text-xs leading-relaxed text-amber-100">
                     <div className="font-semibold text-amber-300">
-                      На новому комп’ютері руль може не з’явитися автоматично:
+                      Чому на ноутбуці пише «Руль не знайдено» і як підключити:
                     </div>
                     <ul className="mt-1 list-disc pl-4 space-y-0.5 text-zinc-200">
                       <li>
-                        Натисніть будь-яку кнопку на рулі або витисніть педаль — браузер Chrome/Edge
-                        активує Gamepad API лише після першого сигналу.
+                        <span className="font-semibold">Живлення 220В і прямий USB:</span>{' '}
+                        підключіть блок живлення руля в розетку (без нього рулі Thrustmaster /
+                        Logitech не ініціалізуються) і вставляйте USB напряму в порт ноутбука, не в
+                        хаб.
                       </li>
                       <li>
-                        Для Thrustmaster T248 / Logitech на Windows перевірте, що встановлено
-                        фірмовий драйвер ПК, USB увімкнено напряму та руль у режимі{' '}
-                        <span className="font-semibold">PC</span>.
+                        <span className="font-semibold">Режим PC та драйвер на ноуті:</span> на
+                        новому ноутбуці встановіть офіційний драйвер руля для Windows (наприклад,
+                        Thrustmaster T248) і перемкніть руль кнопкою <span className="font-semibold">MODE</span> у режим{' '}
+                        <span className="font-semibold">PC</span>, після чого натисніть кнопку на
+                        рулі або педаль.
                       </li>
                       <li>
-                        Налаштування зберігаються локально в браузері кожного ПК — використовуйте
-                        кнопки <span className="font-semibold">Експорт / Імпорт (.json)</span>{' '}
-                        унизу вікна для переносу профілю.
+                        <span className="font-semibold">Пряме підключення по USB (WebHID):</span>{' '}
+                        натисніть кнопку <span className="font-semibold">«Підключити руль (WebHID / USB)»</span>{' '}
+                        вгорі та оберіть свій руль у вікні браузера — це обходить обмеження Gamepad API.
                       </li>
                     </ul>
                   </div>

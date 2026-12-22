@@ -18,6 +18,7 @@ export interface RoadTextures {
     cityExit: THREE.CanvasTexture;
     railway: THREE.CanvasTexture;
     narrowRight: THREE.CanvasTexture;
+    roadworks: THREE.CanvasTexture;
     parking: THREE.CanvasTexture;
   };
 }
@@ -241,13 +242,13 @@ function createSpeedSignTexture(limit: string, anisotropy: number): THREE.Canvas
 }
 
 function createWarningTriangleTexture(
-  type: 'crosswalk' | 'trafficLight' | 'railway' | 'narrowRight',
+  type: 'crosswalk' | 'trafficLight' | 'railway' | 'narrowRight' | 'roadworks',
   anisotropy: number,
 ): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
   ctx.clearRect(0, 0, 256, 256);
 
-  ctx.fillStyle = '#f8fafc';
+  ctx.fillStyle = type === 'roadworks' ? '#facc15' : '#f8fafc';
   ctx.beginPath();
   ctx.moveTo(128, 18);
   ctx.lineTo(240, 228);
@@ -259,6 +260,48 @@ function createWarningTriangleTexture(
   ctx.lineWidth = 20;
   ctx.lineJoin = 'round';
   ctx.stroke();
+
+  if (type === 'roadworks') {
+    // ПДР 1.37 «Дорожні роботи» — worker with shovel & gravel mound
+    ctx.fillStyle = '#09090b';
+    // Worker head
+    ctx.beginPath();
+    ctx.arc(110, 118, 10, 0, Math.PI * 2);
+    ctx.fill();
+    // Torso & legs
+    ctx.lineWidth = 10;
+    ctx.strokeStyle = '#09090b';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(110, 130);
+    ctx.lineTo(104, 165);
+    ctx.lineTo(90, 202);
+    ctx.moveTo(104, 165);
+    ctx.lineTo(118, 202);
+    // Arms holding shovel
+    ctx.moveTo(108, 140);
+    ctx.lineTo(132, 152);
+    // Shovel shaft
+    ctx.moveTo(100, 142);
+    ctx.lineTo(148, 184);
+    ctx.stroke();
+    // Shovel blade
+    ctx.beginPath();
+    ctx.moveTo(144, 180);
+    ctx.lineTo(156, 174);
+    ctx.lineTo(162, 192);
+    ctx.lineTo(148, 194);
+    ctx.closePath();
+    ctx.fill();
+    // Gravel mound
+    ctx.beginPath();
+    ctx.moveTo(138, 206);
+    ctx.quadraticCurveTo(162, 176, 186, 206);
+    ctx.closePath();
+    ctx.fill();
+    return finalizeTexture(canvas, anisotropy);
+  }
 
   if (type === 'trafficLight') {
     ctx.fillStyle = '#18181b';
@@ -396,6 +439,7 @@ export function createRoadTextures(anisotropy: number): RoadTextures {
       cityExit: createCitySignTexture(true, anisotropy),
       railway: createWarningTriangleTexture('railway', anisotropy),
       narrowRight: createWarningTriangleTexture('narrowRight', anisotropy),
+      roadworks: createWarningTriangleTexture('roadworks', anisotropy),
       parking: createParkingSignTexture(anisotropy),
     },
   };

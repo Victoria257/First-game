@@ -513,6 +513,10 @@ function createRoadSign(
       tex = textures.signs.narrowRight;
       isCircle = false;
       break;
+    case 'roadworks':
+      tex = textures.signs.roadworks;
+      isCircle = false;
+      break;
     case 'parking':
       tex = textures.signs.parking;
       w = 1.24;
@@ -540,7 +544,8 @@ function createRoadSign(
     placement.type === 'crosswalk' ||
     placement.type === 'trafficLight' ||
     placement.type === 'railway' ||
-    placement.type === 'narrowRight';
+    placement.type === 'narrowRight' ||
+    placement.type === 'roadworks';
 
   const faceMat = new THREE.MeshStandardMaterial({
     map: tex,
@@ -660,50 +665,218 @@ function buildHouseAndGarage(
   // 2. Open Drive-In Garage (local x = +23.0, z = -5.0; entrance opens toward -X road side!)
   const garX = 23.0;
   const garZ = -5.0;
-  const garHalfW = 4.6; // X depth = 9.2m (from +18.4 to +27.6)
-  const garHalfD = 3.1; // Z width = 6.2m
+  const garHalfW = 4.6; // Interior X span: 9.2m (from +18.4 to +27.6)
+  const garHalfD = 3.2; // Interior Z half-width: 3.2m (6.4m wide)
   const garH = 3.95;
 
-  const garageWallMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.78 });
-  const garageTrimMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
+  const wallT = 0.34;
+  const innerHalfD = garHalfD - wallT * 0.5; // 3.03m clear interior half-width
+  const innerFrontX = garX - garHalfW; // +18.4
+  const innerBackX = garX + garHalfW - wallT; // +27.26
 
-  // Concrete garage pad + yellow guide stripes on floor
-  const garFloor = new THREE.Mesh(new THREE.BoxGeometry(9.4, 0.08, 6.2), apronMat);
-  garFloor.position.set(garX, 0.08, garZ);
+  const garageExtWallMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.78 });
+  const garageTrimMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.55, metalness: 0.25 });
+  const epoxyFloorMat = new THREE.MeshStandardMaterial({
+    color: 0x3b424d,
+    roughness: 0.42,
+    metalness: 0.08,
+  });
+  const dadoMat = new THREE.MeshStandardMaterial({ color: 0x262c36, roughness: 0.65 });
+  const plasterIntMat = new THREE.MeshStandardMaterial({ color: 0xe5e7eb, roughness: 0.75 });
+  const accentStripeMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45 });
+  const ceilingMat = new THREE.MeshStandardMaterial({ color: 0xdbe1e8, roughness: 0.8 });
+  const beamMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.45, metalness: 0.55 });
+  const ledFixtureMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    emissive: 0xfffbeb,
+    emissiveIntensity: 1.85,
+    roughness: 0.2,
+  });
+
+  // Clean sealed epoxy garage slab (top at y = 0.125, cleanly above apron top 0.095 -> zero Z-fighting)
+  const garFloor = new THREE.Mesh(
+    new THREE.BoxGeometry(garHalfW * 2 + 0.1, 0.07, garHalfD * 2 + 0.2),
+    epoxyFloorMat,
+  );
+  garFloor.position.set(garX, 0.09, garZ);
+  garFloor.receiveShadow = true;
   group.add(garFloor);
 
-  const guideMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 });
-  const guideL = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 0.16), guideMat);
-  guideL.rotation.x = -Math.PI / 2;
-  guideL.position.set(garX, 0.13, garZ - 1.35);
-  const guideR = new THREE.Mesh(new THREE.PlaneGeometry(7.2, 0.16), guideMat);
-  guideR.rotation.x = -Math.PI / 2;
-  guideR.position.set(garX, 0.13, garZ + 1.35);
-  group.add(guideL, guideR);
+  // Subtle floor drain grate in the middle + yellow wheel stop blocks & bay lines
+  const drainGrate = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.012, 0.45),
+    beamMat,
+  );
+  drainGrate.position.set(garX + 0.4, 0.126, garZ);
+  group.add(drainGrate);
 
-  // Left wall (-Z), Right wall (+Z), Back wall (+X), Roof (OPEN at -X toward road!)
-  const wallSideGeo = new THREE.BoxGeometry(garHalfW * 2, garH, 0.36);
-  const gWallLeft = new THREE.Mesh(wallSideGeo, garageWallMat);
-  gWallLeft.position.set(garX, garH * 0.5, garZ - garHalfD);
+  const guideMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.5,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  for (const gz of [garZ - 1.25, garZ + 1.25]) {
+    const guideLine = new THREE.Mesh(new THREE.PlaneGeometry(6.6, 0.12), guideMat);
+    guideLine.rotation.x = -Math.PI / 2;
+    guideLine.position.set(garX - 0.1, 0.128, gz);
+    group.add(guideLine);
+  }
+  const wheelStopMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.65 });
+  for (const sz of [garZ - 0.72, garZ + 0.72]) {
+    const stopBlock = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.09, 0.65), wheelStopMat);
+    stopBlock.position.set(garX + 2.35, 0.17, sz);
+    group.add(stopBlock);
+  }
+
+  // Non-overlapping exterior walls: side walls span innerFrontX..innerBackX, back wall spans full width behind them
+  const sideLen = innerBackX - innerFrontX;
+  const sideCenterX = (innerFrontX + innerBackX) * 0.5;
+  const sideWallGeo = new THREE.BoxGeometry(sideLen, garH, wallT);
+
+  const gWallLeft = new THREE.Mesh(sideWallGeo, garageExtWallMat);
+  gWallLeft.position.set(sideCenterX, garH * 0.5, garZ - garHalfD);
   gWallLeft.castShadow = true;
+  gWallLeft.receiveShadow = true;
 
-  const gWallRight = new THREE.Mesh(wallSideGeo, garageWallMat);
-  gWallRight.position.set(garX, garH * 0.5, garZ + garHalfD);
+  const gWallRight = new THREE.Mesh(sideWallGeo, garageExtWallMat);
+  gWallRight.position.set(sideCenterX, garH * 0.5, garZ + garHalfD);
   gWallRight.castShadow = true;
+  gWallRight.receiveShadow = true;
 
-  const gWallBack = new THREE.Mesh(new THREE.BoxGeometry(0.4, garH, garHalfD * 2 + 0.36), garageWallMat);
-  gWallBack.position.set(garX + garHalfW, garH * 0.5, garZ);
+  const backWallWidth = garHalfD * 2 + wallT;
+  const gWallBack = new THREE.Mesh(
+    new THREE.BoxGeometry(wallT, garH, backWallWidth),
+    garageExtWallMat,
+  );
+  gWallBack.position.set(innerBackX + wallT * 0.5, garH * 0.5, garZ);
   gWallBack.castShadow = true;
+  gWallBack.receiveShadow = true;
 
-  const gRoof = new THREE.Mesh(new THREE.BoxGeometry(garHalfW * 2 + 0.7, 0.32, garHalfD * 2 + 0.8), roofMat);
-  gRoof.position.set(garX, garH + 0.16, garZ);
+  group.add(gWallLeft, gWallRight, gWallBack);
+
+  // Finished interior wall panels (lower slate dado + amber safety line + crisp light upper plaster)
+  const addFinishedInteriorWall = (
+    wLen: number,
+    hTot: number,
+    posX: number,
+    posZ: number,
+    rotWallY: number,
+  ) => {
+    const wGrp = new THREE.Group();
+    wGrp.position.set(posX, 0.125, posZ);
+    wGrp.rotation.y = rotWallY;
+
+    const dado = new THREE.Mesh(new THREE.BoxGeometry(wLen, 1.12, 0.04), dadoMat);
+    dado.position.y = 0.56;
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(wLen, 0.08, 0.045), accentStripeMat);
+    stripe.position.y = 1.16;
+    const upper = new THREE.Mesh(new THREE.BoxGeometry(wLen, hTot - 1.32, 0.04), plasterIntMat);
+    upper.position.y = 1.2 + (hTot - 1.32) * 0.5;
+    wGrp.add(dado, stripe, upper);
+    group.add(wGrp);
+  };
+
+  // Left interior face (+Z normal), Right interior face (-Z normal), Back interior face (-X normal)
+  addFinishedInteriorWall(sideLen - 0.04, garH, sideCenterX, garZ - innerHalfD + 0.02, 0);
+  addFinishedInteriorWall(sideLen - 0.04, garH, sideCenterX, garZ + innerHalfD - 0.02, Math.PI);
+  addFinishedInteriorWall(innerHalfD * 2 - 0.04, garH, innerBackX - 0.02, garZ, -Math.PI / 2);
+
+  // Finished Ceiling Deck + Steel Rafters + 3 LED Tube Fixtures + Interior Warm PointLight
+  const ceilingDeck = new THREE.Mesh(
+    new THREE.BoxGeometry(garHalfW * 2, 0.08, innerHalfD * 2),
+    ceilingMat,
+  );
+  ceilingDeck.position.set(garX - 0.1, garH - 0.04, garZ);
+  group.add(ceilingDeck);
+
+  for (let b = 0; b < 4; b++) {
+    const bx = innerFrontX + 1.2 + b * 2.25;
+    const rafter = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.16, innerHalfD * 2), beamMat);
+    rafter.position.set(bx, garH - 0.14, garZ);
+    group.add(rafter);
+  }
+  for (const lx of [garX - 2.1, garX + 0.4, garX + 2.8]) {
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.06, 0.22), beamMat);
+    housing.position.set(lx, garH - 0.12, garZ);
+    const tube = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.04, 0.14), ledFixtureMat);
+    tube.position.set(lx, garH - 0.16, garZ);
+    group.add(housing, tube);
+  }
+  const garageInteriorLight = new THREE.PointLight(0xfff7ed, 2.2, 16, 1.4);
+  garageInteriorLight.position.set(garX, garH - 0.45, garZ);
+  group.add(garageInteriorLight);
+
+  // Exterior Roof + Front Steel Portal Frame + Rolled Sectional Overhead Door
+  const gRoof = new THREE.Mesh(
+    new THREE.BoxGeometry(garHalfW * 2 + 0.7, 0.34, garHalfD * 2 + 0.8),
+    roofMat,
+  );
+  gRoof.position.set(garX, garH + 0.17, garZ);
   gRoof.castShadow = true;
+  group.add(gRoof);
 
-  // Rolled-up garage door frame header above open bay
-  const doorHeader = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.55, garHalfD * 2 - 0.2), garageTrimMat);
-  doorHeader.position.set(garX - garHalfW, garH - 0.25, garZ);
+  const jambGeo = new THREE.BoxGeometry(0.32, garH, 0.36);
+  const jambL = new THREE.Mesh(jambGeo, garageTrimMat);
+  jambL.position.set(innerFrontX, garH * 0.5, garZ - garHalfD + 0.12);
+  const jambR = new THREE.Mesh(jambGeo, garageTrimMat);
+  jambR.position.set(innerFrontX, garH * 0.5, garZ + garHalfD - 0.12);
+  const doorHeader = new THREE.Mesh(
+    new THREE.BoxGeometry(0.36, 0.48, garHalfD * 2 + 0.34),
+    garageTrimMat,
+  );
+  doorHeader.position.set(innerFrontX, garH - 0.24, garZ);
+  group.add(jambL, jambR, doorHeader);
 
-  group.add(gWallLeft, gWallRight, gWallBack, gRoof, doorHeader);
+  // Rolled-up sectional door panels tucked under ceiling + side guide tracks
+  const doorPanelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.45, metalness: 0.35 });
+  const rolledDoor = new THREE.Mesh(
+    new THREE.BoxGeometry(2.6, 0.12, innerHalfD * 2 - 0.24),
+    doorPanelMat,
+  );
+  rolledDoor.position.set(innerFrontX + 1.5, garH - 0.32, garZ);
+  group.add(rolledDoor);
+
+  // Warm exterior sconces beside garage entrance
+  const sconceGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xfef3c7,
+    emissive: 0xfbbf24,
+    emissiveIntensity: 1.6,
+  });
+  for (const sz of [garZ - garHalfD + 0.12, garZ + garHalfD - 0.12]) {
+    const sconce = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, 0.18), sconceGlowMat);
+    sconce.position.set(innerFrontX - 0.2, 2.55, sz);
+    group.add(sconce);
+  }
+
+  // Workshop Workbench & Red Tool Cabinet tucked neatly against the rear wall (clear of parking bay!)
+  const benchX = innerBackX - 0.42;
+  const cabinetMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.42, metalness: 0.35 });
+  const woodTopMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.65 });
+  const workbench = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.9, 2.8), cabinetMat);
+  workbench.position.set(benchX, 0.57, garZ);
+  const benchTop = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.08, 2.9), woodTopMat);
+  benchTop.position.set(benchX, 1.05, garZ);
+  const pegboard = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.05, 2.6), beamMat);
+  pegboard.position.set(innerBackX - 0.06, 1.72, garZ);
+  group.add(workbench, benchTop, pegboard);
+
+  // Wall-mounted spare tires on left interior wall
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.85 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.8, roughness: 0.25 });
+  const tireGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.24, 16);
+  const rimGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.25, 14);
+  for (let t = 0; t < 3; t++) {
+    const tx = garX + 1.1 + t * 0.78;
+    const tMesh = new THREE.Mesh(tireGeo, tireMat);
+    tMesh.rotation.x = Math.PI / 2;
+    tMesh.position.set(tx, 2.15, garZ - innerHalfD + 0.16);
+    const rMesh = new THREE.Mesh(rimGeo, rimMat);
+    rMesh.rotation.x = Math.PI / 2;
+    rMesh.position.set(tx, 2.15, garZ - innerHalfD + 0.16);
+    group.add(tMesh, rMesh);
+  }
 
   // Garage wall colliders (ONLY sides & back so car drives freely in/out!)
   addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX, garZ - garHalfD, garHalfW, 0.25, 'стіна гаража');
@@ -711,7 +884,11 @@ function buildHouseAndGarage(
   addOrientedBoxObstacle(obstacles, sample.pos, rotY, garX + garHalfW, garZ, 0.28, garHalfD, 'задня стіна гаража');
 }
 
-function buildStreetParkingPocket(scene: THREE.Scene, road: RoadNetwork): void {
+function buildStreetParkingPocket(
+  scene: THREE.Scene,
+  road: RoadNetwork,
+  obstacles: WorldObstacle[],
+): void {
   const zone = road.parkingZones.find((z) => z.id === 'street_parking');
   if (!zone) return;
 
@@ -722,26 +899,59 @@ function buildStreetParkingPocket(scene: THREE.Scene, road: RoadNetwork): void {
   group.rotation.y = rotY;
   scene.add(group);
 
-  // Paved bay right beside road (d = 8.4 .. 15.8 -> local x = +8.4 .. +15.8)
+  // Realistic roadside parallel parking bay (d = 8.4 .. 11.9 -> 3.5m pocket depth)
   const bayMat = new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.86 });
-  const bay = new THREE.Mesh(new THREE.BoxGeometry(7.6, 0.08, 34), bayMat);
-  bay.position.set(12.1, 0.058, 0);
+  const bay = new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.08, 32), bayMat);
+  bay.position.set(10.15, 0.058, 0);
   bay.receiveShadow = true;
   group.add(bay);
 
-  const lineMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
-  // 4 generous parallel/angled parking stalls
-  for (let i = -2; i <= 2; i++) {
-    const zLine = i * 7.8;
-    const divider = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 0.16), lineMat);
+  const lineMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.55,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+
+  // 5 realistic parallel parking stalls: each 5.8m long x 2.5m wide (car is ~4.45m x 1.92m)
+  const stallLen = 5.8;
+  const stallWidth = 2.5;
+  const stallCenterX = 8.45 + stallWidth * 0.5; // 9.70
+  const halfSpanZ = (5 * stallLen) * 0.5; // 14.5
+
+  for (let i = 0; i <= 5; i++) {
+    const zLine = -halfSpanZ + i * stallLen;
+    const divider = new THREE.Mesh(new THREE.PlaneGeometry(stallWidth, 0.12), lineMat);
     divider.rotation.x = -Math.PI / 2;
-    divider.position.set(12.1, 0.112, zLine);
+    divider.position.set(stallCenterX, 0.112, zLine);
     group.add(divider);
   }
-  const backBorder = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 31.4), lineMat);
-  backBorder.rotation.x = -Math.PI / 2;
-  backBorder.position.set(15.4, 0.112, 0);
-  group.add(backBorder);
+  const outerBorder = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 5 * stallLen), lineMat);
+  outerBorder.rotation.x = -Math.PI / 2;
+  outerBorder.position.set(8.45 + stallWidth, 0.112, 0);
+  group.add(outerBorder);
+
+  // Concrete sidewalk curb behind the parallel bay
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 });
+  const curb = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 32), curbMat);
+  curb.position.set(11.95, 0.14, 0);
+  group.add(curb);
+
+  // 1 reference parked hatchback in the first stall so stall proportions are immediately clear
+  const refCar = createTrafficVehicle('hatchback', 2);
+  refCar.root.position.set(stallCenterX, 0.1, -halfSpanZ + stallLen * 0.5);
+  group.add(refCar.root);
+  addOrientedBoxObstacle(
+    obstacles,
+    sample.pos,
+    rotY,
+    stallCenterX,
+    -halfSpanZ + stallLen * 0.5,
+    refCar.width * 0.5 + 0.08,
+    refCar.length * 0.5 + 0.12,
+    'припарковане авто',
+  );
 }
 
 function buildShoppingMallAndParking(
@@ -767,29 +977,58 @@ function buildShoppingMallAndParking(
   lot.receiveShadow = true;
   group.add(lot);
 
-  // Crisp white parking stalls along outer & inner rows
-  const lineMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.55 });
-  const stallCenterZs = [-25, -18, -11, -4, 4, 11, 18, 25];
-  for (const rowX of [16.5, 31.5]) {
-    const spine = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 56), lineMat);
+  // Real-world perpendicular parking stalls: 2.60m wide x 5.20m deep (car is ~1.92m x 4.45m!)
+  const lineMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.55,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const stopBarMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.8 });
+
+  const stallWidth = 2.6;
+  const stallDepth = 5.2;
+  const stallCount = 20;
+  const startZ = -(stallCount * stallWidth) * 0.5; // -26.0 .. +26.0
+  const stallCenterZs: number[] = [];
+  for (let k = 0; k < stallCount; k++) {
+    stallCenterZs.push(startZ + (k + 0.5) * stallWidth);
+  }
+
+  for (const rowCfg of [
+    { rowX: 15.8, spineSide: -1, stopOffset: -1.85 },
+    { rowX: 31.2, spineSide: 1, stopOffset: 1.85 },
+  ]) {
+    const spine = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.14, stallCount * stallWidth),
+      lineMat,
+    );
     spine.rotation.x = -Math.PI / 2;
-    spine.position.set(rowX + 3.0, 0.112, 0);
+    spine.position.set(rowCfg.rowX + rowCfg.spineSide * (stallDepth * 0.5), 0.112, 0);
     group.add(spine);
 
-    for (let k = 0; k <= stallCenterZs.length; k++) {
-      const zMark = k === 0 ? -28.5 : k === stallCenterZs.length ? 28.5 : (stallCenterZs[k - 1] + stallCenterZs[k]) * 0.5;
-      const tick = new THREE.Mesh(new THREE.PlaneGeometry(5.8, 0.15), lineMat);
+    for (let k = 0; k <= stallCount; k++) {
+      const zMark = startZ + k * stallWidth;
+      const tick = new THREE.Mesh(new THREE.PlaneGeometry(stallDepth, 0.11), lineMat);
       tick.rotation.x = -Math.PI / 2;
-      tick.position.set(rowX, 0.112, zMark);
+      tick.position.set(rowCfg.rowX, 0.112, zMark);
       group.add(tick);
+    }
+
+    for (let k = 0; k < stallCount; k++) {
+      const zC = stallCenterZs[k];
+      const wheelStop = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 1.75), stopBarMat);
+      wheelStop.position.set(rowCfg.rowX + rowCfg.stopOffset, 0.135, zC);
+      group.add(wheelStop);
     }
   }
 
-  // Place 3 realistic static parked cars in a few stalls (leaving plenty of open spaces!)
+  // Place 3 realistic static parked cars squarely inside single 2.60m x 5.20m stalls
   const parkedSpecs: { kind: TrafficVehicleKind; colorIdx: number; x: number; z: number }[] = [
-    { kind: 'suv', colorIdx: 4, x: 31.5, z: -25 },
-    { kind: 'sedan', colorIdx: 1, x: 31.5, z: 11 },
-    { kind: 'pickup', colorIdx: 3, x: 16.5, z: 25 },
+    { kind: 'suv', colorIdx: 4, x: 31.2, z: stallCenterZs[1] },
+    { kind: 'sedan', colorIdx: 1, x: 31.2, z: stallCenterZs[13] },
+    { kind: 'pickup', colorIdx: 3, x: 15.8, z: stallCenterZs[17] },
   ];
   for (const p of parkedSpecs) {
     const carRig = createTrafficVehicle(p.kind, p.colorIdx);
@@ -1328,7 +1567,7 @@ export function buildWorld(
 
   // 6b. Special Drive-In Landmarks: House+Garage, Roadside Parking, Shopping Mall ("ТРЦ АВТОМОЛ")
   buildHouseAndGarage(scene, road, obstacles);
-  buildStreetParkingPocket(scene, road);
+  buildStreetParkingPocket(scene, road, obstacles);
   buildShoppingMallAndParking(scene, road, textures, obstacles);
 
   // 6c. Countryside Road Narrowing Zone (2 -> 1 -> 2) & Animated Railway Crossing
