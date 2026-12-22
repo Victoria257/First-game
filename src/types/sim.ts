@@ -15,13 +15,27 @@ export type CarModelType =
   | 'bus';
 export type WheelStyleType = 'classic' | 'sport' | 'chrome' | 'offroad';
 
+export const MAX_GARAGE_CARS = 10;
+
+export interface GarageCarSlot {
+  id: string;
+  name: string;
+  rotateY: number;
+  offsetY: number;
+  scale: number;
+  addedAt: number;
+}
+
 export interface CarCustomization {
   model: CarModelType;
   color: string; // Hex color string, e.g. '#254b7c'
   wheelStyle: WheelStyleType;
+  customModelId?: string;
   customModelUrl?: string;
   customModelName?: string;
   customModelRotateY?: number;
+  customModelOffsetY?: number;
+  customModelScale?: number;
 }
 
 export type PedalMappingMode =

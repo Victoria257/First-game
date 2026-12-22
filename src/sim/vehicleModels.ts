@@ -73,6 +73,7 @@ export interface PlayerVehicleRig {
   chassisWidth: number;
   cockpitEyeY: number;
   cockpitFwdZ: number;
+  updateCustomTransform?: (custom: CarCustomization) => void;
 }
 
 export type TrafficVehicleKind =

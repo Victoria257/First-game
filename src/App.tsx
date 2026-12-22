@@ -14,20 +14,31 @@ import {
 } from 'lucide-react';
 import { CockpitHud, type MapLandmark } from './components/CockpitHud';
 import { SteeringWheelModal, type ModalTab } from './components/SteeringWheelModal';
+import { VehicleAssetSheetModal } from './components/VehicleAssetSheetModal';
 import { AudioEngine } from './sim/audioEngine';
+import {
+  deleteGarageModelBlob,
+  loadGarageModelBlob,
+  migrateLegacyCustomModel,
+  saveGarageModelBlob,
+} from './sim/customModelStorage';
 import { DrivingEngine } from './sim/drivingEngine';
 import { InputManager } from './sim/inputManager';
 import { DEFAULT_CAR_CUSTOMIZATION } from './sim/vehicleModels';
-import type {
-  CameraMode,
-  CarCustomization,
-  DrivingTelemetry,
-  InstructorNotice,
-  TimeOfDay,
-  TransmissionMode,
+import {
+  MAX_GARAGE_CARS,
+  type CameraMode,
+  type CarCustomization,
+  type CarModelType,
+  type DrivingTelemetry,
+  type GarageCarSlot,
+  type InstructorNotice,
+  type TimeOfDay,
+  type TransmissionMode,
 } from './types/sim';
 
 const CAR_STORAGE_KEY = 'avtotrenazher_car_custom_v2';
+const GARAGE_SLOTS_STORAGE_KEY = 'avtotrenazher_garage_slots_v1';
 
 function loadCarCustomization(): CarCustomization {
   try {
@@ -38,11 +49,32 @@ function loadCarCustomization(): CarCustomization {
       ...DEFAULT_CAR_CUSTOMIZATION,
       ...parsed,
       customModelUrl: undefined,
-      customModelName: undefined,
-      customModelRotateY: 0,
+      customModelRotateY: typeof parsed.customModelRotateY === 'number' ? parsed.customModelRotateY : 0,
+      customModelOffsetY: typeof parsed.customModelOffsetY === 'number' ? parsed.customModelOffsetY : 0,
+      customModelScale: typeof parsed.customModelScale === 'number' ? parsed.customModelScale : 1,
     };
   } catch {
     return { ...DEFAULT_CAR_CUSTOMIZATION };
+  }
+}
+
+function loadGarageSlots(): GarageCarSlot[] {
+  try {
+    const raw = localStorage.getItem(GARAGE_SLOTS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, MAX_GARAGE_CARS).filter((s): s is GarageCarSlot => Boolean(s && s.id && s.name));
+  } catch {
+    return [];
+  }
+}
+
+function saveGarageSlotsToStorage(slots: GarageCarSlot[]): void {
+  try {
+    localStorage.setItem(GARAGE_SLOTS_STORAGE_KEY, JSON.stringify(slots.slice(0, MAX_GARAGE_CARS)));
+  } catch {
+    // Ignore storage quota errors
   }
 }
 
@@ -100,6 +132,7 @@ export default function App() {
   const [started, setStarted] = useState(false);
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [showcaseAutoRotate, setShowcaseAutoRotate] = useState(true);
+  const [garageOpen, setGarageOpen] = useState(false);
   const [wheelModalOpen, setWheelModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<ModalTab>('wheel');
   const [contextLost, setContextLost] = useState(false);
@@ -118,8 +151,9 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [carCustomization, setCarCustomization] = useState<CarCustomization>(loadCarCustomization);
+  const [garageSlots, setGarageSlots] = useState<GarageCarSlot[]>(loadGarageSlots);
   const customGlbInputRef = useRef<HTMLInputElement | null>(null);
-  const activeBlobUrlRef = useRef<string | null>(null);
+  const slotBlobUrlsRef = useRef<Map<string, string>>(new Map());
   const savedCameraRef = useRef<CameraMode>('cockpit');
 
   const handleToggleFullscreen = useCallback(async () => {
@@ -179,15 +213,75 @@ export default function App() {
       },
     });
 
+    let cancelled = false;
+
     engineRef.current = engine;
     setRoadPath(engine.getRoadPathPoints());
     setMapLandmarks(engine.getMapLandmarks());
 
-    return () => {
-      if (activeBlobUrlRef.current) {
-        URL.revokeObjectURL(activeBlobUrlRef.current);
-        activeBlobUrlRef.current = null;
+    void (async () => {
+      let slots = loadGarageSlots();
+      const savedPrefs = loadCarCustomization();
+
+      const migrated = await migrateLegacyCustomModel();
+      if (cancelled) return;
+      if (migrated && slots.length < MAX_GARAGE_CARS) {
+        const newSlot: GarageCarSlot = {
+          id: migrated.id,
+          name: migrated.name,
+          rotateY: savedPrefs.customModelRotateY ?? 0,
+          offsetY: savedPrefs.customModelOffsetY ?? 0,
+          scale: savedPrefs.customModelScale ?? 1,
+          addedAt: migrated.updatedAt,
+        };
+        slots = [newSlot, ...slots].slice(0, MAX_GARAGE_CARS);
+        saveGarageSlotsToStorage(slots);
+        setGarageSlots(slots);
+
+        const url = URL.createObjectURL(migrated.blob);
+        slotBlobUrlsRef.current.set(newSlot.id, url);
+        const restored: CarCustomization = {
+          ...savedPrefs,
+          customModelId: newSlot.id,
+          customModelUrl: url,
+          customModelName: newSlot.name,
+          customModelRotateY: newSlot.rotateY,
+          customModelOffsetY: newSlot.offsetY,
+          customModelScale: newSlot.scale,
+        };
+        setCarCustomization(restored);
+        engine.setCarCustomization(restored);
+        return;
       }
+
+      const targetSlot = savedPrefs.customModelId
+        ? slots.find((s) => s.id === savedPrefs.customModelId)
+        : undefined;
+      if (!targetSlot) return;
+
+      const stored = await loadGarageModelBlob(targetSlot.id);
+      if (cancelled || !stored) return;
+      const url = URL.createObjectURL(stored.blob);
+      slotBlobUrlsRef.current.set(targetSlot.id, url);
+      const restored: CarCustomization = {
+        ...savedPrefs,
+        customModelId: targetSlot.id,
+        customModelUrl: url,
+        customModelName: targetSlot.name,
+        customModelRotateY: targetSlot.rotateY,
+        customModelOffsetY: targetSlot.offsetY,
+        customModelScale: targetSlot.scale,
+      };
+      setCarCustomization(restored);
+      engine.setCarCustomization(restored);
+    })();
+
+    return () => {
+      cancelled = true;
+      for (const url of slotBlobUrlsRef.current.values()) {
+        URL.revokeObjectURL(url);
+      }
+      slotBlobUrlsRef.current.clear();
       engine.dispose();
       input.dispose();
       audio.dispose();
@@ -207,9 +301,9 @@ export default function App() {
   }, [notices.length]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(!started || wheelModalOpen || showcaseOpen);
-    engineRef.current?.setHudActive(started && !wheelModalOpen && !showcaseOpen);
-  }, [started, wheelModalOpen, showcaseOpen]);
+    engineRef.current?.setPaused(!started || wheelModalOpen || showcaseOpen || garageOpen);
+    engineRef.current?.setHudActive(started && !wheelModalOpen && !showcaseOpen && !garageOpen);
+  }, [started, wheelModalOpen, showcaseOpen, garageOpen]);
 
   const enterShowcase360 = () => {
     savedCameraRef.current = cameraMode === 'orbit' ? 'cockpit' : cameraMode;
@@ -275,21 +369,34 @@ export default function App() {
   };
 
   const handleCarCustomizationChange = (next: CarCustomization) => {
-    const prevUrl = activeBlobUrlRef.current;
-    if (prevUrl && prevUrl !== next.customModelUrl) {
-      URL.revokeObjectURL(prevUrl);
-    }
-    activeBlobUrlRef.current =
-      next.customModelUrl && next.customModelUrl.startsWith('blob:')
-        ? next.customModelUrl
-        : null;
-
     setCarCustomization(next);
+
+    if (next.customModelId) {
+      setGarageSlots((prev) => {
+        const idx = prev.findIndex((s) => s.id === next.customModelId);
+        if (idx === -1) return prev;
+        const updated = [...prev];
+        updated[idx] = {
+          ...updated[idx],
+          rotateY: next.customModelRotateY ?? 0,
+          offsetY: next.customModelOffsetY ?? 0,
+          scale: next.customModelScale ?? 1,
+        };
+        saveGarageSlotsToStorage(updated);
+        return updated;
+      });
+    }
+
     try {
       const toPersist: CarCustomization = {
         model: next.model,
         color: next.color,
         wheelStyle: next.wheelStyle,
+        customModelId: next.customModelUrl ? next.customModelId : undefined,
+        customModelName: next.customModelUrl ? next.customModelName : undefined,
+        customModelRotateY: next.customModelUrl ? (next.customModelRotateY ?? 0) : 0,
+        customModelOffsetY: next.customModelUrl ? (next.customModelOffsetY ?? 0) : 0,
+        customModelScale: next.customModelUrl ? (next.customModelScale ?? 1) : 1,
       };
       localStorage.setItem(CAR_STORAGE_KEY, JSON.stringify(toPersist));
     } catch {
@@ -298,11 +405,189 @@ export default function App() {
     engineRef.current?.setCarCustomization(next);
   };
 
-  const handleFlipCustomModel = () => {
-    if (!carCustomization.customModelUrl) return;
+  const handleSelectBuiltInModel = (model: CarModelType) => {
     handleCarCustomizationChange({
       ...carCustomization,
-      customModelRotateY: carCustomization.customModelRotateY === Math.PI ? 0 : Math.PI,
+      model,
+      customModelId: undefined,
+      customModelUrl: undefined,
+      customModelName: undefined,
+      customModelRotateY: 0,
+      customModelOffsetY: 0,
+      customModelScale: 1,
+    });
+  };
+
+  const handleSelectGarageSlot = async (slotId: string) => {
+    const slot = garageSlots.find((s) => s.id === slotId);
+    if (!slot) return;
+
+    let url = slotBlobUrlsRef.current.get(slotId);
+    if (!url) {
+      const stored = await loadGarageModelBlob(slotId);
+      if (!stored) {
+        setNotices((prev) => [
+          ...prev.slice(-3),
+          {
+            id: Date.now(),
+            message: `Не вдалося знайти збережений файл ${slot.name}. Додайте його повторно.`,
+            severity: 'warning',
+            timestamp: Date.now(),
+          },
+        ]);
+        return;
+      }
+      url = URL.createObjectURL(stored.blob);
+      slotBlobUrlsRef.current.set(slotId, url);
+    }
+
+    handleCarCustomizationChange({
+      ...carCustomization,
+      customModelId: slot.id,
+      customModelUrl: url,
+      customModelName: slot.name,
+      customModelRotateY: slot.rotateY,
+      customModelOffsetY: slot.offsetY,
+      customModelScale: slot.scale,
+    });
+  };
+
+  const handleUploadGarageFiles = (files: FileList | File[]) => {
+    const fileArr = Array.from(files).filter((f) => /\.(glb|gltf)$/i.test(f.name));
+    if (fileArr.length === 0) return;
+
+    const freeCount = Math.max(0, MAX_GARAGE_CARS - garageSlots.length);
+    if (freeCount === 0) {
+      setNotices((prev) => [
+        ...prev.slice(-3),
+        {
+          id: Date.now(),
+          message: `У гаражі вже максимум ${MAX_GARAGE_CARS} авто. Видаліть одне, щоб додати нове.`,
+          severity: 'warning',
+          timestamp: Date.now(),
+        },
+      ]);
+      return;
+    }
+
+    const accepted = fileArr.slice(0, freeCount);
+    const createdSlots: GarageCarSlot[] = [];
+    let lastUrl = '';
+
+    accepted.forEach((file, i) => {
+      const id = `car_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
+      const url = URL.createObjectURL(file);
+      slotBlobUrlsRef.current.set(id, url);
+      lastUrl = url;
+      createdSlots.push({
+        id,
+        name: file.name,
+        rotateY: 0,
+        offsetY: 0,
+        scale: 1,
+        addedAt: Date.now() + i,
+      });
+      void saveGarageModelBlob(id, file.name, file).catch(() => {
+        setNotices((prev) => [
+          ...prev.slice(-3),
+          {
+            id: Date.now(),
+            message: 'Браузер обмежив пам’ять для збереження 3D-файлу після перезавантаження.',
+            severity: 'warning',
+            timestamp: Date.now(),
+          },
+        ]);
+      });
+    });
+
+    const nextSlots = [...garageSlots, ...createdSlots].slice(0, MAX_GARAGE_CARS);
+    setGarageSlots(nextSlots);
+    saveGarageSlotsToStorage(nextSlots);
+
+    const lastSlot = createdSlots[createdSlots.length - 1];
+    handleCarCustomizationChange({
+      ...carCustomization,
+      customModelId: lastSlot.id,
+      customModelUrl: lastUrl,
+      customModelName: lastSlot.name,
+      customModelRotateY: 0,
+      customModelOffsetY: 0,
+      customModelScale: 1,
+    });
+  };
+
+  const handleDeleteGarageSlot = (slotId: string) => {
+    const url = slotBlobUrlsRef.current.get(slotId);
+    if (url) {
+      URL.revokeObjectURL(url);
+      slotBlobUrlsRef.current.delete(slotId);
+    }
+    void deleteGarageModelBlob(slotId);
+
+    const nextSlots = garageSlots.filter((s) => s.id !== slotId);
+    setGarageSlots(nextSlots);
+    saveGarageSlotsToStorage(nextSlots);
+
+    if (carCustomization.customModelId === slotId) {
+      if (nextSlots.length > 0) {
+        const fallbackSlot = nextSlots[0];
+        const fallbackUrl = slotBlobUrlsRef.current.get(fallbackSlot.id);
+        if (fallbackUrl) {
+          handleCarCustomizationChange({
+            ...carCustomization,
+            customModelId: fallbackSlot.id,
+            customModelUrl: fallbackUrl,
+            customModelName: fallbackSlot.name,
+            customModelRotateY: fallbackSlot.rotateY,
+            customModelOffsetY: fallbackSlot.offsetY,
+            customModelScale: fallbackSlot.scale,
+          });
+        } else {
+          void loadGarageModelBlob(fallbackSlot.id).then((stored) => {
+            if (!stored) {
+              handleSelectBuiltInModel(carCustomization.model);
+              return;
+            }
+            const u = URL.createObjectURL(stored.blob);
+            slotBlobUrlsRef.current.set(fallbackSlot.id, u);
+            handleCarCustomizationChange({
+              ...carCustomization,
+              customModelId: fallbackSlot.id,
+              customModelUrl: u,
+              customModelName: fallbackSlot.name,
+              customModelRotateY: fallbackSlot.rotateY,
+              customModelOffsetY: fallbackSlot.offsetY,
+              customModelScale: fallbackSlot.scale,
+            });
+          });
+        }
+      } else {
+        handleSelectBuiltInModel(carCustomization.model);
+      }
+    }
+  };
+
+  const handleUploadCustomModelFile = (file: File) => {
+    handleUploadGarageFiles([file]);
+  };
+
+  const handleFlipCustomModel = () => {
+    if (!carCustomization.customModelUrl) return;
+    const current = carCustomization.customModelRotateY ?? 0;
+    const nextRot = (current + Math.PI) % (Math.PI * 2);
+    handleCarCustomizationChange({
+      ...carCustomization,
+      customModelRotateY: nextRot,
+    });
+  };
+
+  const handleRotateCustomModel90 = () => {
+    if (!carCustomization.customModelUrl) return;
+    const current = carCustomization.customModelRotateY ?? 0;
+    const nextRot = (current + Math.PI * 0.5) % (Math.PI * 2);
+    handleCarCustomizationChange({
+      ...carCustomization,
+      customModelRotateY: nextRot,
     });
   };
 
@@ -312,11 +597,18 @@ export default function App() {
     setWheelModalOpen(true);
   };
 
+  const openGarage = () => {
+    audioRef.current?.init();
+    setWheelModalOpen(false);
+    setShowcaseOpen(false);
+    setGarageOpen(true);
+  };
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-zinc-950">
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {started && !wheelModalOpen && !showcaseOpen && (
+      {started && !wheelModalOpen && !showcaseOpen && !garageOpen && (
         <CockpitHud
           telemetry={telemetry}
           notices={notices}
@@ -344,7 +636,7 @@ export default function App() {
             engineRef.current?.setTractionControl(!telemetry.tcEnabled)
           }
           onToggleAbs={() => engineRef.current?.setAbsEnabled(!telemetry.absEnabled)}
-          onOpenWheelSetup={(tab) => openModal(tab ?? 'wheel')}
+          onOpenWheelSetup={(tab) => (tab === 'car' ? openGarage() : openModal(tab ?? 'wheel'))}
           onFlipCustomModel={handleFlipCustomModel}
           onOrbitPreset={(preset) => engineRef.current?.setOrbitViewPreset(preset)}
           onZoomOrbit={(delta) => engineRef.current?.zoomOrbit(delta)}
@@ -354,7 +646,7 @@ export default function App() {
       )}
 
       {/* Unobstructed 360-degree 3D Model Showcase Bar */}
-      {showcaseOpen && !wheelModalOpen && (
+      {showcaseOpen && !wheelModalOpen && !garageOpen && (
         <div className="pointer-events-none fixed inset-0 z-30 flex flex-col justify-between p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <button
@@ -382,7 +674,108 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex justify-center">
+          <div className="flex flex-col items-center gap-2">
+            {carCustomization.customModelUrl && (
+              <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-3 rounded-2xl border border-amber-400/35 bg-zinc-950/94 px-4 py-2.5 shadow-2xl">
+                <div className="flex items-center gap-2 text-xs text-zinc-200">
+                  <span className="font-semibold text-amber-300">Висота над асфальтом:</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCarCustomizationChange({
+                        ...carCustomization,
+                        customModelOffsetY: Number(
+                          Math.max(-1.0, (carCustomization.customModelOffsetY ?? 0) - 0.02).toFixed(2),
+                        ),
+                      })
+                    }
+                    className="rounded-lg bg-zinc-800 px-2 py-1 text-xs font-bold text-zinc-100 hover:bg-zinc-700 cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <input
+                    type="range"
+                    min={-0.6}
+                    max={0.9}
+                    step={0.01}
+                    value={carCustomization.customModelOffsetY ?? 0}
+                    onChange={(e) =>
+                      handleCarCustomizationChange({
+                        ...carCustomization,
+                        customModelOffsetY: Number(e.target.value),
+                      })
+                    }
+                    className="w-28 sm:w-36 accent-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCarCustomizationChange({
+                        ...carCustomization,
+                        customModelOffsetY: Number(
+                          Math.min(1.5, (carCustomization.customModelOffsetY ?? 0) + 0.02).toFixed(2),
+                        ),
+                      })
+                    }
+                    className="rounded-lg bg-zinc-800 px-2 py-1 text-xs font-bold text-zinc-100 hover:bg-zinc-700 cursor-pointer"
+                  >
+                    +
+                  </button>
+                  <span className="w-14 text-right font-mono-num text-xs text-white">
+                    {(carCustomization.customModelOffsetY ?? 0) >= 0 ? '+' : ''}
+                    {(carCustomization.customModelOffsetY ?? 0).toFixed(2)} м
+                  </span>
+                </div>
+
+                <div className="h-4 w-px bg-white/10 hidden sm:block" />
+
+                <div className="flex items-center gap-2 text-xs text-zinc-200">
+                  <span className="font-semibold text-zinc-300">Масштаб:</span>
+                  <input
+                    type="range"
+                    min={0.55}
+                    max={1.7}
+                    step={0.02}
+                    value={carCustomization.customModelScale ?? 1}
+                    onChange={(e) =>
+                      handleCarCustomizationChange({
+                        ...carCustomization,
+                        customModelScale: Number(e.target.value),
+                      })
+                    }
+                    className="w-24 sm:w-28 accent-amber-400"
+                  />
+                  <span className="w-11 text-right font-mono-num text-xs text-white">
+                    {(carCustomization.customModelScale ?? 1).toFixed(2)}×
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleRotateCustomModel90}
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1 text-xs font-medium text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                >
+                  <RotateCw className="h-3 w-3 text-amber-400" />
+                  <span>+90°</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleCarCustomizationChange({
+                      ...carCustomization,
+                      customModelOffsetY: 0,
+                      customModelScale: 1,
+                      customModelRotateY: 0,
+                    })
+                  }
+                  className="rounded-lg bg-zinc-800 px-2.5 py-1 text-xs font-medium text-zinc-300 hover:bg-zinc-700 cursor-pointer"
+                >
+                  Скинути позицію
+                </button>
+              </div>
+            )}
+
             <div className="pointer-events-auto flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/15 bg-zinc-950/92 px-4 py-2.5 shadow-2xl">
               <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
                 {(
@@ -464,17 +857,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      handleCarCustomizationChange({
-                        ...carCustomization,
-                        customModelUrl: undefined,
-                        customModelName: undefined,
-                        customModelRotateY: 0,
-                      })
+                      carCustomization.customModelId
+                        ? handleDeleteGarageSlot(carCustomization.customModelId)
+                        : handleSelectBuiltInModel(carCustomization.model)
                     }
                     className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/35 bg-rose-500/15 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 transition-colors cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
-                    <span>Скинути</span>
+                    <span>Прибрати</span>
                   </button>
                 </>
               )}
@@ -487,22 +877,17 @@ export default function App() {
         ref={customGlbInputRef}
         type="file"
         accept=".glb,.gltf"
+        multiple
         className="hidden"
         onChange={(e) => {
-          const file = e.target.files?.[0];
+          if (e.target.files && e.target.files.length > 0) {
+            handleUploadGarageFiles(e.target.files);
+          }
           e.target.value = '';
-          if (!file) return;
-          const url = URL.createObjectURL(file);
-          handleCarCustomizationChange({
-            ...carCustomization,
-            customModelUrl: url,
-            customModelName: file.name,
-            customModelRotateY: 0,
-          });
         }}
       />
 
-      {!started && !wheelModalOpen && !showcaseOpen && (
+      {!started && !wheelModalOpen && !showcaseOpen && !garageOpen && (
         <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-6">
           <div className="w-full max-w-xl rounded-3xl border border-white/15 bg-zinc-950/94 p-8 shadow-2xl">
             <div className="flex items-center gap-3 text-amber-400">
@@ -537,37 +922,44 @@ export default function App() {
             </div>
 
             {carCustomization.customModelUrl && (
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/30 px-3.5 py-2.5">
-                <div className="text-xs text-emerald-200">
-                  Завантажено 3D-модель:{' '}
-                  <strong className="text-white">
-                    {carCustomization.customModelName || 'model.glb'}
-                  </strong>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleFlipCustomModel}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-300 transition-colors cursor-pointer"
-                  >
-                    <RotateCw className="h-3.5 w-3.5" />
-                    <span>Розвернути 180°</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleCarCustomizationChange({
-                        ...carCustomization,
-                        customModelUrl: undefined,
-                        customModelName: undefined,
-                        customModelRotateY: 0,
-                      })
-                    }
-                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Прибрати</span>
-                  </button>
+              <div className="mt-4 space-y-2.5 rounded-xl border border-emerald-500/35 bg-emerald-950/30 px-3.5 py-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-emerald-200">
+                    Збережена 3D-модель ({garageSlots.length}/{MAX_GARAGE_CARS}):{' '}
+                    <strong className="text-white">
+                      {carCustomization.customModelName || 'model.glb'}
+                    </strong>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={openGarage}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/20 px-2.5 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/30 transition-colors cursor-pointer"
+                    >
+                      <Sliders className="h-3.5 w-3.5" />
+                      <span>Студія і висота</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleFlipCustomModel}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-amber-300 transition-colors cursor-pointer"
+                    >
+                      <RotateCw className="h-3.5 w-3.5" />
+                      <span>Розвернути 180°</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        carCustomization.customModelId
+                          ? handleDeleteGarageSlot(carCustomization.customModelId)
+                          : handleSelectBuiltInModel(carCustomization.model)
+                      }
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-200 hover:bg-rose-500/25 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      <span>Прибрати</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -593,11 +985,11 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => openModal('car')}
+                onClick={openGarage}
                 className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
               >
                 <CarFront className="h-4 w-4 text-amber-400" />
-                <span>Авто, колір і колеса</span>
+                <span>Гараж і вибір авто ({garageSlots.length}/{MAX_GARAGE_CARS})</span>
               </button>
 
               <button
@@ -615,16 +1007,30 @@ export default function App() {
                 className="inline-flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-400/12 px-4 py-3 text-sm font-semibold text-amber-200 hover:bg-amber-400/20 transition-colors cursor-pointer"
               >
                 <Upload className="h-4 w-4 text-amber-400" />
-                <span>
-                  {carCustomization.customModelName
-                    ? `Змінити: ${carCustomization.customModelName.slice(0, 16)}`
-                    : 'Завантажити 3D-модель (.glb)'}
-                </span>
+                <span>Додати авто (.glb)</span>
               </button>
             </div>
           </div>
         </div>
       )}
+
+      <VehicleAssetSheetModal
+        open={garageOpen}
+        carCustomization={carCustomization}
+        garageSlots={garageSlots}
+        onSelectBuiltInModel={handleSelectBuiltInModel}
+        onChangeCarCustomization={handleCarCustomizationChange}
+        onSelectGarageSlot={(slotId) => {
+          void handleSelectGarageSlot(slotId);
+        }}
+        onUploadGarageFiles={handleUploadGarageFiles}
+        onDeleteGarageSlot={handleDeleteGarageSlot}
+        onStartDrive={() => {
+          setGarageOpen(false);
+          if (!started) handleStartDrive();
+        }}
+        onClose={() => setGarageOpen(false)}
+      />
 
       {inputRef.current && (
         <SteeringWheelModal
@@ -641,6 +1047,7 @@ export default function App() {
           absEnabled={telemetry.absEnabled}
           doorsOpen={telemetry.doorsOpen}
           onChangeCarCustomization={handleCarCustomizationChange}
+          onUploadCustomModelFile={handleUploadCustomModelFile}
           onCameraChange={handleCameraChange}
           onTimeChange={handleTimeChange}
           onTransmissionChange={handleTransmissionChange}
@@ -654,6 +1061,7 @@ export default function App() {
             void handleToggleFullscreen();
           }}
           onOpenShowcase={enterShowcase360}
+          onOpenGarage={openGarage}
           onClose={() => setWheelModalOpen(false)}
         />
       )}

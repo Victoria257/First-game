@@ -581,7 +581,7 @@ export class DrivingEngine {
     const fwd = dir === 1 ? sample.tangent : sample.tangent.clone().negate();
     const heading = Math.atan2(-fwd.x, -fwd.z);
 
-    rig.root.position.set(pos.x, pos.y, pos.z);
+    rig.root.position.set(pos.x, pos.y + 0.1, pos.z);
     rig.root.rotation.y = heading;
     this.scene.add(rig.root);
 
@@ -595,7 +595,7 @@ export class DrivingEngine {
       speed: sample.zone === 'city' ? 11.5 : 21.0,
       desiredSpeedFactor: kind === 'bus' ? 0.78 : 0.86 + ((id * 19) % 16) * 0.01,
       x: pos.x,
-      y: pos.y,
+      y: pos.y + 0.1,
       z: pos.z,
       heading,
       isBraking: false,
@@ -624,7 +624,7 @@ export class DrivingEngine {
         const fwd = a.dir === 1 ? sample.tangent : sample.tangent.clone().negate();
         const heading = Math.atan2(-fwd.x, -fwd.z);
         a.x = pos.x;
-        a.y = pos.y;
+        a.y = pos.y + 0.1;
         a.z = pos.z;
         a.heading = heading;
         a.speed = sample.zone === 'city' ? 8.5 : 14.0;
@@ -643,7 +643,7 @@ export class DrivingEngine {
     const fwd = garageZone ? sample.right.clone().negate() : sample.tangent;
 
     this.carX = pos.x;
-    this.carY = pos.y;
+    this.carY = pos.y + 0.1;
     this.carZ = pos.z;
     this.carHeading = Math.atan2(-fwd.x, -fwd.z);
     this.carSpeed = 0;
@@ -735,15 +735,24 @@ export class DrivingEngine {
     this.currentSpec = getVehiclePhysicsSpec(custom.model);
     if (!this.scene || !this.playerRig) return;
 
+    if (
+      custom.customModelUrl &&
+      prevUrl === custom.customModelUrl &&
+      this.playerRig.updateCustomTransform
+    ) {
+      this.playerRig.updateCustomTransform(custom);
+      if (prevRot !== (custom.customModelRotateY ?? 0)) {
+        const deg = Math.round(((custom.customModelRotateY ?? 0) * 180) / Math.PI) % 360;
+        this.emitNotice(`Модель повернуто на ${deg}°`, 'good');
+      }
+      return;
+    }
+
     const seq = ++this.modelLoadSeq;
 
     if (custom.customModelUrl) {
       const label = custom.customModelName || '3D-модель';
-      const isFlipOnly =
-        prevUrl === custom.customModelUrl && prevRot !== (custom.customModelRotateY ?? 0);
-      if (!isFlipOnly) {
-        this.emitNotice(`Завантаження моделі ${label}...`, 'info');
-      }
+      this.emitNotice(`Завантаження моделі ${label}...`, 'info');
       void loadCustomGlbVehicle(custom.customModelUrl, custom)
         .then((rig) => {
           if (!this.running || seq !== this.modelLoadSeq) {
@@ -751,10 +760,7 @@ export class DrivingEngine {
             return;
           }
           this.swapPlayerRig(rig);
-          this.emitNotice(
-            isFlipOnly ? 'Модель розвернуто на 180°' : `3D-модель завантажено: ${label}`,
-            'good',
-          );
+          this.emitNotice(`3D-модель завантажено: ${label}`, 'good');
         })
         .catch(() => {
           if (!this.running || seq !== this.modelLoadSeq) return;
@@ -1685,12 +1691,13 @@ export class DrivingEngine {
       }
     }
 
-    // Ground height alignment (includes flat driveways & parking aprons)
+    // Ground height alignment (asphalt/driveway top surface sits at sample.pos.y + 0.10m)
     const onRoadOrParking =
       Math.abs(this.currentD) <= ROAD_HALF_WIDTH + 0.6 ||
+      (sd.sample.zone === 'city' && Math.abs(this.currentD) <= ROAD_HALF_WIDTH + 2.9) ||
       (parkingZone !== null && this.currentD > 0 && this.currentD <= parkingZone.dMax + 0.5);
     const targetY = onRoadOrParking
-      ? sd.sample.pos.y
+      ? sd.sample.pos.y + 0.1
       : this.road.groundHeightAt(this.carX, this.carZ);
     this.carY = THREE.MathUtils.damp(this.carY, targetY, 18, dt);
 
@@ -1977,7 +1984,7 @@ export class DrivingEngine {
       const heading = Math.atan2(-fwd.x, -fwd.z);
 
       a.x = pos.x;
-      a.y = pos.y;
+      a.y = pos.y + 0.1;
       a.z = pos.z;
       a.heading = heading;
 

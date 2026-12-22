@@ -675,7 +675,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap transition-colors"
               >
                 <CarFront className="h-3.5 w-3.5 text-amber-400" />
-                <span>Авто і колеса</span>
+                <span>Гараж і авто</span>
               </button>
 
               {hasCustomModel && onFlipCustomModel && (

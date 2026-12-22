@@ -17,6 +17,72 @@ function getGltfLoader(): GLTFLoader {
   return sharedGltfLoader;
 }
 
+function isLikelyFloorOrShadowMesh(mesh: THREE.Mesh, meshBox: THREE.Box3): boolean {
+  const size = new THREE.Vector3();
+  meshBox.getSize(size);
+  const maxHoriz = Math.max(size.x, size.z);
+  const minHoriz = Math.min(size.x, size.z);
+  const nameLower = (mesh.name || '').toLowerCase();
+
+  // Thin flat quads named shadow/ground/floor/plane/backdrop/grid
+  if (
+    /(shadow|ground|floor|backdrop|studio|pedestal|turntable|platform|plane|grid)/.test(
+      nameLower,
+    ) &&
+    size.y < Math.max(0.08, maxHoriz * 0.03)
+  ) {
+    return true;
+  }
+
+  // Transparent or very dark flat plane larger than typical car parts
+  if (size.y < 0.025 && maxHoriz > 2.2 && minHoriz > 1.4) {
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const hasTransparentShadow = mats.some(
+      (m) => m && (m.transparent || m.opacity < 0.92),
+    );
+    if (hasTransparentShadow) return true;
+  }
+
+  return false;
+}
+
+function measureVehicleBounds(root: THREE.Object3D): {
+  carBox: THREE.Box3;
+  wheelsBox: THREE.Box3;
+} {
+  root.updateMatrixWorld(true);
+  const carBox = new THREE.Box3();
+  const wheelsBox = new THREE.Box3();
+  const fallbackBox = new THREE.Box3().setFromObject(root);
+  const tempBox = new THREE.Box3();
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.visible || !obj.geometry) return;
+    obj.geometry.computeBoundingBox();
+    if (!obj.geometry.boundingBox) return;
+
+    tempBox.copy(obj.geometry.boundingBox).applyMatrix4(obj.matrixWorld);
+    if (tempBox.isEmpty()) return;
+
+    if (isLikelyFloorOrShadowMesh(obj, tempBox)) {
+      obj.visible = false;
+      return;
+    }
+
+    carBox.union(tempBox);
+
+    const nameLower = (obj.name || obj.parent?.name || '').toLowerCase();
+    if (/(wheel|tyre|tire|rim|колес)/.test(nameLower)) {
+      wheelsBox.union(tempBox);
+    }
+  });
+
+  if (carBox.isEmpty()) {
+    carBox.copy(fallbackBox);
+  }
+  return { carBox, wheelsBox };
+}
+
 export async function loadCustomGlbVehicle(
   url: string,
   custom: CarCustomization,
@@ -30,54 +96,62 @@ export async function loadCustomGlbVehicle(
   bodyGroup.name = 'Chassis';
   root.add(bodyGroup);
 
-  const modelHolder = new THREE.Group();
-  modelHolder.name = 'Custom_GLB_Holder';
-  const rawModel = gltf.scene;
-  modelHolder.add(rawModel);
+  const transformPivot = new THREE.Group();
+  transformPivot.name = 'Custom_GLB_TransformPivot';
+  const baseHolder = new THREE.Group();
+  baseHolder.name = 'Custom_GLB_BaseHolder';
 
-  // Inspect initial bounds & normalize orientation along -Z forward
-  rawModel.updateMatrixWorld(true);
-  const initialBox = new THREE.Box3().setFromObject(rawModel);
+  const rawModel = gltf.scene;
+  baseHolder.add(rawModel);
+  transformPivot.add(baseHolder);
+  bodyGroup.add(transformPivot);
+
+  // Measure real car meshes (stripping any baked shadow/floor quads)
+  const { carBox: initialBox } = measureVehicleBounds(rawModel);
   const initialSize = new THREE.Vector3();
   initialBox.getSize(initialSize);
 
-  // If the uploaded car lies along X instead of Z, rotate 90 deg so it faces Z
+  // Auto-align long axis along Z so front/rear aligns with simulator heading
   if (initialSize.x > initialSize.z * 1.15) {
     rawModel.rotation.y += Math.PI / 2;
   }
-  if (custom.customModelRotateY) {
-    rawModel.rotation.y += custom.customModelRotateY;
-  }
 
-  rawModel.updateMatrixWorld(true);
-  const orientedBox = new THREE.Box3().setFromObject(rawModel);
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  orientedBox.getSize(size);
-  orientedBox.getCenter(center);
+  const { carBox: orientedBox } = measureVehicleBounds(rawModel);
+  const orientedSize = new THREE.Vector3();
+  orientedBox.getSize(orientedSize);
 
-  // Normalize length to ~4.52m standard sedan/coupe scale
+  // Normalize length to ~4.52m standard car proportions
   const targetLen = 4.52;
-  const maxHoriz = Math.max(0.01, size.z, size.x);
+  const maxHoriz = Math.max(0.01, orientedSize.z, orientedSize.x);
   const scaleFactor = targetLen / maxHoriz;
   rawModel.scale.multiplyScalar(scaleFactor);
 
-  rawModel.updateMatrixWorld(true);
-  const scaledBox = new THREE.Box3().setFromObject(rawModel);
+  const { carBox: scaledCarBox, wheelsBox: scaledWheelsBox } = measureVehicleBounds(rawModel);
   const scaledCenter = new THREE.Vector3();
   const scaledSize = new THREE.Vector3();
-  scaledBox.getCenter(scaledCenter);
-  scaledBox.getSize(scaledSize);
+  scaledCarBox.getCenter(scaledCenter);
+  scaledCarBox.getSize(scaledSize);
 
+  // Prefer wheel contact bottom when wheels are present near the base of the car
+  let groundMinY = scaledCarBox.min.y;
+  if (
+    !scaledWheelsBox.isEmpty() &&
+    scaledWheelsBox.min.y >= scaledCarBox.min.y - 0.05 &&
+    scaledWheelsBox.min.y <= scaledCarBox.min.y + 0.35
+  ) {
+    groundMinY = scaledWheelsBox.min.y;
+  }
+
+  // Center XZ on origin and rest bottom of tires flush on y = 0
   rawModel.position.x -= scaledCenter.x;
   rawModel.position.z -= scaledCenter.z;
-  rawModel.position.y -= scaledBox.min.y;
+  rawModel.position.y -= groundMinY;
 
-  const chassisLength = Math.max(3.6, Math.min(8.5, scaledSize.z || 4.52));
-  const chassisWidth = Math.max(1.5, Math.min(2.6, scaledSize.x || 1.98));
-  const roofHeight = Math.max(1.05, Math.min(3.2, scaledSize.y || 1.32));
+  const baseChassisLength = Math.max(3.6, Math.min(8.5, scaledSize.z || 4.52));
+  const baseChassisWidth = Math.max(1.5, Math.min(2.6, scaledSize.x || 1.98));
+  const baseRoofHeight = Math.max(1.05, Math.min(3.2, scaledSize.y || 1.32));
 
-  // Enable shadows and rich automotive reflections on loaded materials
+  // Enable shadows, automotive environment reflections, and collect wheel nodes
   const detectedWheels: THREE.Object3D[] = [];
   let detectedSteeringWheel: THREE.Object3D | null = null;
   const wheelBox = new THREE.Box3();
@@ -85,7 +159,7 @@ export async function loadCustomGlbVehicle(
   const wheelWorldPos = new THREE.Vector3();
 
   rawModel.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
+    if (obj instanceof THREE.Mesh && obj.visible) {
       obj.castShadow = true;
       obj.receiveShadow = true;
       const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
@@ -123,10 +197,8 @@ export async function loadCustomGlbVehicle(
     }
   });
 
-  bodyGroup.add(modelHolder);
-
   // Ground contact shadow
-  const shadowGeo = new THREE.PlaneGeometry(chassisWidth + 0.6, chassisLength + 0.65);
+  const shadowGeo = new THREE.PlaneGeometry(baseChassisWidth + 0.6, baseChassisLength + 0.65);
   shadowGeo.rotateX(-Math.PI / 2);
   const shadowPlane = new THREE.Mesh(
     shadowGeo,
@@ -142,27 +214,27 @@ export async function loadCustomGlbVehicle(
 
   // Headlight spotlights + sockets
   const headlightLeft = new THREE.SpotLight(0xfff7ed, 0, 80, Math.PI / 4.6, 0.55, 1.35);
-  headlightLeft.position.set(-chassisWidth * 0.34, 0.62, -chassisLength * 0.51);
+  headlightLeft.position.set(-baseChassisWidth * 0.34, 0.62, -baseChassisLength * 0.51);
   const headlightTargetLeft = new THREE.Object3D();
   headlightTargetLeft.position.set(-0.9, 0.0, -24);
   bodyGroup.add(headlightLeft, headlightTargetLeft);
   headlightLeft.target = headlightTargetLeft;
 
   const headlightRight = new THREE.SpotLight(0xfff7ed, 0, 80, Math.PI / 4.6, 0.55, 1.35);
-  headlightRight.position.set(chassisWidth * 0.34, 0.62, -chassisLength * 0.51);
+  headlightRight.position.set(baseChassisWidth * 0.34, 0.62, -baseChassisLength * 0.51);
   const headlightTargetRight = new THREE.Object3D();
   headlightTargetRight.position.set(0.9, 0.0, -24);
   bodyGroup.add(headlightRight, headlightTargetRight);
   headlightRight.target = headlightTargetRight;
 
   const exhaustSocketL = new THREE.Object3D();
-  exhaustSocketL.position.set(-0.38, 0.25, chassisLength * 0.5 + 0.08);
+  exhaustSocketL.position.set(-0.38, 0.25, baseChassisLength * 0.5 + 0.08);
   const exhaustSocketR = new THREE.Object3D();
-  exhaustSocketR.position.set(0.38, 0.25, chassisLength * 0.5 + 0.08);
+  exhaustSocketR.position.set(0.38, 0.25, baseChassisLength * 0.5 + 0.08);
   bodyGroup.add(exhaustSocketL, exhaustSocketR);
 
-  const axleZ = chassisLength * 0.31;
-  const axleX = chassisWidth * 0.43;
+  const axleZ = baseChassisLength * 0.31;
+  const axleX = baseChassisWidth * 0.43;
   const wheelSockets: THREE.Object3D[] = [];
   for (const [wx, wz] of [
     [-axleX, -axleZ],
@@ -176,10 +248,8 @@ export async function loadCustomGlbVehicle(
     wheelSockets.push(s);
   }
 
-  // Fallback rig hooks so all physics, doors, blinkers, and cameras operate cleanly
   const steeringWheel = new THREE.Group();
   if (detectedSteeringWheel) {
-    // Wrap or leave safe dummy if pivot offsets differ in arbitrary GLBs
     steeringWheel.name = 'Steering_Wheel_Proxy';
   }
   const frontLeftPivot = new THREE.Group();
@@ -196,7 +266,7 @@ export async function loadCustomGlbVehicle(
   const dashLeftArrow = new THREE.MeshBasicMaterial({ color: 0x14532d });
   const dashRightArrow = new THREE.MeshBasicMaterial({ color: 0x14532d });
 
-  return {
+  const rig: PlayerVehicleRig = {
     root,
     bodyGroup,
     steeringWheel,
@@ -224,9 +294,36 @@ export async function loadCustomGlbVehicle(
     headlightTargetLeft,
     headlightTargetRight,
     wheelRadius: 0.35,
-    chassisLength,
-    chassisWidth,
-    cockpitEyeY: Math.max(0.98, roofHeight * 0.84),
+    chassisLength: baseChassisLength,
+    chassisWidth: baseChassisWidth,
+    cockpitEyeY: Math.max(0.98, baseRoofHeight * 0.84),
     cockpitFwdZ: 0.05,
   };
+
+  const applyCustomTransform = (c: CarCustomization) => {
+    const rotY = c.customModelRotateY ?? 0;
+    const scale = THREE.MathUtils.clamp(c.customModelScale ?? 1, 0.45, 2.2);
+    const offsetY = THREE.MathUtils.clamp(c.customModelOffsetY ?? 0, -1.0, 1.5);
+
+    transformPivot.rotation.y = rotY;
+    transformPivot.scale.setScalar(scale);
+    transformPivot.position.y = offsetY;
+
+    const rot90 = Math.abs(Math.sin(rotY)) > 0.7;
+    const l = (rot90 ? baseChassisWidth : baseChassisLength) * scale;
+    const w = (rot90 ? baseChassisLength : baseChassisWidth) * scale;
+
+    rig.chassisLength = l;
+    rig.chassisWidth = w;
+    rig.cockpitEyeY = Math.max(0.98, baseRoofHeight * scale * 0.84 + offsetY);
+
+    shadowPlane.scale.set(w / baseChassisWidth, 1, l / baseChassisLength);
+    headlightLeft.position.set(-w * 0.34, Math.max(0.35, 0.62 * scale + offsetY), -l * 0.51);
+    headlightRight.position.set(w * 0.34, Math.max(0.35, 0.62 * scale + offsetY), -l * 0.51);
+  };
+
+  rig.updateCustomTransform = applyCustomTransform;
+  applyCustomTransform(custom);
+
+  return rig;
 }
