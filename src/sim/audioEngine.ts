@@ -246,6 +246,52 @@ export class AudioEngine {
     osc.stop(t + 0.25);
   }
 
+  public playCountdownBeep(isGo: boolean): void {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = isGo ? 'sawtooth' : 'triangle';
+    if (isGo) {
+      osc.frequency.setValueAtTime(880, t);
+      osc.frequency.setValueAtTime(1174.66, t + 0.11);
+      g.gain.setValueAtTime(0.22, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.36);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.38);
+    } else {
+      osc.frequency.setValueAtTime(440, t);
+      g.gain.setValueAtTime(0.16, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.15);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.16);
+    }
+  }
+
+  public playFinishFanfare(): void {
+    if (!this.initialized || !this.ctx || !this.masterGain || this.muted) return;
+    const t = this.ctx.currentTime;
+    const notes = [523.25, 659.25, 783.99, 1046.5];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      const start = t + idx * 0.085;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(0.14, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + 0.28);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.3);
+    });
+  }
+
   public dispose(): void {
     try {
       this.engineOsc1?.stop();

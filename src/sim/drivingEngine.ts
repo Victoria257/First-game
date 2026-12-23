@@ -5,8 +5,11 @@ import type {
   DriveHistoryEntry,
   DrivingTelemetry,
   InstructorNotice,
+  RacePhase,
+  RacerStanding,
   TimeOfDay,
   TrackId,
+  TrackRaceMode,
   TrafficDot,
   TrafficFineRecord,
   TransmissionMode,
@@ -23,6 +26,7 @@ import {
 import { createRoadTextures, type RoadTextures } from './textures';
 import {
   createPlayerVehicle,
+  createRaceSportsCar,
   createTrafficVehicle,
   DEFAULT_CAR_CUSTOMIZATION,
   type PlayerVehicleRig,
@@ -48,6 +52,17 @@ interface TrafficAgent {
   heading: number;
   isBraking: boolean;
   hitPauseTimer: number;
+  isRival?: boolean;
+  rivalId?: 'rival_1' | 'rival_2';
+  rivalName?: string;
+  rivalCarLabel?: string;
+  rivalColor?: string;
+  racerLapMeters?: number;
+  raceFinished?: boolean;
+  raceFinishTimeSec?: number | null;
+  raceFinishPlace?: 1 | 2 | 3 | null;
+  rivalMaxSpeedMs?: number;
+  rivalAccelRate?: number;
 }
 
 interface FlameParticle {
@@ -99,10 +114,25 @@ export class DrivingEngine {
   private world!: WorldEnvironment;
   private playerRig!: PlayerVehicleRig;
   private initialTrackId: TrackId = 'city_highway';
+  private trackRaceMode: TrackRaceMode = 'race_3';
   private carCustomization: CarCustomization = { ...DEFAULT_CAR_CUSTOMIZATION };
   private currentSpec: VehiclePhysicsSpec = getVehiclePhysicsSpec(DEFAULT_CAR_CUSTOMIZATION.model);
   private modelLoadSeq = 0;
   private trafficAgents: TrafficAgent[] = [];
+
+  // Speed Circuit Race / Time-Trial state
+  private racePhase: RacePhase = 'idle';
+  private raceCountdownTimer = 0;
+  private raceGoBannerTimer = 0;
+  private raceLastBeep = 4;
+  private raceElapsedSec = 0;
+  private bestSoloLapSec: number | null = null;
+  private playerRaceMeters = 0;
+  private prevRacePlayerS = 0;
+  private playerFinished = false;
+  private playerFinishTimeSec: number | null = null;
+  private playerFinishPlace: 1 | 2 | 3 | null = null;
+  private finishedOrderCount = 0;
 
   // VFX Pools (Exhaust shift flames, tire smoke, asphalt skidmarks)
   private vfxGroup!: THREE.Group;
@@ -239,6 +269,7 @@ export class DrivingEngine {
     input: InputManager;
     audio: AudioEngine;
     initialTrackId?: TrackId;
+    initialTrackRaceMode?: TrackRaceMode;
     initialCarCustomization?: CarCustomization;
     onTelemetry: (t: DrivingTelemetry) => void;
     onNotice: (n: InstructorNotice) => void;
@@ -256,6 +287,9 @@ export class DrivingEngine {
     this.audio = opts.audio;
     if (opts.initialTrackId) {
       this.initialTrackId = opts.initialTrackId;
+    }
+    if (opts.initialTrackRaceMode) {
+      this.trackRaceMode = opts.initialTrackRaceMode;
     }
     if (opts.initialCarCustomization) {
       this.carCustomization = { ...opts.initialCarCustomization };
@@ -559,24 +593,95 @@ export class DrivingEngine {
     }
   }
 
+  private clearAllTrafficAgents(): void {
+    for (const a of this.trafficAgents) {
+      this.scene.remove(a.rig.root);
+      this.disposeRigTree(a.rig.root);
+    }
+    this.trafficAgents = [];
+  }
+
   private spawnTraffic(): void {
     if (this.road.trackId === 'speed_circuit') {
-      const sportKinds: TrafficVehicleKind[] = [
-        'supercar',
-        'sedan',
-        'hatchback',
-        'suv',
-        'supercar',
-        'pickup',
-        'sedan',
+      if (this.trackRaceMode === 'solo_time') {
+        // Solo time-trial: completely open track without other drivers
+        return;
+      }
+
+      // 3-car side-by-side grid race: 2 GT sport rivals + player
+      const startS = this.road.playerStartS;
+      const rivals = [
+        {
+          id: 901,
+          rivalId: 'rival_1' as const,
+          rivalName: 'Пілот #7',
+          rivalCarLabel: 'GT3 Червоний #7',
+          rivalColor: '#ef4444',
+          baseD: 0.0,
+          bodyColor: 0xdc2626,
+          stripeColor: 0xf8fafc,
+          caliperColor: 0xfacc15,
+          raceNumber: '7',
+          maxSpeedMs: 206 / 3.6,
+          accelRate: 11.4,
+        },
+        {
+          id: 902,
+          rivalId: 'rival_2' as const,
+          rivalName: 'Пілот #21',
+          rivalCarLabel: 'GT3 Синій #21',
+          rivalColor: '#38bdf8',
+          baseD: -4.2,
+          bodyColor: 0x0284c7,
+          stripeColor: 0xbef264,
+          caliperColor: 0xef4444,
+          raceNumber: '21',
+          maxSpeedMs: 215 / 3.6,
+          accelRate: 10.9,
+        },
       ];
-      const totalLen = this.road.totalLength;
-      const laneOffsets = [-OUTER_LANE_OFFSET, -LANE_OFFSET, LANE_OFFSET, OUTER_LANE_OFFSET];
-      const trackCount = 16;
-      for (let i = 0; i < trackCount; i++) {
-        const s = this.road.wrapS(this.road.playerStartS + 140 + (i * (totalLen - 220)) / trackCount);
-        const laneD = laneOffsets[i % laneOffsets.length];
-        this.createTrafficAgent(i + 1, sportKinds[i % sportKinds.length], i, s, laneD, 1);
+
+      for (const rv of rivals) {
+        const rig = createRaceSportsCar({
+          bodyColor: rv.bodyColor,
+          stripeColor: rv.stripeColor,
+          caliperColor: rv.caliperColor,
+          raceNumber: rv.raceNumber,
+        });
+        const sample = this.road.getSampleAtS(startS);
+        const pos = sample.pos.clone().addScaledVector(sample.right, rv.baseD);
+        const heading = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+        rig.root.position.set(pos.x, pos.y + 0.1, pos.z);
+        rig.root.rotation.y = heading;
+        this.scene.add(rig.root);
+
+        this.trafficAgents.push({
+          id: rv.id,
+          rig,
+          s: startS,
+          baseD: rv.baseD,
+          d: rv.baseD,
+          dir: 1,
+          speed: 0,
+          desiredSpeedFactor: 1,
+          x: pos.x,
+          y: pos.y + 0.1,
+          z: pos.z,
+          heading,
+          isBraking: false,
+          hitPauseTimer: 0,
+          isRival: true,
+          rivalId: rv.rivalId,
+          rivalName: rv.rivalName,
+          rivalCarLabel: rv.rivalCarLabel,
+          rivalColor: rv.rivalColor,
+          racerLapMeters: 0,
+          raceFinished: false,
+          raceFinishTimeSec: null,
+          raceFinishPlace: null,
+          rivalMaxSpeedMs: rv.maxSpeedMs,
+          rivalAccelRate: rv.accelRate,
+        });
       }
       return;
     }
@@ -650,6 +755,7 @@ export class DrivingEngine {
   }
 
   private clearTrafficAroundPlayer(backMeters = 36, forwardMeters = 52): void {
+    if (this.road.trackId === 'speed_circuit') return;
     const inRightDriveway = this.currentD > ROAD_HALF_WIDTH;
     for (const a of this.trafficAgents) {
       const sameLateralCorridor = inRightDriveway
@@ -705,18 +811,41 @@ export class DrivingEngine {
     return this.road.trackId;
   }
 
-  public setTrack(trackId: TrackId): void {
+  public getTrackRaceMode(): TrackRaceMode {
+    return this.trackRaceMode;
+  }
+
+  public setTrackRaceMode(mode: TrackRaceMode): void {
+    if (this.trackRaceMode === mode) return;
+    this.trackRaceMode = mode;
+    if (this.road.trackId === 'speed_circuit') {
+      const shouldArchive = this.distanceMeters > 30;
+      this.clearAllTrafficAgents();
+      this.spawnTraffic();
+      this.resetPlayerCar(shouldArchive);
+      this.emitNotice(
+        mode === 'solo_time'
+          ? 'Трек: без гравців, з відліком часу'
+          : 'Трек: гонка 3 спорткарів — старт по сигналу!',
+        'good',
+      );
+    } else {
+      this.publishTelemetry(this.input.poll(0));
+    }
+  }
+
+  public setTrack(trackId: TrackId, raceMode?: TrackRaceMode): void {
+    if (raceMode) {
+      this.trackRaceMode = raceMode;
+    }
     if (this.road.trackId === trackId) {
+      this.clearAllTrafficAgents();
+      this.spawnTraffic();
       this.resetPlayerCar(true);
       return;
     }
     this.archiveCurrentSession();
-
-    for (const a of this.trafficAgents) {
-      this.scene.remove(a.rig.root);
-      this.disposeRigTree(a.rig.root);
-    }
-    this.trafficAgents = [];
+    this.clearAllTrafficAgents();
 
     for (const m of this.skidPool) {
       m.visible = false;
@@ -769,7 +898,13 @@ export class DrivingEngine {
 
     const garageZone = this.road.parkingZones.find((z) => z.id === 'house_garage');
     const startS = garageZone ? this.road.wrapS(garageZone.centerS + 5.0) : this.road.playerStartS;
-    const startD = garageZone ? 16.6 : OUTER_LANE_OFFSET;
+    const startD = garageZone
+      ? 16.6
+      : this.road.trackId === 'speed_circuit'
+        ? this.trackRaceMode === 'race_3'
+          ? 4.2
+          : 0.0
+        : OUTER_LANE_OFFSET;
     const sample = this.road.getSampleAtS(startS);
     const pos = sample.pos.clone().addScaledVector(sample.right, startD);
     const fwd = garageZone ? sample.right.clone().negate() : sample.tangent;
@@ -809,6 +944,52 @@ export class DrivingEngine {
     this.steerKickVel = 0;
     this.impactShake = 0;
     this.brakeReleasedSinceStop = false;
+
+    // Reset race / time-trial state & line up rival sports cars on the grid
+    this.prevRacePlayerS = startS;
+    this.playerRaceMeters = 0;
+    this.playerFinished = false;
+    this.playerFinishTimeSec = null;
+    this.playerFinishPlace = null;
+    this.finishedOrderCount = 0;
+    this.raceElapsedSec = 0;
+
+    if (this.road.trackId === 'speed_circuit') {
+      this.racePhase = 'countdown';
+      this.raceCountdownTimer = 3.25;
+      this.raceGoBannerTimer = 0;
+      this.raceLastBeep = 4;
+
+      const gridLaneSlots = [0.0, -4.2];
+      let rivalIdx = 0;
+      for (const a of this.trafficAgents) {
+        if (!a.isRival) continue;
+        const slotD = gridLaneSlots[rivalIdx % gridLaneSlots.length];
+        rivalIdx++;
+        a.s = startS;
+        a.baseD = slotD;
+        a.d = slotD;
+        a.speed = 0;
+        a.hitPauseTimer = 0;
+        a.racerLapMeters = 0;
+        a.raceFinished = false;
+        a.raceFinishTimeSec = null;
+        a.raceFinishPlace = null;
+        const rPos = sample.pos.clone().addScaledVector(sample.right, slotD);
+        const rHead = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+        a.x = rPos.x;
+        a.y = rPos.y + 0.1;
+        a.z = rPos.z;
+        a.heading = rHead;
+        a.rig.root.position.set(a.x, a.y, a.z);
+        a.rig.root.rotation.set(0, rHead, 0);
+      }
+    } else {
+      this.racePhase = 'idle';
+      this.raceCountdownTimer = 0;
+      this.raceGoBannerTimer = 0;
+      this.raceLastBeep = 4;
+    }
 
     this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
     this.playerRig.root.rotation.set(0, this.carHeading, 0);
@@ -1362,6 +1543,35 @@ export class DrivingEngine {
       }
 
       this.driveActiveSec += dt;
+
+      if (this.road.trackId === 'speed_circuit') {
+        if (this.racePhase === 'countdown') {
+          this.raceCountdownTimer -= dt;
+          const step = Math.ceil(Math.max(0, this.raceCountdownTimer));
+          if (step < this.raceLastBeep && step >= 1 && step <= 3) {
+            this.raceLastBeep = step;
+            this.audio.playCountdownBeep(false);
+          }
+          if (this.raceCountdownTimer <= 0) {
+            this.raceCountdownTimer = 0;
+            this.racePhase = 'racing';
+            this.raceGoBannerTimer = 1.25;
+            this.audio.playCountdownBeep(true);
+            this.emitNotice(
+              this.trackRaceMode === 'race_3'
+                ? 'СТАРТ! Гонка 3 спорткарів розпочалась!'
+                : 'СТАРТ! Відлік часу пішов!',
+              'good',
+            );
+          }
+        } else if (this.racePhase === 'racing' || this.racePhase === 'finished') {
+          this.raceElapsedSec += dt;
+          if (this.raceGoBannerTimer > 0) {
+            this.raceGoBannerTimer = Math.max(0, this.raceGoBannerTimer - dt);
+          }
+        }
+      }
+
       this.updatePlayerPhysics(
         dt,
         inputState.steer,
@@ -1369,6 +1579,52 @@ export class DrivingEngine {
         inputState.brake,
         inputState.handbrake,
       );
+
+      if (this.road.trackId === 'speed_circuit') {
+        const ds = this.road.signedDeltaS(this.prevRacePlayerS, this.currentS);
+        if (Math.abs(ds) < 120 && this.racePhase !== 'countdown') {
+          this.playerRaceMeters += ds;
+        }
+        this.prevRacePlayerS = this.currentS;
+
+        const raceTargetMeters = this.road.totalLength + 4.8;
+        if (
+          this.racePhase === 'racing' &&
+          !this.playerFinished &&
+          this.playerRaceMeters >= raceTargetMeters
+        ) {
+          this.playerFinished = true;
+          this.playerFinishTimeSec = this.raceElapsedSec;
+          this.finishedOrderCount++;
+          this.playerFinishPlace = Math.min(3, this.finishedOrderCount) as 1 | 2 | 3;
+          this.racePhase = 'finished';
+          this.audio.playFinishFanfare();
+
+          const m = Math.floor(this.playerFinishTimeSec / 60);
+          const s = (this.playerFinishTimeSec % 60).toFixed(2).padStart(5, '0');
+          const timeStr = `${String(m).padStart(2, '0')}:${s}`;
+
+          if (this.trackRaceMode === 'solo_time') {
+            const isBest =
+              this.bestSoloLapSec === null || this.playerFinishTimeSec < this.bestSoloLapSec;
+            if (isBest) {
+              this.bestSoloLapSec = this.playerFinishTimeSec;
+            }
+            this.emitNotice(
+              isBest
+                ? `Фініш! Новий рекорд кола: ${timeStr}`
+                : `Фініш! Час кола: ${timeStr}`,
+              'good',
+            );
+          } else {
+            this.emitNotice(
+              `Фініш! Ваше місце: ${this.playerFinishPlace}-е · Час ${timeStr}`,
+              this.playerFinishPlace === 1 ? 'good' : 'info',
+            );
+          }
+        }
+      }
+
       this.sessionTopSpeedKmh = Math.max(
         this.sessionTopSpeedKmh,
         Math.round(Math.abs(this.carSpeed) * 3.6),
@@ -1410,12 +1666,34 @@ export class DrivingEngine {
     const speedKmh = absSpeed * 3.6;
     const wheelR = this.playerRig.wheelRadius || 0.345;
 
+    // Holding car stationary during race start countdown while allowing launch RPM revving
+    if (this.road.trackId === 'speed_circuit' && this.racePhase === 'countdown') {
+      this.carSpeed = 0;
+      const revTarget = THREE.MathUtils.clamp(
+        spec.idleRpm + throttleInput * 4600,
+        spec.idleRpm,
+        spec.redlineRpm * 0.85,
+      );
+      this.rpm = THREE.MathUtils.damp(this.rpm, revTarget, 12, dt);
+      this.visualSteer = THREE.MathUtils.damp(this.visualSteer, steerInput, 12, dt);
+      const frontAngle = -this.visualSteer * 0.45;
+      this.playerRig.frontLeftPivot.rotation.y = frontAngle;
+      this.playerRig.frontRightPivot.rotation.y = frontAngle;
+      const maxWheelRad = THREE.MathUtils.degToRad(this.input.config.steerMaxAngleDeg * 0.5);
+      this.playerRig.steeringWheel.rotation.z = -this.visualSteer * maxWheelRad;
+      this.playerRig.brakeLights.emissiveIntensity = brakeInput > 0.08 || handbrake ? 2.45 : 0.45;
+      return;
+    }
+
     // Throttle ALWAYS drives (forward in D 1..8, reverse in R). Brake ALWAYS slows/stops.
     const effectiveThrottle = throttleInput;
     const effectiveBrake = brakeInput;
 
     const maxSpeedKmhCfg = THREE.MathUtils.clamp(this.input.config.maxSpeedKmh || 140, 40, 310);
-    const maxSpeedMs = maxSpeedKmhCfg / 3.6;
+    const effectiveMaxSpeedKmh = this.road.unlimitedSpeed
+      ? Math.max(maxSpeedKmhCfg, 260)
+      : maxSpeedKmhCfg;
+    const maxSpeedMs = effectiveMaxSpeedKmh / 3.6;
 
     // PDK / Automatic gearbox shifting across spec.gearRatios (8-speed PDK on GTS-911!)
     if (this.pdkShiftTimer > 0) {
@@ -1973,23 +2251,34 @@ export class DrivingEngine {
               agent.speed * (aFwdX * nx + aFwdZ * nz);
 
             if (relVn < -1.25) {
-              const impactSpd = Math.abs(this.carSpeed) + Math.abs(agent.speed) * 0.4;
-              agent.speed = 0;
-              agent.hitPauseTimer = 1.8;
-              const lateralDot = (agent.x - this.carX) * rightX + (agent.z - this.carZ) * rightZ;
-              const sideSign = lateralDot >= 0 ? -1 : 1;
-              this.triggerImpactFeedback(
-                impactSpd,
-                sideSign,
-                sd.sample.zone,
-                'ДТП! Зіткнення з транспортом',
-                'ст. 124 КУпАП',
-                850,
-                10,
-              );
+              if (this.road.unlimitedSpeed) {
+                // Wheel-to-wheel track racing bump: physical knock & slow down without halting or PDD fine
+                this.carSpeed *= 0.76;
+                agent.speed *= 0.76;
+                this.impactShake = Math.min(0.8, 0.25 + Math.abs(relVn) * 0.03);
+                this.lastImpactAt = Date.now();
+                this.audio.playBump(0.45);
+              } else {
+                const impactSpd = Math.abs(this.carSpeed) + Math.abs(agent.speed) * 0.4;
+                agent.speed = 0;
+                agent.hitPauseTimer = 1.8;
+                const lateralDot = (agent.x - this.carX) * rightX + (agent.z - this.carZ) * rightZ;
+                const sideSign = lateralDot >= 0 ? -1 : 1;
+                this.triggerImpactFeedback(
+                  impactSpd,
+                  sideSign,
+                  sd.sample.zone,
+                  'ДТП! Зіткнення з транспортом',
+                  'ст. 124 КУпАП',
+                  850,
+                  10,
+                );
+              }
             } else if (relVn < 0) {
               // Gentle grazing / sliding past — do not lock speed to zero
-              agent.hitPauseTimer = Math.max(agent.hitPauseTimer, 0.8);
+              if (!this.road.unlimitedSpeed) {
+                agent.hitPauseTimer = Math.max(agent.hitPauseTimer, 0.8);
+              }
               this.carSpeed *= 0.96;
             }
           }
@@ -2102,10 +2391,123 @@ export class DrivingEngine {
     const totalLen = this.road.totalLength;
     const isNight = this.timeOfDay === 'night';
     const rc = this.road.railCrossing;
+    const raceTargetMeters = totalLen + 4.8;
 
     for (let i = 0; i < this.trafficAgents.length; i++) {
       const a = this.trafficAgents[i];
       const sample = this.road.getSampleAtS(a.s);
+
+      if (a.isRival) {
+        // Hold rivals stationary while paused or during start countdown signal
+        if (this.paused || this.racePhase === 'countdown') {
+          a.speed = 0;
+          a.isBraking = true;
+          a.rig.brakeMat.emissiveIntensity = 1.65;
+          a.rig.headlightMat.emissiveIntensity = isNight ? 2.2 : 1.0;
+          continue;
+        }
+
+        // Corner speed estimation by looking ahead along track tangent
+        const ahead1 = this.road.getSampleAtS(a.s + 42);
+        const ahead2 = this.road.getSampleAtS(a.s + 88);
+        const dot1 = sample.tangent.x * ahead1.tangent.x + sample.tangent.z * ahead1.tangent.z;
+        const dot2 = sample.tangent.x * ahead2.tangent.x + sample.tangent.z * ahead2.tangent.z;
+        const curv = Math.max(0, Math.max(1 - dot1, (1 - dot2) * 0.72));
+        const maxCruise = a.raceFinished ? 34 : (a.rivalMaxSpeedMs ?? 57);
+        let targetSpeed = THREE.MathUtils.clamp(maxCruise - curv * 76, 26, maxCruise);
+
+        // Find forward clearance in current lane and try overtaking in [-4.2, 0, 4.2] if blocked
+        const checkLaneMinGap = (laneD: number): { ahead: number; behind: number } => {
+          let ahead = 999;
+          let behind = 999;
+          for (let j = 0; j < this.trafficAgents.length; j++) {
+            if (i === j) continue;
+            const b = this.trafficAgents[j];
+            if (Math.abs(b.d - laneD) > 2.25) continue;
+            const ds = this.road.signedDeltaS(a.s, b.s);
+            if (ds >= 0 && ds < ahead) ahead = ds;
+            else if (ds < 0 && -ds < behind) behind = -ds;
+          }
+          if (Math.abs(this.currentD - laneD) < 2.35) {
+            const dsP = this.road.signedDeltaS(a.s, this.currentS);
+            if (dsP >= 0 && dsP < ahead) ahead = dsP;
+            else if (dsP < 0 && -dsP < behind) behind = -dsP;
+          }
+          return { ahead, behind };
+        };
+
+        const curClear = checkLaneMinGap(a.d);
+        if (curClear.ahead < 26 && dot1 > 0.92) {
+          const candidateLanes = [-4.2, 0.0, 4.2];
+          let bestLane = a.baseD;
+          let bestGap = curClear.ahead;
+          for (const cand of candidateLanes) {
+            if (Math.abs(cand - a.d) < 1.2) continue;
+            const c = checkLaneMinGap(cand);
+            if (c.behind > 7.5 && c.ahead > bestGap + 6) {
+              bestGap = c.ahead;
+              bestLane = cand;
+            }
+          }
+          a.baseD = bestLane;
+        }
+
+        a.d = THREE.MathUtils.damp(a.d, a.baseD, 2.8, dt);
+
+        const stopGap = 7.2;
+        if (curClear.ahead < 28) {
+          const safeFactor = Math.max(0.25, (curClear.ahead - stopGap) / 22);
+          targetSpeed = Math.min(targetSpeed, maxCruise * safeFactor);
+        }
+
+        const prevSpeed = a.speed;
+        const accelRate = a.rivalAccelRate ?? 10.8;
+        if (targetSpeed < a.speed) {
+          a.speed = Math.max(targetSpeed, a.speed - 17.5 * dt);
+          a.isBraking = a.speed < prevSpeed - 0.05;
+        } else {
+          a.speed = Math.min(targetSpeed, a.speed + accelRate * dt);
+          a.isBraking = false;
+        }
+
+        if (curClear.ahead <= 5.5) {
+          a.speed = Math.min(a.speed, 4.0);
+          a.isBraking = true;
+        }
+
+        a.s = (a.s + a.speed * dt + totalLen) % totalLen;
+        a.racerLapMeters = (a.racerLapMeters ?? 0) + a.speed * dt;
+        if (
+          (this.racePhase === 'racing' || this.racePhase === 'finished') &&
+          !a.raceFinished &&
+          a.racerLapMeters >= raceTargetMeters
+        ) {
+          a.raceFinished = true;
+          this.finishedOrderCount++;
+          a.raceFinishTimeSec = this.raceElapsedSec;
+          a.raceFinishPlace = Math.min(3, this.finishedOrderCount) as 1 | 2 | 3;
+        }
+
+        const nextSample = this.road.getSampleAtS(a.s);
+        const pos = nextSample.pos.clone().addScaledVector(nextSample.right, a.d);
+        const fwd = nextSample.tangent;
+        const heading = Math.atan2(-fwd.x, -fwd.z);
+
+        a.x = pos.x;
+        a.y = pos.y + 0.1;
+        a.z = pos.z;
+        a.heading = heading;
+
+        a.rig.root.position.set(a.x, a.y, a.z);
+        a.rig.root.rotation.set(Math.asin(THREE.MathUtils.clamp(fwd.y, -0.25, 0.25)), heading, 0);
+
+        for (const w of a.rig.wheels) {
+          w.rotation.x -= (a.speed / 0.36) * dt;
+        }
+        a.rig.brakeMat.emissiveIntensity = a.isBraking ? 2.3 : isNight ? 0.65 : 0.4;
+        a.rig.headlightMat.emissiveIntensity = isNight ? 2.4 : 1.1;
+        continue;
+      }
 
       // Narrowing zone lane merge: outer lanes smoothly merge to inner lane
       const narrowFactor = this.road.getNarrowingFactorAtS(a.s);
@@ -2667,17 +3069,90 @@ export class DrivingEngine {
       z: a.z,
       heading: a.heading,
       isStopped: a.speed < 1.2,
+      isRival: a.isRival,
+      color: a.rivalColor,
     }));
 
+    const isSpeedCircuit = this.road.trackId === 'speed_circuit';
+    const raceTargetMeters = this.road.totalLength + 4.8;
     const rawLap = this.road.wrapS(this.currentS - this.road.playerStartS);
-    const lapMeters =
-      rawLap > this.road.totalLength - 18 && this.distanceMeters < 45 ? 0 : rawLap;
-    const remainingMeters = Math.max(0, this.road.totalLength - lapMeters);
+    const lapMeters = isSpeedCircuit
+      ? Math.max(0, Math.min(raceTargetMeters, this.playerRaceMeters))
+      : rawLap > this.road.totalLength - 18 && this.distanceMeters < 45
+        ? 0
+        : rawLap;
+    const remainingMeters = Math.max(
+      0,
+      (isSpeedCircuit ? raceTargetMeters : this.road.totalLength) - lapMeters,
+    );
+
+    const standings: RacerStanding[] = [];
+    if (isSpeedCircuit && this.trackRaceMode === 'race_3') {
+      const rawEntries: RacerStanding[] = [
+        {
+          id: 'player',
+          name: 'Ви (Гравець)',
+          carLabel: this.carCustomization.customModelName || this.currentSpec.displayName,
+          color: '#f59e0b',
+          place: 1,
+          progressRatio: Math.min(1, Math.max(0, this.playerRaceMeters / raceTargetMeters)),
+          distanceMeters: Math.round(Math.max(0, this.playerRaceMeters)),
+          speedKmh: Math.round(Math.abs(this.carSpeed) * 3.6),
+          finished: this.playerFinished,
+          finishTimeSec: this.playerFinishTimeSec,
+          isPlayer: true,
+        },
+      ];
+
+      for (const a of this.trafficAgents) {
+        if (!a.isRival || !a.rivalId) continue;
+        const dist = Math.max(0, a.racerLapMeters ?? 0);
+        rawEntries.push({
+          id: a.rivalId,
+          name: a.rivalName || 'Суперник',
+          carLabel: a.rivalCarLabel || 'GT3 Спорткар',
+          color: a.rivalColor || '#ef4444',
+          place: 2,
+          progressRatio: Math.min(1, dist / raceTargetMeters),
+          distanceMeters: Math.round(dist),
+          speedKmh: Math.round(Math.abs(a.speed) * 3.6),
+          finished: Boolean(a.raceFinished),
+          finishTimeSec: a.raceFinishTimeSec ?? null,
+          isPlayer: false,
+        });
+      }
+
+      rawEntries.sort((a, b) => {
+        if (a.finished && b.finished) {
+          return (a.finishTimeSec ?? 9999) - (b.finishTimeSec ?? 9999);
+        }
+        if (a.finished !== b.finished) return a.finished ? -1 : 1;
+        return b.distanceMeters - a.distanceMeters;
+      });
+      rawEntries.forEach((r, idx) => {
+        r.place = (idx + 1) as 1 | 2 | 3;
+      });
+      standings.push(...rawEntries);
+    }
+
+    const countdownNum =
+      isSpeedCircuit && this.racePhase === 'countdown'
+        ? Math.max(1, Math.min(3, Math.ceil(this.raceCountdownTimer)))
+        : isSpeedCircuit && this.racePhase === 'racing' && this.raceGoBannerTimer > 0
+          ? 0
+          : -1;
 
     this.onTelemetry({
       trackId: this.road.trackId,
       trackLabel: this.road.trackLabel,
       unlimitedSpeed: this.road.unlimitedSpeed,
+      trackRaceMode: this.trackRaceMode,
+      racePhase: isSpeedCircuit ? this.racePhase : 'idle',
+      raceCountdown: countdownNum,
+      raceElapsedSec: this.raceElapsedSec,
+      bestSoloLapSec: this.bestSoloLapSec,
+      playerFinishPlace: this.playerFinishPlace,
+      standings,
       speedKmh: Math.round(Math.abs(this.carSpeed) * 3.6),
       rpm: Math.round(this.rpm),
       maxRpm: this.currentSpec.redlineRpm,
@@ -2687,7 +3162,9 @@ export class DrivingEngine {
       brake: inputState.brake,
       zone: sample.zone,
       speedLimitKmh: sample.speedLimitKmh,
-      maxSpeedKmh: this.input.config.maxSpeedKmh || 140,
+      maxSpeedKmh: this.road.unlimitedSpeed
+        ? Math.max(this.input.config.maxSpeedKmh || 140, 260)
+        : this.input.config.maxSpeedKmh || 140,
       leftBlinker: this.leftBlinker,
       rightBlinker: this.rightBlinker,
       headlights: this.headlights,

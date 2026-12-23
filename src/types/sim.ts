@@ -3,6 +3,22 @@ export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type TransmissionMode = 'auto' | 'manual';
 export type ZoneType = 'city' | 'countryside';
 export type TrackId = 'city_highway' | 'speed_circuit';
+export type TrackRaceMode = 'solo_time' | 'race_3';
+export type RacePhase = 'idle' | 'countdown' | 'racing' | 'finished';
+
+export interface RacerStanding {
+  id: 'player' | 'rival_1' | 'rival_2';
+  name: string;
+  carLabel: string;
+  color: string;
+  place: 1 | 2 | 3;
+  progressRatio: number;
+  distanceMeters: number;
+  speedKmh: number;
+  finished: boolean;
+  finishTimeSec: number | null;
+  isPlayer: boolean;
+}
 
 export type CarModelType =
   | 'supercar'
@@ -124,6 +140,8 @@ export interface TrafficDot {
   z: number;
   heading: number;
   isStopped: boolean;
+  isRival?: boolean;
+  color?: string;
 }
 
 export interface TrafficLightSnapshot {
@@ -168,6 +186,13 @@ export interface DrivingTelemetry {
   trackId: TrackId;
   trackLabel: string;
   unlimitedSpeed: boolean;
+  trackRaceMode: TrackRaceMode;
+  racePhase: RacePhase;
+  raceCountdown: number;
+  raceElapsedSec: number;
+  bestSoloLapSec: number | null;
+  playerFinishPlace: 1 | 2 | 3 | null;
+  standings: RacerStanding[];
   speedKmh: number;
   rpm: number;
   maxRpm: number;

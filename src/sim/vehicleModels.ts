@@ -2675,3 +2675,281 @@ export function createTrafficVehicle(
     width,
   };
 }
+
+const raceNumberCache = new Map<string, THREE.CanvasTexture>();
+function getRaceNumberTexture(raceNumber: string): THREE.CanvasTexture {
+  const cached = raceNumberCache.get(raceNumber);
+  if (cached) return cached;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, 128, 128);
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(64, 64, 56, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#09090b';
+  ctx.lineWidth = 8;
+  ctx.stroke();
+  ctx.fillStyle = '#09090b';
+  ctx.font = 'bold 64px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(raceNumber, 64, 68);
+  const tex = markShared(new THREE.CanvasTexture(canvas));
+  tex.colorSpace = THREE.SRGBColorSpace;
+  raceNumberCache.set(raceNumber, tex);
+  return tex;
+}
+
+export function createRaceSportsCar(opts: {
+  bodyColor: number;
+  stripeColor: number;
+  caliperColor: number;
+  raceNumber: string;
+}): TrafficVehicleRig {
+  const root = new THREE.Group();
+  const pbr = getVehiclePbrMaps();
+
+  const length = 4.56;
+  const width = 2.02;
+  const wheelR = 0.36;
+  const axleZ = 1.42;
+  const axleX = 0.855;
+
+  const paintMat = new THREE.MeshPhysicalMaterial({
+    color: opts.bodyColor,
+    metalness: 0.78,
+    roughness: 0.14,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.06,
+    envMapIntensity: 1.45,
+  });
+
+  const stripeMat = new THREE.MeshPhysicalMaterial({
+    color: opts.stripeColor,
+    metalness: 0.45,
+    roughness: 0.2,
+    clearcoat: 0.9,
+  });
+
+  const carbonMat = new THREE.MeshStandardMaterial({
+    color: 0x18181b,
+    normalMap: pbr.carbonNormal,
+    roughnessMap: pbr.carbonRoughness,
+    roughness: 0.42,
+    metalness: 0.25,
+  });
+
+  const chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xe4e4e7,
+    roughness: 0.14,
+    metalness: 0.95,
+  });
+
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x090d16,
+    roughness: 0.04,
+    metalness: 0.78,
+    clearcoat: 1.0,
+    envMapIntensity: 1.4,
+  });
+
+  const headlightMat = new THREE.MeshStandardMaterial({
+    color: 0xf0f9ff,
+    emissive: 0xe0f2fe,
+    emissiveIntensity: 1.25,
+  });
+
+  const brakeMat = new THREE.MeshStandardMaterial({
+    color: 0x991b1b,
+    emissive: 0xef4444,
+    emissiveIntensity: 0.55,
+  });
+
+  // Ground contact shadow
+  const shadowGeo = new THREE.PlaneGeometry(width + 0.55, length + 0.65);
+  shadowGeo.rotateX(-Math.PI / 2);
+  const shadowPlane = new THREE.Mesh(
+    shadowGeo,
+    new THREE.MeshBasicMaterial({
+      map: getSharedShadowTexture(),
+      transparent: true,
+      depthWrite: false,
+      opacity: 0.72,
+    }),
+  );
+  shadowPlane.position.y = 0.02;
+  root.add(shadowPlane);
+
+  // Widebody GT3 Sculpted Coupe Hull
+  const stations: LoftStation[] = [
+    { z: -2.28, halfWBottom: 0.68, halfWMid: 0.74, halfWBelt: 0.66, halfWCabin: 0.45, yBottom: 0.16, yMid: 0.26, yBelt: 0.35, yCrownCenter: 0.34, yFenderCrest: 0.38, flareOut: 0 },
+    { z: -1.96, halfWBottom: 0.88, halfWMid: 0.97, halfWBelt: 0.93, halfWCabin: 0.72, yBottom: 0.16, yMid: 0.39, yBelt: 0.57, yCrownCenter: 0.52, yFenderCrest: 0.65, flareOut: 0.05 },
+    { z: -1.42, halfWBottom: 0.89, halfWMid: 1.01, halfWBelt: 0.99, halfWCabin: 0.76, yBottom: 0.16, yMid: 0.46, yBelt: 0.69, yCrownCenter: 0.64, yFenderCrest: 0.74, flareOut: 0.06 },
+    { z: -0.82, halfWBottom: 0.88, halfWMid: 0.97, halfWBelt: 0.95, halfWCabin: 0.76, yBottom: 0.16, yMid: 0.45, yBelt: 0.76, yCrownCenter: 0.76, yFenderCrest: 0.77, flareOut: 0.02 },
+    { z: 0.22, halfWBottom: 0.88, halfWMid: 0.96, halfWBelt: 0.95, halfWCabin: 0.78, yBottom: 0.16, yMid: 0.45, yBelt: 0.79, yCrownCenter: 0.79, yFenderCrest: 0.79, flareOut: 0.02 },
+    { z: 1.42, halfWBottom: 0.92, halfWMid: 1.04, halfWBelt: 1.02, halfWCabin: 0.82, yBottom: 0.16, yMid: 0.51, yBelt: 0.86, yCrownCenter: 0.85, yFenderCrest: 0.87, flareOut: 0.07 },
+    { z: 2.26, halfWBottom: 0.72, halfWMid: 0.83, halfWBelt: 0.8, halfWCabin: 0.64, yBottom: 0.22, yMid: 0.43, yBelt: 0.71, yCrownCenter: 0.72, yFenderCrest: 0.72, flareOut: 0 },
+  ];
+  const hull = new THREE.Mesh(
+    createLoftedBodyGeometry(stations, -axleZ, axleZ, wheelR + 0.08, length),
+    paintMat,
+  );
+  hull.castShadow = true;
+  hull.receiveShadow = true;
+  root.add(hull);
+  addWheelWellLiners(root, axleX * 0.96, axleZ, wheelR, 0.28, carbonMat);
+
+  // Tinted aero glass canopy + painted roof panel
+  const canopy = new THREE.Mesh(
+    createLoftedCanopyGeometry([
+      { z: -0.92, halfWBase: 0.74, halfWTop: 0.62, yBase: 0.74, yTop: 0.78 },
+      { z: -0.34, halfWBase: 0.72, halfWTop: 0.55, yBase: 0.97, yTop: 1.18 },
+      { z: 0.22, halfWBase: 0.73, halfWTop: 0.55, yBase: 1.0, yTop: 1.22 },
+      { z: 0.86, halfWBase: 0.76, halfWTop: 0.53, yBase: 0.94, yTop: 1.1 },
+      { z: 1.88, halfWBase: 0.73, halfWTop: 0.45, yBase: 0.82, yTop: 0.85 },
+    ]),
+    glassMat,
+  );
+  root.add(canopy);
+
+  const roofCap = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.04, 0.86), paintMat);
+  roofCap.position.set(0, 1.22, 0.05);
+  root.add(roofCap);
+
+  // Twin GT Racing Stripes (hood + roof + rear deck)
+  for (const sx of [-0.14, 0.14]) {
+    const hoodStripe = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 1.22), stripeMat);
+    hoodStripe.position.set(sx, 0.63, -1.52);
+    hoodStripe.rotation.x = 0.24;
+    const roofStripe = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 0.92), stripeMat);
+    roofStripe.position.set(sx, 1.242, 0.05);
+    const deckStripe = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.02, 0.72), stripeMat);
+    deckStripe.position.set(sx, 0.85, 1.62);
+    deckStripe.rotation.x = -0.18;
+    root.add(hoodStripe, roofStripe, deckStripe);
+  }
+
+  // Carbon Front Splitter + Dive Planes (Canards)
+  const splitter = new THREE.Mesh(new THREE.BoxGeometry(width - 0.1, 0.045, 0.42), carbonMat);
+  splitter.position.set(0, 0.155, -2.14);
+  root.add(splitter);
+  for (const side of [-1, 1]) {
+    const canard = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.025, 0.24), carbonMat);
+    canard.position.set(side * (width * 0.47), 0.28, -2.02);
+    canard.rotation.z = side * -0.28;
+    const sideSkirt = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.055, 2.3), carbonMat);
+    sideSkirt.position.set(side * 0.94, 0.16, 0.0);
+    const mirrorCap = new THREE.Mesh(new THREE.SphereGeometry(0.075, 10, 8), stripeMat);
+    mirrorCap.scale.set(1.2, 0.65, 1.5);
+    mirrorCap.position.set(side * 0.96, 0.84, -0.58);
+    root.add(canard, sideSkirt, mirrorCap);
+  }
+
+  // Sculpted Pedestal GT Rear Wing + Uprights + Endplates
+  const wingBlade = new THREE.Mesh(new THREE.BoxGeometry(width - 0.14, 0.048, 0.28), carbonMat);
+  wingBlade.position.set(0, 1.12, 2.08);
+  wingBlade.rotation.x = -0.14;
+  root.add(wingBlade);
+
+  const wingTrim = new THREE.Mesh(new THREE.BoxGeometry(width - 0.16, 0.016, 0.06), stripeMat);
+  wingTrim.position.set(0, 1.148, 2.18);
+  wingTrim.rotation.x = -0.14;
+  root.add(wingTrim);
+
+  for (const side of [-1, 1]) {
+    const upright = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.34, 0.15), carbonMat);
+    upright.position.set(side * 0.42, 0.95, 2.04);
+    upright.rotation.x = 0.2;
+    const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.22, 0.38), paintMat);
+    endplate.position.set(side * ((width - 0.14) * 0.5), 1.1, 2.08);
+    root.add(upright, endplate);
+  }
+
+  // Rear Carbon Diffuser + Quad Chrome Exhausts + Full-Width LED Tailbar + F1 Rain Light
+  const diffuser = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.16, 0.24), carbonMat);
+  diffuser.position.set(0, 0.24, 2.2);
+  root.add(diffuser);
+  for (const fx of [-0.45, -0.15, 0.15, 0.45]) {
+    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.15, 0.28), carbonMat);
+    fin.position.set(fx, 0.23, 2.21);
+    root.add(fin);
+  }
+  const exhaustGeo = new THREE.CylinderGeometry(0.048, 0.048, 0.14, 14);
+  exhaustGeo.rotateX(Math.PI / 2);
+  for (const ex of [-0.62, -0.5, 0.5, 0.62]) {
+    const pipe = new THREE.Mesh(exhaustGeo, chromeMat);
+    pipe.position.set(ex, 0.25, 2.26);
+    root.add(pipe);
+  }
+
+  const ledBar = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.048, 0.06), brakeMat);
+  ledBar.position.set(0, 0.65, 2.25);
+  const f1RainLight = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.06, 0.04), brakeMat);
+  f1RainLight.position.set(0, 0.25, 2.31);
+  root.add(ledBar, f1RainLight);
+
+  // LED Sport Headlights
+  const hlGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.06, 18);
+  hlGeo.rotateX(Math.PI / 2);
+  for (const side of [-1, 1]) {
+    const hl = new THREE.Mesh(hlGeo, headlightMat);
+    hl.position.set(side * width * 0.34, 0.57, -length * 0.5 + 0.3);
+    hl.rotation.x = -0.45;
+    root.add(hl);
+  }
+
+  // Racing Number Roundels on both doors & hood
+  const numMat = new THREE.MeshBasicMaterial({
+    map: getRaceNumberTexture(opts.raceNumber),
+    transparent: true,
+  });
+  const doorNumGeo = new THREE.PlaneGeometry(0.46, 0.46);
+  const doorNumL = new THREE.Mesh(doorNumGeo, numMat);
+  doorNumL.rotation.y = -Math.PI / 2;
+  doorNumL.position.set(-0.985, 0.55, 0.15);
+  const doorNumR = new THREE.Mesh(doorNumGeo, numMat);
+  doorNumR.rotation.y = Math.PI / 2;
+  doorNumR.position.set(0.985, 0.55, 0.15);
+  const hoodNum = new THREE.Mesh(new THREE.PlaneGeometry(0.44, 0.44), numMat);
+  hoodNum.rotation.x = -Math.PI / 2 + 0.24;
+  hoodNum.position.set(0, 0.675, -1.42);
+  root.add(doorNumL, doorNumR, hoodNum);
+
+  // 10-Spoke Sport Alloy Wheels + Painted Calipers
+  const wheelW = 0.28;
+  const fl = createStyledWheel(wheelR, wheelW, 'sport', opts.caliperColor, true, true);
+  fl.wheelGroup.position.set(-axleX, wheelR, -axleZ);
+  fl.caliperGroup.position.set(-axleX, wheelR, -axleZ);
+  const fr = createStyledWheel(wheelR, wheelW, 'sport', opts.caliperColor, true, false);
+  fr.wheelGroup.position.set(axleX, wheelR, -axleZ);
+  fr.caliperGroup.position.set(axleX, wheelR, -axleZ);
+  const rl = createStyledWheel(wheelR, wheelW + 0.04, 'sport', opts.caliperColor, true, true);
+  rl.wheelGroup.position.set(-axleX - 0.02, wheelR, axleZ);
+  rl.caliperGroup.position.set(-axleX - 0.02, wheelR, axleZ);
+  const rr = createStyledWheel(wheelR, wheelW + 0.04, 'sport', opts.caliperColor, true, false);
+  rr.wheelGroup.position.set(axleX + 0.02, wheelR, axleZ);
+  rr.caliperGroup.position.set(axleX + 0.02, wheelR, axleZ);
+  root.add(
+    fl.wheelGroup,
+    fl.caliperGroup,
+    fr.wheelGroup,
+    fr.caliperGroup,
+    rl.wheelGroup,
+    rl.caliperGroup,
+    rr.wheelGroup,
+    rr.caliperGroup,
+  );
+
+  return {
+    root,
+    wheels: [fl.wheelGroup, fr.wheelGroup, rl.wheelGroup, rr.wheelGroup],
+    brakeMat,
+    headlightMat,
+    length,
+    width,
+  };
+}
+

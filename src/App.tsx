@@ -9,8 +9,11 @@ import {
   Play,
   RotateCw,
   Sliders,
+  Timer,
   Trash2,
   Upload,
+  User,
+  Users,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
@@ -39,12 +42,14 @@ import {
   type InstructorNotice,
   type TimeOfDay,
   type TrackId,
+  type TrackRaceMode,
   type TransmissionMode,
 } from './types/sim';
 
 const CAR_STORAGE_KEY = 'avtotrenazher_car_custom_v2';
 const GARAGE_SLOTS_STORAGE_KEY = 'avtotrenazher_garage_slots_v1';
 const TRACK_STORAGE_KEY = 'avtotrenazher_track_v1';
+const TRACK_RACE_MODE_STORAGE_KEY = 'avtotrenazher_track_race_mode_v1';
 const DRIVE_HISTORY_STORAGE_KEY = 'avtotrenazher_drive_history_v1';
 
 function loadSavedTrackId(): TrackId {
@@ -53,6 +58,15 @@ function loadSavedTrackId(): TrackId {
     return raw === 'speed_circuit' ? 'speed_circuit' : 'city_highway';
   } catch {
     return 'city_highway';
+  }
+}
+
+function loadSavedTrackRaceMode(): TrackRaceMode {
+  try {
+    const raw = localStorage.getItem(TRACK_RACE_MODE_STORAGE_KEY);
+    return raw === 'solo_time' ? 'solo_time' : 'race_3';
+  } catch {
+    return 'race_3';
   }
 }
 
@@ -118,6 +132,13 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   trackId: 'city_highway',
   trackLabel: 'Місто і Траса (ПДР)',
   unlimitedSpeed: false,
+  trackRaceMode: 'race_3',
+  racePhase: 'idle',
+  raceCountdown: -1,
+  raceElapsedSec: 0,
+  bestSoloLapSec: null,
+  playerFinishPlace: null,
+  standings: [],
   speedKmh: 0,
   rpm: 850,
   maxRpm: 6400,
@@ -178,6 +199,7 @@ export default function App() {
   const [contextLost, setContextLost] = useState(false);
 
   const [selectedTrack, setSelectedTrack] = useState<TrackId>(loadSavedTrackId);
+  const [trackRaceMode, setTrackRaceMode] = useState<TrackRaceMode>(loadSavedTrackRaceMode);
   const [driveHistory, setDriveHistory] = useState<DriveHistoryEntry[]>(loadDriveHistory);
   const [telemetry, setTelemetry] = useState<DrivingTelemetry>(INITIAL_TELEMETRY);
   const [notices, setNotices] = useState<InstructorNotice[]>([]);
@@ -229,12 +251,14 @@ export default function App() {
 
     const initialCar = loadCarCustomization();
     const initialTrack = loadSavedTrackId();
+    const initialRaceMode = loadSavedTrackRaceMode();
 
     const engine = new DrivingEngine({
       container,
       input,
       audio,
       initialTrackId: initialTrack,
+      initialTrackRaceMode: initialRaceMode,
       initialCarCustomization: initialCar,
       onTelemetry: (t) => setTelemetry(t),
       onNotice: (n) => {
@@ -369,10 +393,20 @@ export default function App() {
     }
     const engine = engineRef.current;
     if (engine) {
-      engine.setTrack(nextTrackId);
+      engine.setTrack(nextTrackId, trackRaceMode);
       setRoadPath(engine.getRoadPathPoints());
       setMapLandmarks(engine.getMapLandmarks());
     }
+  };
+
+  const handleTrackRaceModeChange = (nextMode: TrackRaceMode) => {
+    setTrackRaceMode(nextMode);
+    try {
+      localStorage.setItem(TRACK_RACE_MODE_STORAGE_KEY, nextMode);
+    } catch {
+      // Ignore storage error
+    }
+    engineRef.current?.setTrackRaceMode(nextMode);
   };
 
   const handleResetToStart = () => {
@@ -730,6 +764,7 @@ export default function App() {
           onOpenWheelSetup={(tab) => (tab === 'car' ? openGarage() : openModal(tab ?? 'wheel'))}
           onOpenHistory={() => setHistoryOpen(true)}
           onSwitchTrack={handleTrackChange}
+          onChangeTrackRaceMode={handleTrackRaceModeChange}
           onFlipCustomModel={handleFlipCustomModel}
           onOrbitPreset={(preset) => engineRef.current?.setOrbitViewPreset(preset)}
           onZoomOrbit={(delta) => engineRef.current?.zoomOrbit(delta)}
@@ -1064,10 +1099,59 @@ export default function App() {
                   )}
                 </div>
                 <span className="mt-1 text-[11px] text-zinc-400">
-                  Вільна швидкість без лімітів, арка Старт/Фініш, поребрики та односторонній потік
+                  Вільна швидкість без лімітів, арка Старт/Фініш, поребрики та 2 режими заїзду
                 </span>
               </button>
             </div>
+
+            {selectedTrack === 'speed_circuit' && (
+              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => handleTrackRaceModeChange('solo_time')}
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                    trackRaceMode === 'solo_time'
+                      ? 'border-emerald-400 bg-emerald-400/12'
+                      : 'border-white/10 bg-zinc-900/70 hover:border-white/25'
+                  }`}
+                >
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-400/20 text-emerald-300">
+                    <Timer className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                      <User className="h-3 w-3 text-emerald-300" />
+                      <span>1. Без гравців · На час</span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      Порожній трек без суперників, старт по сигналу 3-2-1 і точний секундомір кола
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleTrackRaceModeChange('race_3')}
+                  className={`flex items-start gap-2.5 rounded-xl border p-3 text-left transition-colors cursor-pointer ${
+                    trackRaceMode === 'race_3'
+                      ? 'border-sky-400 bg-sky-400/12'
+                      : 'border-white/10 bg-zinc-900/70 hover:border-white/25'
+                  }`}
+                >
+                  <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-sky-400/20 text-sky-300">
+                    <Users className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                      <span>2. З гравцями · Гонка 3 авто</span>
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      Ви та 2 спорткари GT3 поруч на старті: сигнал старту, відлік часу, 1-й / 2-й / 3-й фініш
+                    </p>
+                  </div>
+                </button>
+              </div>
+            )}
 
             <div className="mt-4 rounded-xl border border-white/10 bg-zinc-900/90 px-4 py-3 text-xs text-zinc-300">
               {telemetry.wheelConnected && telemetry.wheelName ? (

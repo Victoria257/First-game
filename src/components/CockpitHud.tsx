@@ -18,7 +18,11 @@ import {
   Sliders,
   Sun,
   Sunset,
+  Timer,
   Trash2,
+  Trophy,
+  User,
+  Users,
   Volume2,
   VolumeX,
   ZoomIn,
@@ -30,8 +34,18 @@ import type {
   InstructorNotice,
   TimeOfDay,
   TrackId,
+  TrackRaceMode,
   TransmissionMode,
 } from '../types/sim';
+
+function formatStopwatch(sec: number): string {
+  const safe = Math.max(0, sec);
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  const whole = Math.floor(rem);
+  const hundredths = Math.floor((rem - whole) * 100);
+  return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`;
+}
 
 export interface MapLandmark {
   x: number;
@@ -67,6 +81,7 @@ interface CockpitHudProps {
   onOpenWheelSetup: (tab?: 'wheel' | 'buttons' | 'car') => void;
   onOpenHistory?: () => void;
   onSwitchTrack?: (trackId: TrackId) => void;
+  onChangeTrackRaceMode?: (mode: TrackRaceMode) => void;
   onFlipCustomModel?: () => void;
   onOrbitPreset?: (preset: 'front34' | 'front' | 'side' | 'rear' | 'top') => void;
   onZoomOrbit?: (delta: number) => void;
@@ -101,6 +116,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onOpenWheelSetup,
   onOpenHistory,
   onSwitchTrack,
+  onChangeTrackRaceMode,
   onFlipCustomModel,
   onOrbitPreset,
   onZoomOrbit,
@@ -110,7 +126,14 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [finesExpanded, setFinesExpanded] = useState(true);
   const [impactFlash, setImpactFlash] = useState(false);
+  const [finishCardDismissed, setFinishCardDismissed] = useState(false);
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  useEffect(() => {
+    if (telemetry.racePhase !== 'finished') {
+      setFinishCardDismissed(false);
+    }
+  }, [telemetry.racePhase]);
 
   useEffect(() => {
     if (!telemetry.lastImpactAt) return;
@@ -205,13 +228,23 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       ctx.fill();
     }
 
-    // Traffic vehicles
+    // Traffic & Rival Racers
     for (const td of telemetry.trafficDots) {
       const [tx, ty] = toMap(td.x, td.z);
-      ctx.fillStyle = td.isStopped ? '#f97316' : '#f4f4f5';
-      ctx.beginPath();
-      ctx.arc(tx, ty, 2.7, 0, Math.PI * 2);
-      ctx.fill();
+      if (td.isRival) {
+        ctx.fillStyle = td.color || '#ef4444';
+        ctx.strokeStyle = '#09090b';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(tx, ty, 4.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = td.isStopped ? '#f97316' : '#f4f4f5';
+        ctx.beginPath();
+        ctx.arc(tx, ty, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     // Player heading arrow
@@ -458,8 +491,12 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           )}
         </div>
 
-        {/* Top-Center Calm Instructor Notification (positioned cleanly below enlarged mirror) */}
-        <div className={`flex flex-1 justify-center ${mirrorsEnabled ? 'mt-[114px]' : 'pt-1'}`}>
+        {/* Top-Center Calm Instructor Notification + Race Countdown / Finish Cards */}
+        <div
+          className={`flex flex-1 flex-col items-center gap-3 ${
+            mirrorsEnabled ? 'mt-[114px]' : 'pt-1'
+          }`}
+        >
           {latestNotice && (
             <div
               className={`rounded-xl border px-4 py-2 text-sm font-medium shadow-lg transition-opacity duration-200 ${
@@ -475,9 +512,156 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               {latestNotice.message}
             </div>
           )}
+
+          {/* Starting Signal Lights (3 - 2 - 1 - СТАРТ!) on Speed Circuit */}
+          {telemetry.trackId === 'speed_circuit' &&
+            (telemetry.racePhase === 'countdown' || telemetry.raceCountdown === 0) && (
+              <div className="flex flex-col items-center rounded-2xl border border-white/15 bg-zinc-950/92 px-6 py-3.5 shadow-2xl">
+                <div className="flex items-center gap-3">
+                  {[3, 2, 1].map((lightStep) => {
+                    const isGo = telemetry.raceCountdown === 0;
+                    const isLit = !isGo && telemetry.raceCountdown <= lightStep;
+                    return (
+                      <div
+                        key={lightStep}
+                        className={`h-5 w-5 rounded-full border-2 transition-colors ${
+                          isGo
+                            ? 'border-emerald-300 bg-emerald-400 shadow-[0_0_16px_rgba(52,211,153,0.9)]'
+                            : isLit
+                              ? lightStep === 1
+                                ? 'border-amber-300 bg-amber-400 shadow-[0_0_14px_rgba(251,191,36,0.85)]'
+                                : 'border-rose-300 bg-rose-500 shadow-[0_0_14px_rgba(244,63,94,0.85)]'
+                              : 'border-zinc-700 bg-zinc-800'
+                        }`}
+                      />
+                    );
+                  })}
+                </div>
+                <div
+                  className={`mt-2 font-display text-3xl font-black tracking-wide ${
+                    telemetry.raceCountdown === 0
+                      ? 'text-emerald-400'
+                      : telemetry.raceCountdown === 1
+                        ? 'text-amber-300'
+                        : 'text-rose-400'
+                  }`}
+                >
+                  {telemetry.raceCountdown === 0 ? 'СТАРТ!' : telemetry.raceCountdown}
+                </div>
+                <div className="text-[11px] font-medium text-zinc-400">
+                  {telemetry.raceCountdown === 0
+                    ? telemetry.trackRaceMode === 'race_3'
+                      ? 'Тисніть газ — гонка 3 спорткарів!'
+                      : 'Повний газ — відлік часу пішов!'
+                    : 'Приготуйтесь до старту по сигналу'}
+                </div>
+              </div>
+            )}
+
+          {/* Finish Results Card */}
+          {telemetry.trackId === 'speed_circuit' &&
+            telemetry.racePhase === 'finished' &&
+            !finishCardDismissed && (
+              <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-amber-400/40 bg-zinc-950/95 p-4 shadow-2xl">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Trophy className="h-5 w-5 text-amber-400" />
+                    <div>
+                      <div className="font-display text-base font-bold text-white">
+                        {telemetry.trackRaceMode === 'race_3'
+                          ? `Фініш! Ваше місце: ${telemetry.playerFinishPlace ?? 1}-е`
+                          : 'Фініш трекового кола!'}
+                      </div>
+                      <div className="text-xs text-zinc-400">
+                        {telemetry.trackRaceMode === 'race_3'
+                          ? 'Результати заїзду 3 спорткарів'
+                          : 'Результат соло-заїзду на час'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFinishCardDismissed(true)}
+                    className="rounded-lg bg-zinc-800 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-700"
+                  >
+                    Сховати
+                  </button>
+                </div>
+
+                {telemetry.trackRaceMode === 'solo_time' ? (
+                  <div className="mt-3 grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-zinc-900/90 p-3 text-center">
+                    <div>
+                      <div className="text-[11px] text-zinc-400">Час кола</div>
+                      <div className="mt-0.5 font-mono-num text-xl font-bold text-emerald-400">
+                        {formatStopwatch(telemetry.raceElapsedSec)}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-zinc-400">Найкраще коло</div>
+                      <div className="mt-0.5 font-mono-num text-xl font-bold text-amber-300">
+                        {telemetry.bestSoloLapSec !== null
+                          ? formatStopwatch(telemetry.bestSoloLapSec)
+                          : '—'}
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-3 space-y-1.5">
+                    {telemetry.standings.map((r) => (
+                      <div
+                        key={r.id}
+                        className={`flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${
+                          r.isPlayer
+                            ? 'border-amber-400/50 bg-amber-400/12'
+                            : 'border-white/10 bg-zinc-900/80'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`inline-flex h-6 w-8 shrink-0 items-center justify-center rounded-md font-display text-xs font-bold ${
+                              r.place === 1
+                                ? 'bg-amber-400 text-zinc-950'
+                                : r.place === 2
+                                  ? 'bg-zinc-300 text-zinc-950'
+                                  : 'bg-amber-700 text-white'
+                            }`}
+                          >
+                            {r.place}-й
+                          </span>
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: r.color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-white">{r.name}</div>
+                            <div className="truncate text-[10px] text-zinc-400">{r.carLabel}</div>
+                          </div>
+                        </div>
+                        <div className="shrink-0 font-mono-num text-xs font-bold text-zinc-100">
+                          {r.finished && r.finishTimeSec !== null
+                            ? formatStopwatch(r.finishTimeSec)
+                            : 'На трасі...'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="mt-3 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={onResetCar}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-bold text-zinc-950 hover:bg-amber-300 transition-colors"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Ще заїзд (На старт)</span>
+                  </button>
+                </div>
+              </div>
+            )}
         </div>
 
-        {/* Top-Right Column: Enlarged GPS Mini-Map + Табло штрафів ПДР */}
+        {/* Top-Right Column: Enlarged GPS Mini-Map + Track Stopwatch/Standings OR Табло штрафів ПДР */}
         <div className="pointer-events-auto flex flex-col items-end gap-2">
           <div className="hidden sm:flex flex-col items-end rounded-2xl border border-white/10 bg-zinc-950/90 p-2.5 shadow-xl">
             <canvas ref={mapCanvasRef} width={256} height={184} className="rounded-lg bg-zinc-900/80" />
@@ -486,91 +670,213 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 {telemetry.wheelConnected ? 'Руль активний' : 'Клавіатура'}
               </span>
               <span className="font-mono-num text-zinc-300">
-                {telemetry.laneOffsetMeters < -0.5 ? 'Зустрічна' : 'Смуга ОК'}
+                {telemetry.trackId === 'speed_circuit'
+                  ? telemetry.trackRaceMode === 'race_3'
+                    ? 'Гонка 3 авто'
+                    : 'Соло · Час'
+                  : telemetry.laneOffsetMeters < -0.5
+                    ? 'Зустрічна'
+                    : 'Смуга ОК'}
               </span>
             </div>
           </div>
 
-          <div className="w-72 rounded-2xl border border-white/10 bg-zinc-950/92 shadow-xl overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setFinesExpanded((v) => !v)}
-              className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-white/5 transition-colors"
-            >
-              <div className="flex items-center gap-2">
-                <ReceiptText
-                  className={`h-4 w-4 ${
-                    telemetry.totalFinesUah > 0 ? 'text-rose-400' : 'text-emerald-400'
-                  }`}
-                />
-                <div>
-                  <div className="text-xs font-semibold text-zinc-100">Табло штрафів</div>
-                  <div className="text-[11px] text-zinc-400">
-                    Порушень:{' '}
-                    <span className="font-mono-num text-zinc-200">{telemetry.violationsCount}</span>
+          {telemetry.trackId === 'speed_circuit' ? (
+            <div className="w-72 rounded-2xl border border-sky-400/25 bg-zinc-950/92 shadow-xl overflow-hidden">
+              <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2.5">
+                <div className="flex items-center gap-2">
+                  <Timer className="h-4 w-4 text-sky-400" />
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-100">
+                      {telemetry.trackRaceMode === 'race_3'
+                        ? 'Гонка 3 спорткарів'
+                        : 'Соло · Відлік часу'}
+                    </div>
+                    <div className="text-[10px] text-zinc-400">
+                      {telemetry.racePhase === 'countdown'
+                        ? 'Очікування сигналу...'
+                        : telemetry.racePhase === 'finished'
+                          ? 'Фініш зафіксовано'
+                          : 'Коло триває'}
+                    </div>
                   </div>
                 </div>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <span
-                  className={`font-display text-base font-bold tabular-nums ${
-                    telemetry.totalFinesUah > 0 ? 'text-rose-400' : 'text-emerald-400'
-                  }`}
-                >
-                  {telemetry.totalFinesUah} ₴
+                <span className="font-mono-num text-base font-bold text-sky-300 tabular-nums">
+                  {formatStopwatch(telemetry.raceElapsedSec)}
                 </span>
-                {finesExpanded ? (
-                  <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
-                ) : (
-                  <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
-                )}
               </div>
-            </button>
 
-            {finesExpanded && (
-              <div className="border-t border-white/10 px-3 py-2">
-                {telemetry.fines.length === 0 ? (
-                  <div className="py-2 text-center text-xs text-zinc-400">
-                    Порушень не зафіксовано
+              <div className="px-3 py-2.5">
+                {telemetry.trackRaceMode === 'solo_time' ? (
+                  <div className="space-y-2 text-xs">
+                    <div className="flex items-center justify-between text-zinc-300">
+                      <span>Пройдено кола</span>
+                      <span className="font-mono-num font-semibold text-white">
+                        {Math.min(
+                          100,
+                          Math.round(
+                            (telemetry.lapDrivenKm / Math.max(0.1, telemetry.trackLengthKm)) * 100,
+                          ),
+                        )}
+                        %
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className="h-full bg-sky-400 transition-all duration-100"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            (telemetry.lapDrivenKm / Math.max(0.1, telemetry.trackLengthKm)) * 100,
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <div className="flex items-center justify-between pt-0.5 text-[11px] text-zinc-400">
+                      <span>Найкраще коло:</span>
+                      <span className="font-mono-num font-semibold text-amber-300">
+                        {telemetry.bestSoloLapSec !== null
+                          ? formatStopwatch(telemetry.bestSoloLapSec)
+                          : '—'}
+                      </span>
+                    </div>
                   </div>
                 ) : (
-                  <>
-                    <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
-                      {telemetry.fines.map((fine) => (
-                        <div
-                          key={fine.id}
-                          className="flex items-start justify-between gap-2 border-b border-white/5 pb-1.5 last:border-b-0 last:pb-0"
-                        >
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-zinc-100">
-                              {fine.title}
-                            </div>
-                            <div className="text-[10px] text-zinc-400 font-mono-num">
-                              {fine.timeLabel} · {fine.zone === 'city' ? 'Місто' : 'Траса'} ·{' '}
-                              {fine.speedKmh} км/год · {fine.code}
-                            </div>
-                          </div>
-                          <span className="shrink-0 font-mono-num text-xs font-semibold text-rose-400">
-                            +{fine.amountUah} ₴
+                  <div className="space-y-1.5">
+                    {telemetry.standings.map((r) => (
+                      <div
+                        key={r.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-xs ${
+                          r.isPlayer
+                            ? 'border-amber-400/45 bg-amber-400/10'
+                            : 'border-white/5 bg-zinc-900/75'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className={`inline-flex h-5 w-7 shrink-0 items-center justify-center rounded font-display text-[11px] font-bold ${
+                              r.place === 1
+                                ? 'bg-amber-400 text-zinc-950'
+                                : r.place === 2
+                                  ? 'bg-zinc-300 text-zinc-950'
+                                  : 'bg-amber-700 text-white'
+                            }`}
+                          >
+                            {r.place}-й
                           </span>
+                          <span
+                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            style={{ backgroundColor: r.color }}
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold text-zinc-100">{r.name}</div>
+                            <div className="truncate text-[10px] text-zinc-400">{r.carLabel}</div>
+                          </div>
                         </div>
-                      ))}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={onClearFines}
-                      className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                      <span>Очистити табло</span>
-                    </button>
-                  </>
+                        <div className="shrink-0 text-right font-mono-num">
+                          {r.finished && r.finishTimeSec !== null ? (
+                            <span className="text-[11px] font-bold text-emerald-400">
+                              {formatStopwatch(r.finishTimeSec)}
+                            </span>
+                          ) : (
+                            <>
+                              <div className="text-[11px] font-semibold text-zinc-200">
+                                {r.speedKmh} км/г
+                              </div>
+                              <div className="text-[10px] text-zinc-500">
+                                {Math.round(r.progressRatio * 100)}%
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
+            </div>
+          ) : (
+            <div className="w-72 rounded-2xl border border-white/10 bg-zinc-950/92 shadow-xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setFinesExpanded((v) => !v)}
+                className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-white/5 transition-colors"
+              >
+                <div className="flex items-center gap-2">
+                  <ReceiptText
+                    className={`h-4 w-4 ${
+                      telemetry.totalFinesUah > 0 ? 'text-rose-400' : 'text-emerald-400'
+                    }`}
+                  />
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-100">Табло штрафів</div>
+                    <div className="text-[11px] text-zinc-400">
+                      Порушень:{' '}
+                      <span className="font-mono-num text-zinc-200">{telemetry.violationsCount}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`font-display text-base font-bold tabular-nums ${
+                      telemetry.totalFinesUah > 0 ? 'text-rose-400' : 'text-emerald-400'
+                    }`}
+                  >
+                    {telemetry.totalFinesUah} ₴
+                  </span>
+                  {finesExpanded ? (
+                    <ChevronUp className="h-3.5 w-3.5 text-zinc-400" />
+                  ) : (
+                    <ChevronDown className="h-3.5 w-3.5 text-zinc-400" />
+                  )}
+                </div>
+              </button>
+
+              {finesExpanded && (
+                <div className="border-t border-white/10 px-3 py-2">
+                  {telemetry.fines.length === 0 ? (
+                    <div className="py-2 text-center text-xs text-zinc-400">
+                      Порушень не зафіксовано
+                    </div>
+                  ) : (
+                    <>
+                      <div className="max-h-36 space-y-1.5 overflow-y-auto pr-0.5">
+                        {telemetry.fines.map((fine) => (
+                          <div
+                            key={fine.id}
+                            className="flex items-start justify-between gap-2 border-b border-white/5 pb-1.5 last:border-b-0 last:pb-0"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-zinc-100">
+                                {fine.title}
+                              </div>
+                              <div className="text-[10px] text-zinc-400 font-mono-num">
+                                {fine.timeLabel} · {fine.zone === 'city' ? 'Місто' : 'Траса'} ·{' '}
+                                {fine.speedKmh} км/год · {fine.code}
+                              </div>
+                            </div>
+                            <span className="shrink-0 font-mono-num text-xs font-semibold text-rose-400">
+                              +{fine.amountUah} ₴
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={onClearFines}
+                        className="mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-white/5 py-1.5 text-[11px] font-medium text-zinc-300 hover:bg-white/10 hover:text-white transition-colors"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                        <span>Очистити табло</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -768,6 +1074,35 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                     }`}
                   >
                     Трек ∞
+                  </button>
+                </div>
+              )}
+
+              {telemetry.trackId === 'speed_circuit' && onChangeTrackRaceMode && (
+                <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
+                  <button
+                    type="button"
+                    onClick={() => onChangeTrackRaceMode('solo_time')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      telemetry.trackRaceMode === 'solo_time'
+                        ? 'bg-emerald-400 text-zinc-950 font-semibold'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <User className="h-3 w-3" />
+                    <span>Без гравців</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeTrackRaceMode('race_3')}
+                    className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      telemetry.trackRaceMode === 'race_3'
+                        ? 'bg-sky-400 text-zinc-950 font-semibold'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <Users className="h-3 w-3" />
+                    <span>Гонка 3 авто</span>
                   </button>
                 </div>
               )}
