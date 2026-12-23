@@ -63,6 +63,9 @@ interface TrafficAgent {
   raceFinishPlace?: 1 | 2 | 3 | null;
   rivalMaxSpeedMs?: number;
   rivalAccelRate?: number;
+  isRoundabout?: boolean;
+  roundaboutAngle?: number;
+  roundaboutRadius?: number;
 }
 
 interface FlameParticle {
@@ -714,6 +717,44 @@ export class DrivingEngine {
       const laneD = i % 2 === 0 ? -OUTER_LANE_OFFSET : -LANE_OFFSET;
       this.createTrafficAgent(100 + i, kinds[(i + 3) % kinds.length], i + 2, s, laneD, -1);
     }
+
+    // Circulating vehicles inside the 2-lane Roundabout
+    if (this.road.roundabout) {
+      const rb = this.road.roundabout;
+      const rbSpecs: { id: number; kind: TrafficVehicleKind; colorIdx: number; radius: number; angle: number }[] = [
+        { id: 301, kind: 'sedan', colorIdx: 2, radius: 13.8, angle: 0.4 },
+        { id: 302, kind: 'hatchback', colorIdx: 5, radius: 19.0, angle: Math.PI + 0.5 },
+      ];
+      for (const spec of rbSpecs) {
+        const rig = createTrafficVehicle(spec.kind, spec.colorIdx);
+        const rx = rb.x + Math.cos(spec.angle) * spec.radius;
+        const rz = rb.z + Math.sin(spec.angle) * spec.radius;
+        const heading = -spec.angle;
+        rig.root.position.set(rx, 0.1, rz);
+        rig.root.rotation.y = heading;
+        this.scene.add(rig.root);
+
+        this.trafficAgents.push({
+          id: spec.id,
+          rig,
+          s: 0,
+          baseD: 0,
+          d: 0,
+          dir: 1,
+          speed: spec.radius > 16 ? 8.8 : 8.2,
+          desiredSpeedFactor: 1,
+          x: rx,
+          y: 0.1,
+          z: rz,
+          heading,
+          isBraking: false,
+          hitPauseTimer: 0,
+          isRoundabout: true,
+          roundaboutAngle: spec.angle,
+          roundaboutRadius: spec.radius,
+        });
+      }
+    }
   }
 
   private createTrafficAgent(
@@ -758,6 +799,7 @@ export class DrivingEngine {
     if (this.road.trackId === 'speed_circuit') return;
     const inRightDriveway = this.currentD > ROAD_HALF_WIDTH;
     for (const a of this.trafficAgents) {
+      if (a.isRoundabout) continue;
       const sameLateralCorridor = inRightDriveway
         ? a.d > 0
         : Math.abs(a.d - this.currentD) <= 4.6;
@@ -1965,9 +2007,12 @@ export class DrivingEngine {
         }
       }
     } else {
+      const secInfo = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
+      const onSecondaryNetwork = secInfo.signedDist <= 2.35;
       const maxRight = drivableBounds ? drivableBounds.dMax : ROAD_HALF_WIDTH + 2.8;
-      const maxLeft =
-        drivableBounds && drivableBounds.isIntersection
+      const maxLeft = onSecondaryNetwork
+        ? -260
+        : drivableBounds && drivableBounds.isIntersection
           ? drivableBounds.dMin
           : -(ROAD_HALF_WIDTH + 2.8);
 
@@ -1993,9 +2038,32 @@ export class DrivingEngine {
         }
       }
 
+      // Clamp to parallel street / roundabout boundaries when left of the main road
+      if (sd.d < -(ROAD_HALF_WIDTH + 2.2) && secInfo.signedDist > 2.2) {
+        const toClampX = secInfo.clampX - this.carX;
+        const toClampZ = secInfo.clampZ - this.carZ;
+        const dotSide = toClampX * rightX + toClampZ * rightZ;
+        const sideSign = dotSide >= 0 ? 1 : -1;
+        this.carX = secInfo.clampX;
+        this.carZ = secInfo.clampZ;
+        if (Math.abs(this.carSpeed) > 2.4) {
+          this.triggerImpactFeedback(
+            this.carSpeed,
+            sideSign,
+            'city',
+            `Бордюр (${secInfo.label})`,
+            'ст. 122 ч.1 КУпАП',
+            255,
+            4,
+          );
+        } else {
+          this.carSpeed *= 0.6;
+        }
+      }
+
       // Side-curb clamping when already inside a side street, courtyard, dead-end, or parking apron
       const insideRightArm = this.currentD > ROAD_HALF_WIDTH + 0.35;
-      const insideLeftArm = this.currentD < -(ROAD_HALF_WIDTH + 0.35);
+      const insideLeftArm = this.currentD < -(ROAD_HALF_WIDTH + 0.35) && this.currentD > -84;
       if (drivableBounds && (insideRightArm || (drivableBounds.isIntersection && insideLeftArm))) {
         const dMinS = this.road.signedDeltaS(drivableBounds.sMin, sd.s);
         const dMaxS = this.road.signedDeltaS(drivableBounds.sMax, sd.s);
@@ -2200,13 +2268,17 @@ export class DrivingEngine {
         (!drivableBounds.isIntersection &&
           this.currentD > 0 &&
           this.currentD <= drivableBounds.dMax + 0.5));
+    const onSecondaryForHeight =
+      this.road.trackId === 'city_highway' &&
+      this.road.getSecondarySurfaceInfo(this.carX, this.carZ).signedDist <= 2.5;
     const onRoadOrParking =
       Math.abs(this.currentD) <= ROAD_HALF_WIDTH + 0.6 ||
       (sd.sample.zone === 'city' && Math.abs(this.currentD) <= ROAD_HALF_WIDTH + 2.9) ||
       (parkingZone !== null && this.currentD > 0 && this.currentD <= parkingZone.dMax + 0.5) ||
-      inSideCorridor;
+      inSideCorridor ||
+      onSecondaryForHeight;
     const targetY = onRoadOrParking
-      ? sd.sample.pos.y + 0.1
+      ? (onSecondaryForHeight && this.currentD < -ROAD_HALF_WIDTH ? 0.1 : sd.sample.pos.y + 0.1)
       : this.road.groundHeightAt(this.carX, this.carZ);
     this.carY = THREE.MathUtils.damp(this.carY, targetY, 18, dt);
 
@@ -2397,6 +2469,54 @@ export class DrivingEngine {
       const a = this.trafficAgents[i];
       const sample = this.road.getSampleAtS(a.s);
 
+      if (a.isRoundabout && this.road.roundabout) {
+        const rb = this.road.roundabout;
+        const radius = a.roundaboutRadius ?? 16.5;
+        let angle = a.roundaboutAngle ?? 0;
+        let targetSpeed = radius > 16 ? 8.8 : 8.2;
+
+        if (a.hitPauseTimer > 0) {
+          a.hitPauseTimer = Math.max(0, a.hitPauseTimer - dt);
+          targetSpeed = 0;
+        } else {
+          const playerR = Math.hypot(this.carX - rb.x, this.carZ - rb.z);
+          if (playerR <= rb.outerRadius + 2.5 && Math.abs(playerR - radius) < 3.5) {
+            const pAng = Math.atan2(this.carZ - rb.z, this.carX - rb.x);
+            // Counter-clockwise means decreasing angle
+            let deltaCcw = (angle - pAng) % (Math.PI * 2);
+            if (deltaCcw < 0) deltaCcw += Math.PI * 2;
+            const arcDist = deltaCcw * radius;
+            if (arcDist > 2.0 && arcDist < 22.0) {
+              targetSpeed = Math.min(targetSpeed, Math.max(0, ((arcDist - 6.5) / 14) * targetSpeed));
+            }
+          }
+        }
+
+        const prevSpd = a.speed;
+        if (targetSpeed < a.speed) {
+          a.speed = Math.max(targetSpeed, a.speed - 14.0 * dt);
+        } else {
+          a.speed = Math.min(targetSpeed, a.speed + 4.2 * dt);
+        }
+        a.isBraking = a.speed < prevSpd - 0.05 || a.speed < 0.8;
+
+        angle = (angle - (a.speed / radius) * dt + Math.PI * 2) % (Math.PI * 2);
+        a.roundaboutAngle = angle;
+        a.x = rb.x + Math.cos(angle) * radius;
+        a.y = 0.1;
+        a.z = rb.z + Math.sin(angle) * radius;
+        a.heading = -angle;
+
+        a.rig.root.position.set(a.x, a.y, a.z);
+        a.rig.root.rotation.set(0, a.heading, 0);
+        for (const w of a.rig.wheels) {
+          w.rotation.x -= (a.speed / 0.34) * dt;
+        }
+        a.rig.brakeMat.emissiveIntensity = a.isBraking ? 2.1 : isNight ? 0.5 : 0.25;
+        a.rig.headlightMat.emissiveIntensity = isNight ? 2.2 : 0.7;
+        continue;
+      }
+
       if (a.isRival) {
         // Hold rivals stationary while paused or during start countdown signal
         if (this.paused || this.racePhase === 'countdown') {
@@ -2528,7 +2648,7 @@ export class DrivingEngine {
       for (let j = 0; j < this.trafficAgents.length; j++) {
         if (i === j) continue;
         const b = this.trafficAgents[j];
-        if (b.dir !== a.dir) continue;
+        if (b.isRoundabout || b.dir !== a.dir) continue;
         if (Math.abs(a.d - b.d) > 2.45) continue;
         const rawDelta =
           a.dir === 1
@@ -2673,19 +2793,30 @@ export class DrivingEngine {
       this.speedViolationTimer = Math.max(0, this.speedViolationTimer - dt);
     }
 
-    // 2. Crossing or riding the double solid center line (d = 0) — exempt inside intersection boxes
-    const sideCorridorNow = this.road.getSideCorridorAtS(this.currentS);
-    const inIntersectionBox = sideCorridorNow?.kind === 'intersection';
+    // 2. Crossing or riding the double solid center line (d = 0) — exempt near traffic-light intersections & east merge
+    const secInfoNow = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
+    const onSecondaryRoad =
+      this.road.trackId === 'city_highway' &&
+      this.currentD < -(ROAD_HALF_WIDTH - 0.5) &&
+      secInfoNow.signedDist <= 2.4;
+    const doubleSolidExempt = this.road.isDoubleSolidExemptAtS(this.currentS);
+
+    const carFwdX = -Math.sin(this.carHeading);
+    const carFwdZ = -Math.cos(this.carHeading);
+    const facingDot = carFwdX * sample.tangent.x + carFwdZ * sample.tangent.z;
+    const latSin = carFwdX * sample.right.x + carFwdZ * sample.right.z;
+
     const continuousMove =
       this.prevTrackS !== null && Math.abs(this.road.signedDeltaS(this.currentS, this.prevTrackS)) < 25;
     const crossedDoubleSolid =
-      !inIntersectionBox &&
+      !onSecondaryRoad &&
+      !doubleSolidExempt &&
       this.prevTrackD !== null &&
       continuousMove &&
       speedKmh > 8 &&
       ((this.prevTrackD > 0.22 && this.currentD <= -0.22) ||
         (this.prevTrackD < -0.22 && this.currentD >= 0.22));
-    if (!inIntersectionBox && Math.abs(this.currentD) < 0.52 && speedKmh > 10) {
+    if (!onSecondaryRoad && !doubleSolidExempt && Math.abs(this.currentD) < 0.52 && speedKmh > 10) {
       hasActiveViolation = true;
       this.doubleLineStraddleTimer += dt;
     } else {
@@ -2710,8 +2841,18 @@ export class DrivingEngine {
     this.prevTrackD = this.currentD;
     this.prevTrackS = this.currentS;
 
-    // 2b. Sustained driving in oncoming lanes (d < -0.5 inside main carriageway; not on left cross-street!)
-    if (this.currentD < -0.5 && this.currentD >= -ROAD_HALF_WIDTH - 0.5 && speedKmh > 12) {
+    // 2b. Sustained driving against traffic direction (allows legal 180° U-turn into opposite carriageway!)
+    const turningAcrossInExempt = doubleSolidExempt && Math.abs(latSin) > 0.32;
+    const wrongWayOnLeft =
+      this.currentD < -0.6 && this.currentD >= -ROAD_HALF_WIDTH - 0.5 && facingDot > 0.2;
+    const wrongWayOnRight =
+      this.currentD > 0.6 && this.currentD <= ROAD_HALF_WIDTH + 0.5 && facingDot < -0.2;
+    if (
+      !onSecondaryRoad &&
+      !turningAcrossInExempt &&
+      (wrongWayOnLeft || wrongWayOnRight) &&
+      speedKmh > 12
+    ) {
       hasActiveViolation = true;
       this.oncomingViolationTimer += dt;
       if (this.oncomingViolationTimer > 1.1 && this.oncomingNoticeCooldown <= 0) {
@@ -2727,11 +2868,7 @@ export class DrivingEngine {
     }
 
     // 2c. Turning not from the proper outermost lane (ПДР п. 10.4)
-    if (this.carSpeed > 2.2) {
-      const carFwdX = -Math.sin(this.carHeading);
-      const carFwdZ = -Math.cos(this.carHeading);
-      const latSin = carFwdX * sample.right.x + carFwdZ * sample.right.z;
-
+    if (!onSecondaryRoad && this.carSpeed > 2.2 && facingDot > 0.3) {
       if (Math.abs(latSin) < 0.24 && this.currentD > 0.2 && this.currentD <= ROAD_HALF_WIDTH) {
         this.turnOriginD = this.currentD;
       } else if (this.currentD > ROAD_HALF_WIDTH + 3.0 || this.currentD < -0.5) {
@@ -2776,8 +2913,12 @@ export class DrivingEngine {
       this.turnOriginD = null;
     }
 
-    // 3. Traffic Light red light violation & clean stop reward
+    // 3. Traffic Light red light violation & clean stop reward (forward direction; resets on U-turn/secondary)
     for (const tl of this.road.trafficLights) {
+      if (onSecondaryRoad || facingDot < 0.25) {
+        this.passedStopLines.delete(tl.id);
+        continue;
+      }
       const deltaStop = this.road.signedDeltaS(this.currentS, tl.stopLineS);
       const prevDelta = this.passedStopLines.get(tl.id);
 
@@ -2897,6 +3038,7 @@ export class DrivingEngine {
   private getNearestTrafficAhead(): number {
     let minD = 999;
     for (const a of this.trafficAgents) {
+      if (a.isRoundabout) continue;
       if (Math.abs(a.d - this.currentD) > 2.0) continue;
       const ds = this.road.signedDeltaS(this.currentS, a.s);
       if (ds > 2 && ds < minD) minD = ds;
@@ -3142,6 +3284,24 @@ export class DrivingEngine {
           ? 0
           : -1;
 
+    let laneStatus: DrivingTelemetry['laneStatus'] = 'ok';
+    if (this.road.trackId === 'city_highway') {
+      const secNow = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
+      if (this.currentD < -(ROAD_HALF_WIDTH - 0.5) && secNow.signedDist <= 2.5) {
+        laneStatus = secNow.inRoundabout ? 'roundabout' : 'secondary';
+      } else {
+        const fDot =
+          (-Math.sin(this.carHeading)) * sample.tangent.x +
+          (-Math.cos(this.carHeading)) * sample.tangent.z;
+        if (
+          (this.currentD < -0.5 && fDot > 0.2) ||
+          (this.currentD > 0.5 && fDot < -0.2)
+        ) {
+          laneStatus = 'oncoming';
+        }
+      }
+    }
+
     this.onTelemetry({
       trackId: this.road.trackId,
       trackLabel: this.road.trackLabel,
@@ -3192,6 +3352,7 @@ export class DrivingEngine {
       playerZ: this.carZ,
       playerHeading: this.carHeading,
       laneOffsetMeters: this.currentD,
+      laneStatus,
       nearestTrafficDist: Math.round(this.getNearestTrafficAhead()),
       wheelConnected: inputState.usingWheel,
       wheelName: inputState.wheelName,
@@ -3213,17 +3374,46 @@ export class DrivingEngine {
     return pts;
   }
 
+  public getSecondaryMapPaths(): { x: number; z: number }[][] {
+    return this.road.secondaryPolylines.map((p) => p.points);
+  }
+
+  public getRoundaboutMapSpec(): {
+    x: number;
+    z: number;
+    innerRadius: number;
+    outerRadius: number;
+  } | null {
+    return this.road.roundabout;
+  }
+
   public getMapLandmarks(): {
     x: number;
     z: number;
     label: string;
-    kind: 'parking' | 'mall' | 'garage' | 'rail' | 'courtyard' | 'deadend' | 'intersection';
+    kind:
+      | 'parking'
+      | 'mall'
+      | 'garage'
+      | 'rail'
+      | 'courtyard'
+      | 'deadend'
+      | 'intersection'
+      | 'roundabout';
   }[] {
     const list: {
       x: number;
       z: number;
       label: string;
-      kind: 'parking' | 'mall' | 'garage' | 'rail' | 'courtyard' | 'deadend' | 'intersection';
+      kind:
+        | 'parking'
+        | 'mall'
+        | 'garage'
+        | 'rail'
+        | 'courtyard'
+        | 'deadend'
+        | 'intersection'
+        | 'roundabout';
     }[] = [];
     for (const pz of this.road.parkingZones) {
       list.push({
@@ -3242,6 +3432,14 @@ export class DrivingEngine {
           kind: sc.kind,
         });
       }
+    }
+    if (this.road.roundabout) {
+      list.push({
+        x: this.road.roundabout.x,
+        z: this.road.roundabout.z,
+        label: 'Круг',
+        kind: 'roundabout',
+      });
     }
     if (this.road.hasRailCrossing) {
       list.push({
@@ -3292,6 +3490,9 @@ export class DrivingEngine {
     this.world.dispose();
     if (this.textures) {
       this.textures.asphaltCity.dispose();
+      this.textures.asphaltCityBreak.dispose();
+      this.textures.asphaltCityOpen.dispose();
+      this.textures.asphaltSecondary.dispose();
       this.textures.asphaltHighway.dispose();
       this.textures.asphaltTrack.dispose();
       this.textures.sidewalk.dispose();

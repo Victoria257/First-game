@@ -230,6 +230,7 @@ export interface DrivingTelemetry {
   playerZ: number;
   playerHeading: number;
   laneOffsetMeters: number; // >0 right lane, <0 oncoming
+  laneStatus?: 'ok' | 'oncoming' | 'secondary' | 'roundabout';
   nearestTrafficDist: number;
   wheelConnected: boolean;
   wheelName: string | null;

@@ -51,13 +51,23 @@ export interface MapLandmark {
   x: number;
   z: number;
   label: string;
-  kind: 'parking' | 'mall' | 'garage' | 'rail' | 'courtyard' | 'deadend' | 'intersection';
+  kind:
+    | 'parking'
+    | 'mall'
+    | 'garage'
+    | 'rail'
+    | 'courtyard'
+    | 'deadend'
+    | 'intersection'
+    | 'roundabout';
 }
 
 interface CockpitHudProps {
   telemetry: DrivingTelemetry;
   notices: InstructorNotice[];
   roadPath: { x: number; z: number; zone: 'city' | 'countryside' }[];
+  secondaryPaths?: { x: number; z: number }[][];
+  roundaboutMap?: { x: number; z: number; innerRadius: number; outerRadius: number } | null;
   mapLandmarks?: MapLandmark[];
   cameraMode: CameraMode;
   timeOfDay: TimeOfDay;
@@ -93,6 +103,8 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   telemetry,
   notices,
   roadPath,
+  secondaryPaths = [],
+  roundaboutMap = null,
   mapLandmarks = [],
   cameraMode,
   timeOfDay,
@@ -174,6 +186,40 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       h * 0.5 + (wz - midZ) * scale,
     ];
 
+    // Draw secondary parallel street & cross-street connections
+    if (secondaryPaths.length > 0) {
+      ctx.lineWidth = 4.2;
+      ctx.strokeStyle = '#38bdf8';
+      for (const poly of secondaryPaths) {
+        if (poly.length < 2) continue;
+        ctx.beginPath();
+        const [sx, sy] = toMap(poly[0].x, poly[0].z);
+        ctx.moveTo(sx, sy);
+        for (let i = 1; i < poly.length; i++) {
+          const [px, py] = toMap(poly[i].x, poly[i].z);
+          ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Draw roundabout ring + central island
+    if (roundaboutMap) {
+      const [rx, ry] = toMap(roundaboutMap.x, roundaboutMap.z);
+      const rRing = Math.max(5.5, ((roundaboutMap.innerRadius + roundaboutMap.outerRadius) * 0.5) * scale);
+      const rIsland = Math.max(2.6, roundaboutMap.innerRadius * scale * 0.85);
+      ctx.lineWidth = 4.2;
+      ctx.strokeStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(rx, ry, rRing, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = '#22c55e';
+      ctx.beginPath();
+      ctx.arc(rx, ry, rIsland, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
     // Draw wider 4-lane road loop
     ctx.lineWidth = 6.5;
     ctx.lineCap = 'round';
@@ -194,7 +240,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       ctx.stroke();
     }
 
-    // Special map landmarks (Garage, Courtyard, Street P, Dead-end, Mall, Railway)
+    // Special map landmarks (Garage, Courtyard, Street P, Dead-end, Roundabout, Mall, Railway)
     ctx.font = 'bold 8.5px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -211,7 +257,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 ? '#14b8a6'
                 : lm.kind === 'deadend'
                   ? '#f59e0b'
-                  : '#3b82f6';
+                  : lm.kind === 'roundabout'
+                    ? '#0284c7'
+                    : '#3b82f6';
       const boxW = Math.max(20, lm.label.length * 6 + 6);
       ctx.fillRect(lx - boxW * 0.5, ly - 6, boxW, 12);
       ctx.fillStyle = lm.kind === 'deadend' ? '#09090b' : '#ffffff';
@@ -261,7 +309,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     ctx.closePath();
     ctx.fill();
     ctx.restore();
-  }, [telemetry, roadPath, mapLandmarks]);
+  }, [telemetry, roadPath, secondaryPaths, roundaboutMap, mapLandmarks]);
 
   const latestNotice = notices[notices.length - 1];
   // Ukrainian legal threshold: +20 km/h tolerance (city 50 -> >70 km/h triggers fine); disabled on speed_circuit
@@ -674,9 +722,13 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                   ? telemetry.trackRaceMode === 'race_3'
                     ? 'Гонка 3 авто'
                     : 'Соло · Час'
-                  : telemetry.laneOffsetMeters < -0.5
-                    ? 'Зустрічна'
-                    : 'Смуга ОК'}
+                  : telemetry.laneStatus === 'roundabout'
+                    ? 'Круговий рух'
+                    : telemetry.laneStatus === 'secondary'
+                      ? 'Паралельна вул.'
+                      : telemetry.laneStatus === 'oncoming'
+                        ? 'Зустрічна'
+                        : 'Смуга ОК'}
               </span>
             </div>
           </div>

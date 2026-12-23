@@ -2,6 +2,9 @@ import * as THREE from 'three';
 
 export interface RoadTextures {
   asphaltCity: THREE.CanvasTexture;
+  asphaltCityBreak: THREE.CanvasTexture;
+  asphaltCityOpen: THREE.CanvasTexture;
+  asphaltSecondary: THREE.CanvasTexture;
   asphaltHighway: THREE.CanvasTexture;
   asphaltTrack: THREE.CanvasTexture;
   sidewalk: THREE.CanvasTexture;
@@ -25,6 +28,8 @@ export interface RoadTextures {
     parking: THREE.CanvasTexture;
     deadend: THREE.CanvasTexture;
     courtyard: THREE.CanvasTexture;
+    roundabout: THREE.CanvasTexture;
+    yield: THREE.CanvasTexture;
   };
 }
 
@@ -54,7 +59,11 @@ function finalizeTexture(
   return tex;
 }
 
-function createAsphaltTexture(isCity: boolean, anisotropy: number): THREE.CanvasTexture {
+function createAsphaltTexture(
+  isCity: boolean,
+  anisotropy: number,
+  centerMode: 'double_solid' | 'dashed_break' | 'open_intersection' = 'double_solid',
+): THREE.CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 512);
   ctx.fillStyle = isCity ? '#2b2e33' : '#252930';
   ctx.fillRect(0, 0, 512, 512);
@@ -79,22 +88,71 @@ function createAsphaltTexture(isCity: boolean, anisotropy: number): THREE.Canvas
     ctx.fillRect(x, y, 2, 2);
   }
 
-  // Crisp solid white outer edge lines
+  if (centerMode !== 'open_intersection') {
+    // Crisp solid white outer edge lines
+    ctx.fillStyle = '#f8fafc';
+    const edgeW = isCity ? 9 : 11;
+    ctx.fillRect(10, 0, edgeW, 512);
+    ctx.fillRect(512 - 10 - edgeW, 0, edgeW, 512);
+
+    if (centerMode === 'double_solid') {
+      // Double solid center line separating opposing traffic (2 lanes each way)
+      ctx.fillStyle = isCity ? '#f4f4f5' : '#fde047';
+      ctx.fillRect(247, 0, 6, 512);
+      ctx.fillRect(259, 0, 6, 512);
+    } else {
+      // Broken/dashed center line at U-turn & left-turn break zones near traffic lights
+      ctx.fillStyle = '#f4f4f5';
+      for (let y = 18; y < 512; y += 128) {
+        ctx.fillRect(253, y, 6, 68);
+      }
+    }
+
+    // Dashed lane dividers between inner & outer lanes (left side ~134, right side ~378)
+    ctx.fillStyle = '#f1f5f9';
+    for (const divX of [131, 375]) {
+      ctx.fillRect(divX, 24, 6, 184);
+      ctx.fillRect(divX, 280, 6, 184);
+    }
+  }
+
+  const tex = finalizeTexture(canvas, anisotropy, 1, 1);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createSecondaryRoadTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 512);
+  ctx.fillStyle = '#2b2e33';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle 2-lane tire wear
+  for (const lx of [140, 372]) {
+    const grad = ctx.createLinearGradient(lx - 55, 0, lx + 55, 0);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.5, 'rgba(12,14,18,0.22)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(lx - 55, 0, 110, 512);
+  }
+
+  for (let i = 0; i < 8000; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const shade = 34 + Math.floor(Math.random() * 34);
+    ctx.fillStyle = `rgb(${shade},${shade + 1},${shade + 3})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // White edge lines + dashed center divider
   ctx.fillStyle = '#f8fafc';
-  const edgeW = isCity ? 9 : 11;
-  ctx.fillRect(10, 0, edgeW, 512);
-  ctx.fillRect(512 - 10 - edgeW, 0, edgeW, 512);
+  ctx.fillRect(10, 0, 10, 512);
+  ctx.fillRect(492, 0, 10, 512);
 
-  // Double solid center line separating opposing traffic (2 lanes each way)
-  ctx.fillStyle = isCity ? '#f4f4f5' : '#fde047';
-  ctx.fillRect(247, 0, 6, 512);
-  ctx.fillRect(259, 0, 6, 512);
-
-  // Dashed lane dividers between inner & outer lanes (left side ~134, right side ~378)
   ctx.fillStyle = '#f1f5f9';
-  for (const divX of [131, 375]) {
-    ctx.fillRect(divX, 24, 6, 184);
-    ctx.fillRect(divX, 280, 6, 184);
+  for (let y = 20; y < 512; y += 128) {
+    ctx.fillRect(252, y, 8, 72);
   }
 
   const tex = finalizeTexture(canvas, anisotropy, 1, 1);
@@ -566,10 +624,75 @@ function createCourtyardSignTexture(anisotropy: number): THREE.CanvasTexture {
   return finalizeTexture(canvas, anisotropy);
 }
 
+function createRoundaboutSignTexture(anisotropy: number): THREE.CanvasTexture {
+  // Ukrainian ПДР 4.10 «Круговий рух» — blue circle with 3 white counterclockwise arrows
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#1d4ed8';
+  ctx.beginPath();
+  ctx.arc(128, 128, 122, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(128, 128, 114, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const r = 64;
+  ctx.strokeStyle = '#ffffff';
+  ctx.fillStyle = '#ffffff';
+  ctx.lineWidth = 16;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 3; i++) {
+    const startA = -Math.PI / 2 + (i * Math.PI * 2) / 3 + 0.25;
+    const endA = startA + (Math.PI * 2) / 3 - 0.62;
+    ctx.beginPath();
+    ctx.arc(128, 128, r, startA, endA);
+    ctx.stroke();
+
+    // Arrowhead tangent at endA (counterclockwise visual / standard 4.10)
+    const tipX = 128 + Math.cos(endA + 0.16) * r;
+    const tipY = 128 + Math.sin(endA + 0.16) * r;
+    const tx = -Math.sin(endA);
+    const ty = Math.cos(endA);
+    const nx = Math.cos(endA);
+    const ny = Math.sin(endA);
+    ctx.beginPath();
+    ctx.moveTo(tipX + tx * 14, tipY + ty * 14);
+    ctx.lineTo(tipX - tx * 12 + nx * 16, tipY - ty * 12 + ny * 16);
+    ctx.lineTo(tipX - tx * 12 - nx * 16, tipY - ty * 12 - ny * 16);
+    ctx.closePath();
+    ctx.fill();
+  }
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createYieldSignTexture(anisotropy: number): THREE.CanvasTexture {
+  // Ukrainian ПДР 2.1 «Дати дорогу» — inverted white triangle with red border
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.clearRect(0, 0, 256, 256);
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(18, 28);
+  ctx.lineTo(238, 28);
+  ctx.lineTo(128, 234);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#dc2626';
+  ctx.lineWidth = 22;
+  ctx.lineJoin = 'round';
+  ctx.stroke();
+  return finalizeTexture(canvas, anisotropy);
+}
+
 export function createRoadTextures(anisotropy: number): RoadTextures {
   return {
-    asphaltCity: createAsphaltTexture(true, anisotropy),
-    asphaltHighway: createAsphaltTexture(false, anisotropy),
+    asphaltCity: createAsphaltTexture(true, anisotropy, 'double_solid'),
+    asphaltCityBreak: createAsphaltTexture(true, anisotropy, 'dashed_break'),
+    asphaltCityOpen: createAsphaltTexture(true, anisotropy, 'open_intersection'),
+    asphaltSecondary: createSecondaryRoadTexture(anisotropy),
+    asphaltHighway: createAsphaltTexture(false, anisotropy, 'double_solid'),
     asphaltTrack: createTrackAsphaltTexture(anisotropy),
     sidewalk: createSidewalkTexture(anisotropy),
     grass: createGrassTexture(anisotropy),
@@ -597,6 +720,8 @@ export function createRoadTextures(anisotropy: number): RoadTextures {
       parking: createParkingSignTexture(anisotropy),
       deadend: createDeadEndSignTexture(anisotropy),
       courtyard: createCourtyardSignTexture(anisotropy),
+      roundabout: createRoundaboutSignTexture(anisotropy),
+      yield: createYieldSignTexture(anisotropy),
     },
   };
 }

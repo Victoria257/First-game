@@ -97,9 +97,32 @@ export interface RailwayCrossingNode {
   flashOn: boolean;
 }
 
+export interface RoundaboutSpec {
+  x: number;
+  z: number;
+  innerRadius: number;
+  outerRadius: number;
+}
+
+export interface SecondaryPolylineSpec {
+  id: string;
+  label: string;
+  halfWidth: number;
+  points: { x: number; z: number }[];
+}
+
+export interface SecondarySurfaceInfo {
+  signedDist: number;
+  clampX: number;
+  clampZ: number;
+  inRoundabout: boolean;
+  label: string;
+}
+
 export const ROAD_HALF_WIDTH = 8.4; // 16.8m total width: 2 forward lanes + 2 opposing lanes
 export const LANE_OFFSET = 2.1; // Inner lane center (+2.1 fwd, -2.1 opp)
 export const OUTER_LANE_OFFSET = 5.9; // Outer lane center (+5.9 fwd, -5.9 opp)
+export const SECONDARY_HALF_WIDTH = 7.2; // 14.4m parallel city street width
 
 export class RoadNetwork {
   public readonly trackId: TrackId;
@@ -113,11 +136,14 @@ export class RoadNetwork {
   public readonly cityStartS: number;
   public readonly cityEndS: number;
   public readonly playerStartS: number;
+  public readonly parallelMergeS: number;
   public readonly trafficLights: TrafficLightNode[] = [];
   public readonly signPlacements: RoadSignPlacement[] = [];
   public readonly crosswalkPositionsS: number[] = [];
   public readonly parkingZones: ParkingZoneSpec[] = [];
   public readonly sideCorridors: SideCorridorSpec[] = [];
+  public readonly secondaryPolylines: SecondaryPolylineSpec[] = [];
+  public readonly roundabout: RoundaboutSpec | null = null;
   public readonly narrowingZone: NarrowingZoneSpec;
   public readonly railCrossing: RailwayCrossingNode;
 
@@ -159,9 +185,10 @@ export class RoadNetwork {
             new THREE.Vector3(0, 0, 220),
             new THREE.Vector3(140, 0, 220),
             new THREE.Vector3(280, 0, 220),
+            new THREE.Vector3(368, 0, 206),
             // Leaving city East bend
-            new THREE.Vector3(410, 1.5, 195),
-            new THREE.Vector3(485, 5.0, 95),
+            new THREE.Vector3(445, 2.2, 165),
+            new THREE.Vector3(492, 5.5, 70),
             // East highway climb & scenic curve
             new THREE.Vector3(500, 9.5, -55),
             new THREE.Vector3(445, 12.0, -215),
@@ -188,7 +215,7 @@ export class RoadNetwork {
       const right = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
       const s = u * this.totalLength;
 
-      const inCity = trackId === 'city_highway' && pos.z > 135 && Math.abs(pos.x) < 355;
+      const inCity = trackId === 'city_highway' && pos.z > 135 && pos.x > -355 && pos.x < 388;
       this.samples.push({
         s,
         pos,
@@ -203,6 +230,7 @@ export class RoadNetwork {
       this.cityStartS = 0;
       this.cityEndS = 0;
       this.playerStartS = this.findNearestS(-340, 240);
+      this.parallelMergeS = 0;
       this.narrowingZone = { startS: 0, coreStartS: 0, coreEndS: 0, endS: 0 };
       const dummySample = this.samples[0];
       this.railCrossing = {
@@ -403,6 +431,67 @@ export class RoadNetwork {
         mapX: deadendMapPos.x,
         mapZ: deadendMapPos.z,
         shortTag: 'Тупик',
+      },
+    );
+
+    this.parallelMergeS = this.findNearestS(368, 206);
+    const mergeSample = this.getSampleAtS(this.parallelMergeS);
+
+    this.roundabout = {
+      x: 165,
+      z: 120,
+      innerRadius: 10.5,
+      outerRadius: 22.5,
+    };
+
+    const eastMergeCurve = new THREE.CatmullRomCurve3(
+      [
+        new THREE.Vector3(186.5, 0, 120),
+        new THREE.Vector3(245, 0, 120),
+        new THREE.Vector3(296, 0, 122),
+        new THREE.Vector3(336, 0, 140),
+        new THREE.Vector3(356, 0, 174),
+        new THREE.Vector3(mergeSample.pos.x, 0, mergeSample.pos.z),
+      ],
+      false,
+      'centripetal',
+      0.5,
+    );
+    const eastMergePts = eastMergeCurve.getPoints(40).map((p) => ({ x: p.x, z: p.z }));
+
+    this.secondaryPolylines.push(
+      {
+        id: 'cross_1_north',
+        label: 'Виїзд на паралельну вулицю',
+        halfWidth: 7.6,
+        points: [
+          { x: -90, z: 220 },
+          { x: -90, z: 120 },
+        ],
+      },
+      {
+        id: 'cross_2_north',
+        label: 'Виїзд на круговий рух',
+        halfWidth: 7.6,
+        points: [
+          { x: 165, z: 220 },
+          { x: 165, z: 141.5 },
+        ],
+      },
+      {
+        id: 'parallel_west',
+        label: 'Паралельна вулиця',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: [
+          { x: -96.8, z: 120 },
+          { x: 143.5, z: 120 },
+        ],
+      },
+      {
+        id: 'parallel_east_merge',
+        label: 'Паралельна вулиця (виїзд на основну)',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: eastMergePts,
       },
     );
 
@@ -682,9 +771,125 @@ export class RoadNetwork {
     return { s: refinedS, d, sample: refinedSample, distSq: rx * rx + rz * rz };
   }
 
+  public isDoubleSolidExemptAtS(s: number): boolean {
+    if (this.trackId !== 'city_highway') return false;
+    for (const tl of this.trafficLights) {
+      if (Math.abs(this.signedDeltaS(s, tl.s)) <= 36) {
+        return true;
+      }
+    }
+    return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) <= 18;
+  }
+
+  public isIntersectionCoreAtS(s: number): boolean {
+    if (this.trackId !== 'city_highway') return false;
+    for (const tl of this.trafficLights) {
+      if (Math.abs(this.signedDeltaS(s, tl.s)) <= 11.5) {
+        return true;
+      }
+    }
+    return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) <= 11.5;
+  }
+
+  public isSecondaryJunctionOnLeftAtS(s: number): boolean {
+    if (this.trackId !== 'city_highway') return false;
+    for (const tl of this.trafficLights) {
+      if (Math.abs(this.signedDeltaS(s, tl.s)) < 12.5) {
+        return true;
+      }
+    }
+    return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) < 14.5;
+  }
+
+  public getSecondarySurfaceInfo(x: number, z: number): SecondarySurfaceInfo {
+    let bestSigned = Infinity;
+    let bestCenterX = x;
+    let bestCenterZ = z;
+    let bestNormX = 0;
+    let bestNormZ = -1;
+    let bestHalfW = SECONDARY_HALF_WIDTH;
+    let bestLabel = 'Паралельна вулиця';
+    let bestIsRoundabout = false;
+
+    for (const poly of this.secondaryPolylines) {
+      for (let i = 0; i < poly.points.length - 1; i++) {
+        const a = poly.points[i];
+        const b = poly.points[i + 1];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const lenSq = abx * abx + abz * abz;
+        const t =
+          lenSq > 0.0001
+            ? Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.z) * abz) / lenSq))
+            : 0;
+        const cx = a.x + abx * t;
+        const cz = a.z + abz * t;
+        const dx = x - cx;
+        const dz = z - cz;
+        const dist = Math.hypot(dx, dz);
+        const sd = dist - poly.halfWidth;
+        if (sd < bestSigned) {
+          bestSigned = sd;
+          bestCenterX = cx;
+          bestCenterZ = cz;
+          bestHalfW = poly.halfWidth;
+          bestLabel = poly.label;
+          bestIsRoundabout = false;
+          if (dist > 0.001) {
+            bestNormX = dx / dist;
+            bestNormZ = dz / dist;
+          } else {
+            bestNormX = 0;
+            bestNormZ = -1;
+          }
+        }
+      }
+    }
+
+    if (this.roundabout) {
+      const dx = x - this.roundabout.x;
+      const dz = z - this.roundabout.z;
+      const r = Math.hypot(dx, dz);
+      const sd = r - this.roundabout.outerRadius;
+      if (sd < bestSigned) {
+        bestSigned = sd;
+        bestCenterX = this.roundabout.x;
+        bestCenterZ = this.roundabout.z;
+        bestHalfW = this.roundabout.outerRadius;
+        bestLabel = 'Круговий рух';
+        bestIsRoundabout = true;
+        if (r > 0.001) {
+          bestNormX = dx / r;
+          bestNormZ = dz / r;
+        } else {
+          bestNormX = 1;
+          bestNormZ = 0;
+        }
+      }
+    }
+
+    const clampMargin = 2.2;
+    const clampR = bestHalfW + clampMargin;
+    return {
+      signedDist: bestSigned,
+      clampX: bestCenterX + bestNormX * clampR,
+      clampZ: bestCenterZ + bestNormZ * clampR,
+      inRoundabout:
+        Boolean(this.roundabout) &&
+        Math.hypot(x - this.roundabout!.x, z - this.roundabout!.z) <=
+          this.roundabout!.outerRadius + 2.5,
+      label: bestIsRoundabout ? 'Круговий рух' : bestLabel,
+    };
+  }
+
+  public isNearSecondaryRoad(x: number, z: number, margin: number): boolean {
+    if (this.trackId !== 'city_highway') return false;
+    return this.getSecondarySurfaceInfo(x, z).signedDist <= margin;
+  }
+
   public groundHeightAt(x: number, z: number): number {
-    // Keep entire urban area flat at y = -0.1 so parking lots, house/garage, and sidewalks never clip
-    if (z > 135 && Math.abs(x) < 365) {
+    // Keep entire urban area (main avenue, parallel street, roundabout & east merge) flat at y = -0.1
+    if (z > 70 && x > -365 && x < 405) {
       return -0.1;
     }
 

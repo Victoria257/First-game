@@ -206,6 +206,13 @@ export default function App() {
   const [roadPath, setRoadPath] = useState<
     { x: number; z: number; zone: 'city' | 'countryside' }[]
   >([]);
+  const [secondaryPaths, setSecondaryPaths] = useState<{ x: number; z: number }[][]>([]);
+  const [roundaboutMap, setRoundaboutMap] = useState<{
+    x: number;
+    z: number;
+    innerRadius: number;
+    outerRadius: number;
+  } | null>(null);
   const [mapLandmarks, setMapLandmarks] = useState<MapLandmark[]>([]);
 
   const [cameraMode, setCameraMode] = useState<CameraMode>('cockpit');
@@ -292,6 +299,8 @@ export default function App() {
 
     engineRef.current = engine;
     setRoadPath(engine.getRoadPathPoints());
+    setSecondaryPaths(engine.getSecondaryMapPaths());
+    setRoundaboutMap(engine.getRoundaboutMapSpec());
     setMapLandmarks(engine.getMapLandmarks());
 
     void (async () => {
@@ -395,6 +404,8 @@ export default function App() {
     if (engine) {
       engine.setTrack(nextTrackId, trackRaceMode);
       setRoadPath(engine.getRoadPathPoints());
+      setSecondaryPaths(engine.getSecondaryMapPaths());
+      setRoundaboutMap(engine.getRoundaboutMapSpec());
       setMapLandmarks(engine.getMapLandmarks());
     }
   };
@@ -737,6 +748,8 @@ export default function App() {
           telemetry={telemetry}
           notices={notices}
           roadPath={roadPath}
+          secondaryPaths={secondaryPaths}
+          roundaboutMap={roundaboutMap}
           mapLandmarks={mapLandmarks}
           cameraMode={cameraMode}
           timeOfDay={timeOfDay}
@@ -1043,8 +1056,9 @@ export default function App() {
                   <strong className="text-amber-300">
                     {telemetry.trackLengthKm.toFixed(2)} км
                   </strong>
-                  : місто з перехрестями (поворот ліворуч/праворуч), заїзд у двір, тупик, парковки,
-                  ТРЦ «АВТОМОЛ» та заміська траса із залізничним переїздом.
+                  : місто з перехрестями (поворот ліворуч і розворот біля світлофорів), виїзд на
+                  паралельну вулицю з круговим рухом і з’їздом на трасу, двір, тупик, парковки, ТРЦ
+                  «АВТОМОЛ» та залізничний переїзд.
                 </>
               )}
             </p>
