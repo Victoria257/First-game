@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { TrackId, ZoneType } from '../types/sim';
+import type { TaxiLocationMarker, TrackId, ZoneType } from '../types/sim';
 
 export interface RoadSample {
   s: number;
@@ -113,7 +113,7 @@ export interface ParkingZoneSpec {
 export interface SideCorridorSpec {
   id: string;
   label: string;
-  kind: 'intersection' | 'courtyard' | 'deadend';
+  kind: 'intersection' | 'courtyard' | 'deadend' | 'station';
   centerS: number;
   sMin: number;
   sMax: number;
@@ -122,6 +122,16 @@ export interface SideCorridorSpec {
   mapX: number;
   mapZ: number;
   shortTag: string;
+}
+
+export interface ExtraDrivableRect {
+  id: 'airport' | 'ferry' | 'impound';
+  label: string;
+  xMin: number;
+  xMax: number;
+  zMin: number;
+  zMax: number;
+  y: number;
 }
 
 export interface NarrowingZoneSpec {
@@ -194,6 +204,8 @@ export class RoadNetwork {
   public readonly parkingZones: ParkingZoneSpec[] = [];
   public readonly undergroundParking: UndergroundParkingSpec | null = null;
   public readonly sideCorridors: SideCorridorSpec[] = [];
+  public readonly extraDrivableRects: ExtraDrivableRect[] = [];
+  public readonly taxiLocations: TaxiLocationMarker[] = [];
   public readonly secondaryPolylines: SecondaryPolylineSpec[] = [];
   public readonly roundabout: RoundaboutSpec | null = null;
   public readonly narrowingZone: NarrowingZoneSpec;
@@ -702,8 +714,57 @@ export class RoadNetwork {
         halfWidth: SECONDARY_HALF_WIDTH,
         points: [
           { x: -90, z: 305 },
-          { x: 165, z: 305 },
+          { x: 230, z: 305 },
         ],
+      },
+      {
+        id: 'ferry_road',
+        label: 'Причальна дорога (Паром)',
+        halfWidth: 7.4,
+        points: [
+          { x: -90, z: 45 },
+          { x: -90, z: -64 },
+        ],
+      },
+      {
+        id: 'airport_road',
+        label: 'Шосе до Аеропорту',
+        halfWidth: 7.6,
+        points: [
+          { x: -90, z: 305 },
+          { x: -90, z: 368 },
+          { x: -168, z: 368 },
+        ],
+      },
+    );
+
+    this.extraDrivableRects.push(
+      {
+        id: 'airport',
+        label: 'Аеропорт · Термінал вильоту',
+        xMin: -212,
+        xMax: -82,
+        zMin: 345,
+        zMax: 400,
+        y: 0.1,
+      },
+      {
+        id: 'ferry',
+        label: 'Паромна переправа · Причал',
+        xMin: -116,
+        xMax: -64,
+        zMin: -90,
+        zMax: -48,
+        y: 0.1,
+      },
+      {
+        id: 'impound',
+        label: 'Штрафмайданчик',
+        xMin: 105,
+        xMax: 137,
+        zMin: 258,
+        zMax: 305,
+        y: 0.1,
       },
     );
 
@@ -733,6 +794,50 @@ export class RoadNetwork {
       trainVisible: false,
       flashOn: false,
     };
+
+    // Train Station corridor right next to the railway tracks (western flat highway y=5.0)
+    const railStationS = this.wrapS(railS + 46);
+    const railStationSample = this.getSampleAtS(railStationS);
+    const railStationMapPos = railStationSample.pos
+      .clone()
+      .addScaledVector(railStationSample.right, 15.0);
+    this.sideCorridors.push({
+      id: 'train_station',
+      label: 'ЖД Вокзал · Привокзальна площа',
+      kind: 'station',
+      centerS: railStationS,
+      sMin: this.wrapS(railStationS - 20),
+      sMax: this.wrapS(railStationS + 20),
+      dMin: 0,
+      dMax: 24.5,
+      mapX: railStationMapPos.x,
+      mapZ: railStationMapPos.z,
+      shortTag: 'ЖД Вокзал',
+    });
+
+    this.taxiLocations.push(
+      { id: 'airport', label: 'Аеропорт', shortTag: 'Аеропорт', kind: 'airport', x: -168, z: 368 },
+      {
+        id: 'station',
+        label: 'ЖД Вокзал',
+        shortTag: 'ЖД Вокзал',
+        kind: 'station',
+        x: railStationMapPos.x,
+        z: railStationMapPos.z,
+      },
+      { id: 'ferry', label: 'Паром / Причал', shortTag: 'Паром', kind: 'ferry', x: -90, z: -76 },
+      { id: 'mall', label: 'ТРЦ «АВТОМОЛ»', shortTag: 'ТРЦ', kind: 'city', x: 260, z: 244 },
+      { id: 'center', label: 'Міський центр', shortTag: 'Центр', kind: 'city', x: 10, z: 120 },
+      { id: 'north', label: 'Північний проспект', shortTag: 'Північ', kind: 'city', x: 45, z: 45 },
+      {
+        id: 'courtyard',
+        label: 'Житловий квартал',
+        shortTag: 'Двір',
+        kind: 'city',
+        x: -152,
+        z: 244,
+      },
+    );
 
     const signDist = ROAD_HALF_WIDTH + 0.95; // 9.35m from road centerline
 
@@ -1212,8 +1317,19 @@ export class RoadNetwork {
     };
   }
 
+  public getExtraDrivableRectAt(x: number, z: number): ExtraDrivableRect | null {
+    if (this.trackId !== 'city_highway') return null;
+    for (const r of this.extraDrivableRects) {
+      if (x >= r.xMin && x <= r.xMax && z >= r.zMin && z <= r.zMax) {
+        return r;
+      }
+    }
+    return null;
+  }
+
   public isNearSecondaryRoad(x: number, z: number, margin: number): boolean {
     if (this.trackId !== 'city_highway') return false;
+    if (this.getExtraDrivableRectAt(x, z)) return true;
     return this.getSecondarySurfaceInfo(x, z).signedDist <= margin;
   }
 
@@ -1224,8 +1340,12 @@ export class RoadNetwork {
         return ug.floorY - 0.55;
       }
     }
-    // Keep entire urban area (main avenue, expanded north/south streets, roundabout & east merge) flat at y = -0.1
-    if (this.trackId === 'city_highway' && z >= 20 && z <= 340 && x > -365 && x < 405) {
+    // Ferry harbor water basin north of the pier
+    if (this.trackId === 'city_highway' && x >= -220 && x <= 40 && z >= -240 && z <= -93) {
+      return -0.55;
+    }
+    // Keep urban zone, ferry pier, impound lot, and airport terrain flat at y = -0.1
+    if (this.trackId === 'city_highway' && z >= -115 && z <= 465 && x > -325 && x < 405) {
       return -0.1;
     }
 

@@ -2,11 +2,15 @@ import * as THREE from 'three';
 import type {
   CameraMode,
   CarCustomization,
+  CarModelType,
   DriveHistoryEntry,
   DrivingTelemetry,
   InstructorNotice,
+  JailPose,
   RacePhase,
   RacerStanding,
+  TaxiOrderPhase,
+  TaxiOrderSnapshot,
   TimeOfDay,
   TrackId,
   TrackRaceMode,
@@ -36,10 +40,20 @@ import {
 import { loadCustomGlbVehicle } from './glbCarLoader';
 import { getVehiclePhysicsSpec, type VehiclePhysicsSpec } from './vehicleSpec';
 import { buildWorld, PRISON_CELL_CENTER, type WorldEnvironment } from './worldBuilder';
-import { animateHumanWalk, createHumanMesh, type HumanRig } from './characterAndPedestrians';
+import {
+  animateHumanWalk,
+  createHumanMesh,
+  createTaxiMarkerRig,
+  createTaxiPassengerMesh,
+  setHumanPose,
+  setHumanTaxiUniform,
+  type HumanRig,
+  type TaxiBeaconRig,
+} from './characterAndPedestrians';
 
 interface TrafficAgent {
   id: number;
+  kind?: TrafficVehicleKind;
   rig: TrafficVehicleRig;
   s: number;
   baseD: number; // Preferred lane offset (+2.1, +5.9, -2.1, -5.9)
@@ -188,7 +202,7 @@ export class DrivingEngine {
   private cameraMode: CameraMode = 'cockpit';
   private timeOfDay: TimeOfDay = 'day';
 
-  // On-foot character & Prison state
+  // On-foot character, Prison & Impound state
   private isOnFoot = false;
   private charX = 0;
   private charY = 0;
@@ -198,6 +212,28 @@ export class DrivingEngine {
   private isJailed = false;
   private jailRemainingSec = 0;
   private jailReason = '';
+  private jailPose: JailPose = 'standing';
+  private impoundActive = false;
+
+  // Taxi Driver Career mode state
+  private taxiMode = false;
+  private preTaxiCarModel: CarModelType | null = null;
+  private taxiEarningsUah = 0;
+  private taxiTripsCompleted = 0;
+  private taxiOrderSeq = 1;
+  private taxiOrderPhase: TaxiOrderPhase = 'idle';
+  private taxiOrder: TaxiOrderSnapshot | null = null;
+  private taxiOfferCooldown = 2.0;
+  private taxiGroup!: THREE.Group;
+  private taxiWaitingSpots: Array<{
+    id: string;
+    label: string;
+    x: number;
+    z: number;
+    rig: HumanRig;
+    ring: TaxiBeaconRig;
+  }> = [];
+  private taxiDropoffBeacon: TaxiBeaconRig | null = null;
 
   // Active Aero, Safety & Doors
   private tcEnabled = true;
@@ -264,6 +300,7 @@ export class DrivingEngine {
   private turnOriginD: number | null = null;
   private tailgateCooldown = 0;
   private collisionCooldown = 0;
+  private policeCutoffCooldown = 0;
   private speedNoticeCooldown = 0;
   private oncomingNoticeCooldown = 0;
   private passedStopLines = new Map<number, number>();
@@ -463,6 +500,8 @@ export class DrivingEngine {
     });
     this.playerHumanRig.root.visible = false;
     this.scene.add(this.playerHumanRig.root);
+    this.taxiGroup = new THREE.Group();
+    this.scene.add(this.taxiGroup);
     this.initVfxPools();
 
     this.spawnTraffic();
@@ -712,6 +751,7 @@ export class DrivingEngine {
 
     const kinds: TrafficVehicleKind[] = [
       'sedan',
+      'police',
       'supercar',
       'hatchback',
       'suv',
@@ -757,6 +797,7 @@ export class DrivingEngine {
 
         this.trafficAgents.push({
           id: spec.id,
+          kind: spec.kind,
           rig,
           s: 0,
           baseD: 0,
@@ -800,6 +841,7 @@ export class DrivingEngine {
 
     this.trafficAgents.push({
       id,
+      kind,
       rig,
       s,
       baseD,
@@ -914,6 +956,7 @@ export class DrivingEngine {
       m.visible = false;
     }
 
+    this.clearTaxiVisuals();
     this.world.dispose();
     this.road = new RoadNetwork(trackId);
     this.world = buildWorld(
@@ -927,10 +970,306 @@ export class DrivingEngine {
     this.spawnTraffic();
     this.resetPlayerCar(false);
 
+    if (trackId !== 'city_highway' && this.taxiMode) {
+      this.taxiMode = false;
+      this.taxiOrderPhase = 'idle';
+      this.taxiOrder = null;
+      setHumanTaxiUniform(this.playerHumanRig, false);
+    } else if (trackId === 'city_highway' && this.taxiMode) {
+      this.initTaxiVisuals();
+    }
+
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
     }
     this.emitNotice(`Обрано трасу: ${this.road.trackLabel}`, 'good');
+  }
+
+  public setTaxiMode(enabled: boolean): void {
+    if (this.taxiMode === enabled) return;
+    this.taxiMode = enabled;
+    setHumanTaxiUniform(this.playerHumanRig, enabled);
+
+    if (enabled) {
+      if (this.road.trackId !== 'city_highway') {
+        this.setTrack('city_highway', this.trackRaceMode);
+      }
+      if (!this.carCustomization.customModelUrl && this.carCustomization.model !== 'taxi') {
+        this.preTaxiCarModel = this.carCustomization.model;
+        this.setCarCustomization({
+          ...this.carCustomization,
+          model: 'taxi',
+          color: '#eab308',
+        });
+      }
+      this.taxiOrderPhase = 'idle';
+      this.taxiOrder = null;
+      this.taxiOfferCooldown = 1.0;
+      this.initTaxiVisuals();
+      this.emitNotice(
+        'Режим Таксиста активовано! Одягнено форму таксиста — очікуйте замовлення.',
+        'good',
+      );
+    } else {
+      this.taxiOrderPhase = 'idle';
+      this.taxiOrder = null;
+      this.clearTaxiVisuals();
+      if (this.preTaxiCarModel && !this.carCustomization.customModelUrl) {
+        const restoreModel = this.preTaxiCarModel;
+        this.preTaxiCarModel = null;
+        this.setCarCustomization({
+          ...this.carCustomization,
+          model: restoreModel,
+        });
+      }
+      this.emitNotice('Режим Таксиста вимкнено', 'info');
+    }
+    this.publishTelemetry(this.input.poll(0));
+  }
+
+  public acceptTaxiOrder(): void {
+    if (!this.taxiMode || this.taxiOrderPhase !== 'offered' || !this.taxiOrder) return;
+    this.taxiOrderPhase = 'to_pickup';
+    for (const spot of this.taxiWaitingSpots) {
+      const isPickup = spot.id === this.taxiOrder.pickupId;
+      spot.ring.ringMat.color.setHex(isPickup ? 0xf59e0b : 0x38bdf8);
+      spot.ring.markerMat.color.setHex(isPickup ? 0xf59e0b : 0x38bdf8);
+      spot.ring.markerMat.emissive.setHex(isPickup ? 0xf59e0b : 0x38bdf8);
+      spot.ring.root.visible = true;
+    }
+    this.emitNotice(
+      `Замовлення прийнято! Заберіть пасажира: ${this.taxiOrder.pickupLabel}`,
+      'good',
+    );
+    this.publishTelemetry(this.input.poll(0));
+  }
+
+  public declineTaxiOrder(): void {
+    if (!this.taxiMode || this.taxiOrderPhase !== 'offered') return;
+    this.taxiOrderPhase = 'idle';
+    this.taxiOrder = null;
+    this.taxiOfferCooldown = 2.8;
+    this.emitNotice('Замовлення відхилено — пошук нового пасажира...', 'info');
+    this.publishTelemetry(this.input.poll(0));
+  }
+
+  private getTaxiGroundY(x: number, z: number): number {
+    const extra = this.road.getExtraDrivableRectAt(x, z);
+    if (extra) return extra.y;
+    const sd = this.road.worldToTrackSD(x, z);
+    if (Math.abs(sd.d) <= 26) return sd.sample.pos.y + 0.1;
+    return 0.1;
+  }
+
+  private clearTaxiVisuals(): void {
+    if (this.taxiGroup) {
+      while (this.taxiGroup.children.length > 0) {
+        const ch = this.taxiGroup.children[0];
+        this.taxiGroup.remove(ch);
+        this.disposeRigTree(ch);
+      }
+    }
+    this.taxiWaitingSpots = [];
+    this.taxiDropoffBeacon = null;
+  }
+
+  private initTaxiVisuals(): void {
+    this.clearTaxiVisuals();
+    if (!this.taxiMode || this.road.trackId !== 'city_highway' || this.road.taxiLocations.length < 2) {
+      return;
+    }
+
+    this.taxiDropoffBeacon = createTaxiMarkerRig(0x22c55e);
+    this.taxiDropoffBeacon.root.visible = false;
+    this.taxiGroup.add(this.taxiDropoffBeacon.root);
+
+    // Spawn 4 waiting passengers across major destinations (Airport, Station, Ferry, City)
+    const preferredIds = ['airport', 'station', 'ferry', 'mall'];
+    let idx = 0;
+    for (const loc of this.road.taxiLocations) {
+      if (!preferredIds.includes(loc.id)) continue;
+      this.spawnTaxiWaitingSpot(loc, idx++);
+    }
+  }
+
+  private spawnTaxiWaitingSpot(
+    loc: { id: string; label: string; x: number; z: number },
+    paletteIdx: number,
+  ): void {
+    const gy = this.getTaxiGroundY(loc.x, loc.z);
+    const rig = createTaxiPassengerMesh(paletteIdx);
+    rig.root.position.set(loc.x + 1.8, gy, loc.z + 1.2);
+    rig.root.rotation.y = Math.PI * 0.8;
+    this.taxiGroup.add(rig.root);
+
+    const ring = createTaxiMarkerRig(0xfacc15);
+    ring.root.position.set(loc.x, gy, loc.z);
+    this.taxiGroup.add(ring.root);
+
+    this.taxiWaitingSpots.push({
+      id: loc.id,
+      label: loc.label,
+      x: loc.x,
+      z: loc.z,
+      rig,
+      ring,
+    });
+  }
+
+  private updateTaxiCareer(dt: number): void {
+    if (!this.taxiMode || this.road.trackId !== 'city_highway') return;
+
+    // Animate waiting passenger beacons & hand waving
+    for (const spot of this.taxiWaitingSpots) {
+      spot.ring.markerMesh.rotation.y += dt * 2.2;
+      spot.ring.markerMesh.position.y = 3.1 + Math.sin(this.elapsedSimSec * 3.0 + spot.x) * 0.25;
+      if (spot.rig.root.visible) {
+        spot.rig.rightArmPivot.rotation.z = -0.35 - Math.abs(Math.sin(this.elapsedSimSec * 4.2)) * 0.45;
+      }
+    }
+    if (this.taxiDropoffBeacon && this.taxiDropoffBeacon.root.visible) {
+      this.taxiDropoffBeacon.markerMesh.rotation.y += dt * 2.6;
+      this.taxiDropoffBeacon.markerMesh.position.y = 3.2 + Math.sin(this.elapsedSimSec * 3.4) * 0.28;
+    }
+
+    if (this.isJailed) return;
+
+    if (this.taxiOrderPhase === 'idle') {
+      this.taxiOfferCooldown -= dt;
+      if (this.taxiOfferCooldown <= 0 && this.taxiWaitingSpots.length > 0 && this.road.taxiLocations.length >= 2) {
+        const pickupSpot =
+          this.taxiWaitingSpots[Math.floor(this.taxiOrderSeq % this.taxiWaitingSpots.length)];
+        const dropCandidates = this.road.taxiLocations.filter((l) => l.id !== pickupSpot.id);
+        const dropLoc =
+          dropCandidates[(this.taxiOrderSeq * 2 + 1) % dropCandidates.length] ?? dropCandidates[0];
+        const distM = Math.hypot(dropLoc.x - pickupSpot.x, dropLoc.z - pickupSpot.z);
+        const distanceKm = Number(Math.max(0.25, distM / 1000).toFixed(2));
+        const fareUah = Math.max(95, Math.round(80 + distM * 0.35));
+
+        this.taxiOrder = {
+          id: this.taxiOrderSeq++,
+          pickupId: pickupSpot.id,
+          pickupLabel: pickupSpot.label,
+          dropoffId: dropLoc.id,
+          dropoffLabel: dropLoc.label,
+          pickupX: pickupSpot.x,
+          pickupZ: pickupSpot.z,
+          dropoffX: dropLoc.x,
+          dropoffZ: dropLoc.z,
+          fareUah,
+          distanceKm,
+        };
+        this.taxiOrderPhase = 'offered';
+        this.emitNotice(
+          `Нове замовлення таксі: ${pickupSpot.label} → ${dropLoc.label} (+${fareUah} ₴)`,
+          'info',
+        );
+      }
+      return;
+    }
+
+    if (this.taxiOrderPhase === 'to_pickup' && this.taxiOrder && !this.isOnFoot) {
+      const dist = Math.hypot(this.carX - this.taxiOrder.pickupX, this.carZ - this.taxiOrder.pickupZ);
+      const speedKmh = Math.abs(this.carSpeed) * 3.6;
+      if (dist < 10.5 && speedKmh < 14) {
+        this.taxiOrderPhase = 'to_dropoff';
+        const pickedSpot = this.taxiWaitingSpots.find((s) => s.id === this.taxiOrder?.pickupId);
+        if (pickedSpot) {
+          pickedSpot.rig.root.visible = false;
+          pickedSpot.ring.root.visible = false;
+        }
+        if (this.taxiDropoffBeacon) {
+          const gy = this.getTaxiGroundY(this.taxiOrder.dropoffX, this.taxiOrder.dropoffZ);
+          this.taxiDropoffBeacon.root.position.set(this.taxiOrder.dropoffX, gy, this.taxiOrder.dropoffZ);
+          this.taxiDropoffBeacon.root.visible = true;
+        }
+        this.audio.playAlertChime(false);
+        this.emitNotice(
+          `Пасажир сів у таксі! Веземо до: ${this.taxiOrder.dropoffLabel}`,
+          'good',
+        );
+      }
+      return;
+    }
+
+    if (this.taxiOrderPhase === 'to_dropoff' && this.taxiOrder && !this.isOnFoot) {
+      const dist = Math.hypot(this.carX - this.taxiOrder.dropoffX, this.carZ - this.taxiOrder.dropoffZ);
+      const speedKmh = Math.abs(this.carSpeed) * 3.6;
+      if (dist < 11.5 && speedKmh < 14) {
+        const earned = this.taxiOrder.fareUah;
+        this.taxiEarningsUah += earned;
+        this.taxiTripsCompleted++;
+        this.score = Math.min(100, this.score + 4);
+        if (this.taxiDropoffBeacon) {
+          this.taxiDropoffBeacon.root.visible = false;
+        }
+
+        // Respawn picked spot cleanly at another free location so map stays lively
+        const oldIdx = this.taxiWaitingSpots.findIndex((s) => s.id === this.taxiOrder?.pickupId);
+        if (oldIdx >= 0) {
+          const oldSpot = this.taxiWaitingSpots[oldIdx];
+          this.taxiGroup.remove(oldSpot.rig.root, oldSpot.ring.root);
+          this.disposeRigTree(oldSpot.rig.root);
+          this.disposeRigTree(oldSpot.ring.root);
+          this.taxiWaitingSpots.splice(oldIdx, 1);
+        }
+        const activeIds = new Set(this.taxiWaitingSpots.map((s) => s.id));
+        const freeLocs = this.road.taxiLocations.filter(
+          (l) => !activeIds.has(l.id) && l.id !== this.taxiOrder?.dropoffId,
+        );
+        const nextLoc =
+          freeLocs[this.taxiTripsCompleted % Math.max(1, freeLocs.length)] ??
+          this.road.taxiLocations[0];
+        if (nextLoc) {
+          this.spawnTaxiWaitingSpot(nextLoc, this.taxiOrderSeq + this.taxiTripsCompleted);
+        }
+
+        this.taxiOrderPhase = 'idle';
+        this.taxiOrder = null;
+        this.taxiOfferCooldown = 2.0;
+        this.audio.playFinishFanfare();
+        this.emitNotice(
+          `Пасажира доставлено! Зароблено +${earned} ₴ (всього ${this.taxiEarningsUah} ₴)`,
+          'good',
+        );
+      }
+    }
+  }
+
+  public setJailPose(pose: JailPose): void {
+    if (!this.isJailed) return;
+    this.jailPose = pose;
+    setHumanPose(this.playerHumanRig, pose);
+    const bed = this.world.prisonBedPos;
+    if (pose === 'sitting') {
+      this.charX = bed.x - 0.36;
+      this.charY = bed.y - 0.44;
+      this.charZ = bed.z;
+      this.charHeading = Math.PI * 0.5;
+      this.emitNotice('Ви сіли на тюремне ліжко', 'info');
+    } else if (pose === 'lying') {
+      this.charX = bed.x;
+      this.charY = bed.y + 0.14;
+      this.charZ = bed.z - 0.56;
+      this.charHeading = 0;
+      this.emitNotice('Ви лягли на ліжко в камері', 'info');
+    } else {
+      this.charX = bed.x - 0.96;
+      this.charY = this.world.prisonCellPos.y;
+      this.charZ = bed.z;
+      this.charHeading = Math.PI * 0.5;
+      this.emitNotice('Ви встали з ліжка', 'info');
+    }
+    this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+    this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+    this.publishTelemetry(this.input.poll(0));
+  }
+
+  public cycleJailPose(): void {
+    if (!this.isJailed) return;
+    const next: JailPose =
+      this.jailPose === 'standing' ? 'sitting' : this.jailPose === 'sitting' ? 'lying' : 'standing';
+    this.setJailPose(next);
   }
 
   public toggleExitCar(): void {
@@ -948,6 +1287,7 @@ export class DrivingEngine {
       }
       this.carSpeed = 0;
       this.isOnFoot = true;
+      setHumanPose(this.playerHumanRig, 'standing');
       const rightX = Math.cos(this.carHeading);
       const rightZ = -Math.sin(this.carHeading);
       this.charX = this.carX - rightX * 1.55;
@@ -963,34 +1303,42 @@ export class DrivingEngine {
       this.snapCameraImmediate();
     } else {
       const dist = Math.hypot(this.charX - this.carX, this.charZ - this.carZ);
-      if (dist > 4.6 || Math.abs(this.charY - this.carY) > 2.2) {
+      if (dist > 4.8 || Math.abs(this.charY - this.carY) > 2.2) {
         this.emitNotice('Підійдіть ближче до свого авто, щоб сісти (V)', 'warning');
         return;
       }
       this.isOnFoot = false;
       this.playerHumanRig.root.visible = false;
-      this.emitNotice('Ви сіли за кермо авто', 'good');
+      if (this.impoundActive) {
+        this.impoundActive = false;
+        this.emitNotice('Ви забрали своє авто зі Штрафмайданчика та сіли за кермо!', 'good');
+      } else {
+        this.emitNotice('Ви сіли за кермо авто', 'good');
+      }
       this.snapCameraImmediate();
     }
     this.publishTelemetry(this.input.poll(0));
   }
 
   private enterPrison(reason: string, durationSec: number): void {
+    const impactSpeedKmh = Math.round(Math.abs(this.carSpeed) * 3.6);
     this.carSpeed = 0;
     this.violationsCount++;
     this.score = Math.max(0, this.score - 35);
-    this.addFine(
-      'ст. 286 ККУ',
-      'Наїзд на пішохода на переході (взяття під варту)',
-      17000,
-      'city',
-      Math.round(Math.abs(this.carSpeed) * 3.6),
-    );
+    const isPolice = /поліц/i.test(reason);
+    const fineCode = /підріз/i.test(reason) ? 'ст. 122 ч.5 КУпАП' : 'ст. 286 ККУ';
+    const fineTitle = isPolice
+      ? `${reason} (авто на штрафмайданчик)`
+      : 'Наїзд на пішохода на переході (взяття під варту)';
+    this.addFine(fineCode, fineTitle, isPolice ? 8500 : 17000, 'city', impactSpeedKmh);
 
     this.isJailed = true;
     this.jailRemainingSec = durationSec;
     this.jailReason = reason;
+    this.jailPose = 'standing';
+    this.impoundActive = false;
     this.isOnFoot = true;
+    setHumanPose(this.playerHumanRig, 'standing');
 
     const p = this.world.prisonCellPos;
     this.charX = p.x;
@@ -1003,9 +1351,20 @@ export class DrivingEngine {
     this.playerHumanRig.root.visible = true;
     animateHumanWalk(this.playerHumanRig, 0, 0);
 
+    // Move player vehicle to the Impound Lot (Штрафмайданчик) if on city_highway
+    if (this.road.trackId === 'city_highway') {
+      const imp = this.world.impoundSpotPos;
+      this.carX = imp.x;
+      this.carY = imp.y;
+      this.carZ = imp.z;
+      this.carHeading = imp.heading;
+      this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
+      this.playerRig.root.rotation.set(0, this.carHeading, 0);
+    }
+
     this.impactShake = 1.0;
     this.audio.playBump(1.0);
-    this.emitNotice('ЗБИТТЯ ПІШОХОДА! Вас посаджено в тюрму на 5 хвилин!', 'violation');
+    this.emitNotice(`${reason.toUpperCase()}! Тюрма на 5 хвилин!`, 'violation');
     this.snapCameraImmediate();
   }
 
@@ -1013,10 +1372,42 @@ export class DrivingEngine {
     this.isJailed = false;
     this.jailRemainingSec = 0;
     this.jailReason = '';
-    this.isOnFoot = false;
-    this.playerHumanRig.root.visible = false;
-    this.resetPlayerCar(false);
-    this.emitNotice('Термін ув\'язнення завершено — вас звільнено до авто!', 'good');
+    this.jailPose = 'standing';
+    setHumanPose(this.playerHumanRig, 'standing');
+
+    if (this.road.trackId === 'city_highway') {
+      const ex = this.world.prisonExitPos;
+      const imp = this.world.impoundSpotPos;
+      this.carX = imp.x;
+      this.carY = imp.y;
+      this.carZ = imp.z;
+      this.carHeading = imp.heading;
+      this.carSpeed = 0;
+      this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
+      this.playerRig.root.rotation.set(0, this.carHeading, 0);
+
+      this.isOnFoot = true;
+      this.impoundActive = true;
+      this.charX = ex.x;
+      this.charY = ex.y;
+      this.charZ = ex.z;
+      this.charHeading = Math.PI * 0.5; // Facing West toward Штрафмайданчик
+      this.charWalkPhase = 0;
+      this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+      this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+      this.playerHumanRig.root.visible = true;
+      animateHumanWalk(this.playerHumanRig, 0, 0);
+      this.snapCameraImmediate();
+      this.emitNotice(
+        'Вас випустили з в’язниці! Ідіть пішки на Штрафмайданчик за своїм авто (V біля машини).',
+        'good',
+      );
+    } else {
+      this.isOnFoot = false;
+      this.playerHumanRig.root.visible = false;
+      this.resetPlayerCar(false);
+      this.emitNotice('Термін ув\'язнення завершено — вас звільнено до авто!', 'good');
+    }
   }
 
   public resetPlayerCar(archivePrevious = true): void {
@@ -1027,8 +1418,11 @@ export class DrivingEngine {
     this.isJailed = false;
     this.jailRemainingSec = 0;
     this.jailReason = '';
+    this.jailPose = 'standing';
+    this.impoundActive = false;
     this.isOnFoot = false;
     if (this.playerHumanRig) {
+      setHumanPose(this.playerHumanRig, 'standing');
       this.playerHumanRig.root.visible = false;
     }
 
@@ -1644,6 +2038,7 @@ export class DrivingEngine {
 
     if (!this.paused) {
       this.world.updatePedestrians(dt);
+      this.updateTaxiCareer(dt);
 
       if (this.isJailed) {
         this.jailRemainingSec = Math.max(0, this.jailRemainingSec - dt);
@@ -1691,6 +2086,15 @@ export class DrivingEngine {
       }
       if (events.toggleExitCar) {
         this.toggleExitCar();
+      }
+      if (events.cycleJailPose) {
+        this.cycleJailPose();
+      }
+      if (events.acceptTaxiOrder) {
+        this.acceptTaxiOrder();
+      }
+      if (events.declineTaxiOrder) {
+        this.declineTaxiOrder();
       }
       if (events.toggleMute) {
         this.onToggleMute?.();
@@ -2140,21 +2544,28 @@ export class DrivingEngine {
 
     const parkingZone = this.road.getParkingZoneAtS(sd.s);
     const drivableBounds = this.road.getDrivableBoundsAt(sd.s, sd.d);
+    const extraRect = this.road.getExtraDrivableRectAt(this.carX, this.carZ);
 
     const ugInfo = this.road.getUndergroundSurfaceAt(this.carX, this.carZ);
     const inUndergroundRampOrHall =
       ugInfo.inRamp || ugInfo.inBasement || (ugInfo.inZone && this.carY < -0.4);
 
-    // Guardrails / city sidewalk curbs / intersections / courtyard / dead-end / underground bounds
+    // Guardrails / city sidewalk curbs / intersections / airport / ferry / impound / train station
     if (this.road.trackId === 'speed_circuit' || sd.sample.zone === 'countryside') {
       const guardrailLimit =
         this.road.trackId === 'speed_circuit' ? ROAD_HALF_WIDTH + 0.35 : ROAD_HALF_WIDTH - 0.15;
-      if (Math.abs(sd.d) > guardrailLimit) {
-        const sign = Math.sign(sd.d);
-        const excess = Math.abs(sd.d) - guardrailLimit;
-        this.carX -= sd.sample.right.x * sign * excess;
-        this.carZ -= sd.sample.right.z * sign * excess;
-        this.currentD = sign * guardrailLimit;
+      const maxLeftC = -guardrailLimit;
+      const maxRightC =
+        this.road.trackId === 'city_highway' && drivableBounds && !drivableBounds.isIntersection
+          ? drivableBounds.dMax
+          : guardrailLimit;
+      if (sd.d > maxRightC || sd.d < maxLeftC) {
+        const sign = sd.d > maxRightC ? 1 : -1;
+        const limit = sd.d > maxRightC ? maxRightC : maxLeftC;
+        const excess = sd.d - limit;
+        this.carX -= sd.sample.right.x * excess;
+        this.carZ -= sd.sample.right.z * excess;
+        this.currentD = limit;
         const impactSpd = this.carSpeed;
         if (Math.abs(impactSpd) > 1.8) {
           if (this.road.unlimitedSpeed) {
@@ -2167,7 +2578,7 @@ export class DrivingEngine {
               impactSpd,
               -sign,
               'countryside',
-              'Удар у дорожній відбійник',
+              drivableBounds ? `Межа: ${drivableBounds.label}` : 'Удар у дорожній відбійник',
               'ст. 124 КУпАП',
               255,
               5,
@@ -2177,40 +2588,68 @@ export class DrivingEngine {
           this.carSpeed = 0;
         }
       }
+      // Fore/aft curb clamping inside Countryside Train Station plaza (d > ROAD_HALF_WIDTH + 0.35)
+      if (drivableBounds && this.currentD > ROAD_HALF_WIDTH + 0.35) {
+        const dMinS = this.road.signedDeltaS(drivableBounds.sMin, sd.s);
+        const dMaxS = this.road.signedDeltaS(drivableBounds.sMax, sd.s);
+        if (dMinS < 0) {
+          this.carX -= sd.sample.tangent.x * dMinS;
+          this.carZ -= sd.sample.tangent.z * dMinS;
+          this.currentS = drivableBounds.sMin;
+          this.carSpeed *= 0.7;
+        } else if (dMaxS > 0) {
+          this.carX -= sd.sample.tangent.x * dMaxS;
+          this.carZ -= sd.sample.tangent.z * dMaxS;
+          this.currentS = drivableBounds.sMax;
+          this.carSpeed *= 0.7;
+        }
+      }
     } else if (!inUndergroundRampOrHall) {
       const secInfo = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
-      const onSecondaryNetwork = secInfo.signedDist <= 2.35;
-      const maxRight = drivableBounds ? drivableBounds.dMax : ROAD_HALF_WIDTH + 2.8;
-      const maxLeft = onSecondaryNetwork
-        ? -260
-        : drivableBounds && drivableBounds.isIntersection
-          ? drivableBounds.dMin
-          : -(ROAD_HALF_WIDTH + 2.8);
+      const onSecondaryNetwork = secInfo.signedDist <= 2.35 || extraRect !== null;
+      const farFromMainCorridor = Math.abs(sd.d) > ROAD_HALF_WIDTH + 10.0;
 
-      if (sd.d > maxRight || sd.d < maxLeft) {
-        const sign = sd.d > maxRight ? 1 : -1;
-        const limit = sd.d > maxRight ? maxRight : maxLeft;
-        const excess = sd.d - limit;
-        this.carX -= sd.sample.right.x * excess;
-        this.carZ -= sd.sample.right.z * excess;
-        this.currentD = limit;
-        if (Math.abs(this.carSpeed) > 2.2) {
-          this.triggerImpactFeedback(
-            this.carSpeed,
-            -sign,
-            'city',
-            drivableBounds ? `Межа: ${drivableBounds.label}` : 'Наїзд на бордюр / тротуар',
-            'ст. 122 ч.1 КУпАП',
-            255,
-            4,
-          );
-        } else {
-          this.carSpeed = 0;
+      if (!farFromMainCorridor) {
+        const maxRight = onSecondaryNetwork
+          ? 280
+          : drivableBounds
+            ? drivableBounds.dMax
+            : ROAD_HALF_WIDTH + 2.8;
+        const maxLeft = onSecondaryNetwork
+          ? -280
+          : drivableBounds && drivableBounds.isIntersection
+            ? drivableBounds.dMin
+            : -(ROAD_HALF_WIDTH + 2.8);
+
+        if (sd.d > maxRight || sd.d < maxLeft) {
+          const sign = sd.d > maxRight ? 1 : -1;
+          const limit = sd.d > maxRight ? maxRight : maxLeft;
+          const excess = sd.d - limit;
+          this.carX -= sd.sample.right.x * excess;
+          this.carZ -= sd.sample.right.z * excess;
+          this.currentD = limit;
+          if (Math.abs(this.carSpeed) > 2.2) {
+            this.triggerImpactFeedback(
+              this.carSpeed,
+              -sign,
+              'city',
+              drivableBounds ? `Межа: ${drivableBounds.label}` : 'Наїзд на бордюр / тротуар',
+              'ст. 122 ч.1 КУпАП',
+              255,
+              4,
+            );
+          } else {
+            this.carSpeed = 0;
+          }
         }
       }
 
-      // Clamp to parallel street / roundabout boundaries when left of the main road
-      if (sd.d < -(ROAD_HALF_WIDTH + 2.2) && secInfo.signedDist > 2.2) {
+      // Clamp to parallel streets / ferry road / airport road / extra aprons when off main road
+      if (
+        (sd.d < -(ROAD_HALF_WIDTH + 2.2) || (farFromMainCorridor && !drivableBounds)) &&
+        !extraRect &&
+        secInfo.signedDist > 2.2
+      ) {
         const toClampX = secInfo.clampX - this.carX;
         const toClampZ = secInfo.clampZ - this.carZ;
         const dotSide = toClampX * rightX + toClampZ * rightZ;
@@ -2233,9 +2672,15 @@ export class DrivingEngine {
       }
 
       // Side-curb clamping when already inside a side street, courtyard, dead-end, or parking apron
-      const insideRightArm = this.currentD > ROAD_HALF_WIDTH + 0.35;
+      const insideRightArm =
+        this.currentD > ROAD_HALF_WIDTH + 0.35 && (drivableBounds?.isIntersection ? this.currentD < 74 : true);
       const insideLeftArm = this.currentD < -(ROAD_HALF_WIDTH + 0.35) && this.currentD > -84;
-      if (drivableBounds && (insideRightArm || (drivableBounds.isIntersection && insideLeftArm))) {
+      if (
+        drivableBounds &&
+        !extraRect &&
+        secInfo.signedDist > 2.2 &&
+        (insideRightArm || (drivableBounds.isIntersection && insideLeftArm))
+      ) {
         const dMinS = this.road.signedDeltaS(drivableBounds.sMin, sd.s);
         const dMaxS = this.road.signedDeltaS(drivableBounds.sMax, sd.s);
         if (dMinS < 0) {
@@ -2452,9 +2897,11 @@ export class DrivingEngine {
       onSecondaryForHeight;
     const targetY = ugInfo.inZone
       ? ugInfo.y
-      : onRoadOrParking
-        ? (onSecondaryForHeight && this.currentD < -ROAD_HALF_WIDTH ? 0.1 : sd.sample.pos.y + 0.1)
-        : this.road.groundHeightAt(this.carX, this.carZ);
+      : extraRect
+        ? extraRect.y
+        : onRoadOrParking
+          ? (onSecondaryForHeight && Math.abs(this.currentD) > ROAD_HALF_WIDTH ? 0.1 : sd.sample.pos.y + 0.1)
+          : this.road.groundHeightAt(this.carX, this.carZ);
     this.carY = THREE.MathUtils.damp(this.carY, targetY, 18, dt);
 
     // Collisions with AI traffic (tight multi-circle spine matching real fender contours + smooth bypass)
@@ -2497,7 +2944,7 @@ export class DrivingEngine {
               this.carSpeed * (fwdX * nx + fwdZ * nz) -
               agent.speed * (aFwdX * nx + aFwdZ * nz);
 
-            if (relVn < -1.25) {
+            if (relVn < -1.1) {
               if (this.road.unlimitedSpeed) {
                 // Wheel-to-wheel track racing bump: physical knock & slow down without halting or PDD fine
                 this.carSpeed *= 0.76;
@@ -2505,6 +2952,11 @@ export class DrivingEngine {
                 this.impactShake = Math.min(0.8, 0.25 + Math.abs(relVn) * 0.03);
                 this.lastImpactAt = Date.now();
                 this.audio.playBump(0.45);
+              } else if (agent.kind === 'police' && !this.isJailed) {
+                agent.speed = 0;
+                agent.hitPauseTimer = 3.0;
+                this.enterPrison('Зіткнення з патрульним авто поліції (ст. 286 ККУ)', 300);
+                return;
               } else {
                 const impactSpd = Math.abs(this.carSpeed) + Math.abs(agent.speed) * 0.4;
                 agent.speed = 0;
@@ -2971,6 +3423,7 @@ export class DrivingEngine {
     this.doubleSolidCooldown = Math.max(0, this.doubleSolidCooldown - dt);
     this.wrongLaneTurnCooldown = Math.max(0, this.wrongLaneTurnCooldown - dt);
     this.tailgateCooldown = Math.max(0, this.tailgateCooldown - dt);
+    this.policeCutoffCooldown = Math.max(0, this.policeCutoffCooldown - dt);
 
     let hasActiveViolation = false;
 
@@ -2999,10 +3452,10 @@ export class DrivingEngine {
 
     // 2. Crossing or riding the double solid center line (d = 0) — exempt near traffic-light intersections & east merge
     const secInfoNow = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
+    const onExtraZone = this.road.getExtraDrivableRectAt(this.carX, this.carZ) !== null;
     const onSecondaryRoad =
       this.road.trackId === 'city_highway' &&
-      this.currentD < -(ROAD_HALF_WIDTH - 0.5) &&
-      secInfoNow.signedDist <= 2.4;
+      (onExtraZone || (Math.abs(this.currentD) > ROAD_HALF_WIDTH - 0.5 && secInfoNow.signedDist <= 2.4));
     const doubleSolidExempt = this.road.isDoubleSolidExemptAtS(this.currentS);
 
     const carFwdX = -Math.sin(this.carHeading);
@@ -3010,16 +3463,17 @@ export class DrivingEngine {
     const facingDot = carFwdX * sample.tangent.x + carFwdZ * sample.tangent.z;
     const latSin = carFwdX * sample.right.x + carFwdZ * sample.right.z;
 
+    const prevTrackDSnapshot = this.prevTrackD;
     const continuousMove =
       this.prevTrackS !== null && Math.abs(this.road.signedDeltaS(this.currentS, this.prevTrackS)) < 25;
     const crossedDoubleSolid =
       !onSecondaryRoad &&
       !doubleSolidExempt &&
-      this.prevTrackD !== null &&
+      prevTrackDSnapshot !== null &&
       continuousMove &&
       speedKmh > 8 &&
-      ((this.prevTrackD > 0.22 && this.currentD <= -0.22) ||
-        (this.prevTrackD < -0.22 && this.currentD >= 0.22));
+      ((prevTrackDSnapshot > 0.22 && this.currentD <= -0.22) ||
+        (prevTrackDSnapshot < -0.22 && this.currentD >= 0.22));
     if (!onSecondaryRoad && !doubleSolidExempt && Math.abs(this.currentD) < 0.52 && speedKmh > 10) {
       hasActiveViolation = true;
       this.doubleLineStraddleTimer += dt;
@@ -3042,6 +3496,39 @@ export class DrivingEngine {
       );
       this.emitNotice('Перетин подвійної суцільної лінії! · Штраф 340 ₴', 'violation');
     }
+
+    // 2a. Dangerous cut-off of a moving police patrol car -> 5-minute prison sentence!
+    if (!onSecondaryRoad && !this.isJailed && this.policeCutoffCooldown <= 0 && speedKmh > 14) {
+      for (const agent of this.trafficAgents) {
+        if (agent.isRoundabout || agent.kind !== 'police' || agent.speed < 4.2) continue;
+        const dsInFrontOfPolice =
+          agent.dir === 1
+            ? this.road.signedDeltaS(agent.s, this.currentS)
+            : this.road.signedDeltaS(this.currentS, agent.s);
+        if (
+          dsInFrontOfPolice > 2.2 &&
+          dsInFrontOfPolice < 13.5 &&
+          Math.abs(this.currentD - agent.d) < 2.25
+        ) {
+          const movedIntoPoliceLane =
+            prevTrackDSnapshot !== null &&
+            Math.abs(prevTrackDSnapshot - agent.d) > Math.abs(this.currentD - agent.d) + 0.03 &&
+            Math.abs(latSin) > 0.14;
+          const tightSpeedCut =
+            this.carSpeed * agent.dir * Math.sign(facingDot || 1) < agent.speed - 2.2 &&
+            dsInFrontOfPolice < 9.5 &&
+            Math.abs(latSin) > 0.09;
+          if (movedIntoPoliceLane || tightSpeedCut) {
+            this.policeCutoffCooldown = 6.0;
+            this.prevTrackD = this.currentD;
+            this.prevTrackS = this.currentS;
+            this.enterPrison('Небезпечне підрізання патрульного авто поліції (ст. 122 ч.5 ККУ)', 300);
+            return;
+          }
+        }
+      }
+    }
+
     this.prevTrackD = this.currentD;
     this.prevTrackS = this.currentS;
 
@@ -3256,8 +3743,19 @@ export class DrivingEngine {
     throttleInput: number,
     brakeInput: number,
   ): void {
-    this.charHeading -= steerInput * 2.55 * dt;
     const moveAxis = throttleInput - brakeInput;
+    if (this.isJailed && this.jailPose !== 'standing') {
+      if (Math.abs(moveAxis) > 0.15) {
+        this.setJailPose('standing');
+      } else {
+        setHumanPose(this.playerHumanRig, this.jailPose);
+        this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+        this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+        return;
+      }
+    }
+
+    this.charHeading -= steerInput * 2.55 * dt;
     const walkSpeed = this.isJailed ? 2.5 : 4.2;
     const speed = moveAxis * walkSpeed;
 
@@ -3330,14 +3828,17 @@ export class DrivingEngine {
       }
 
       const ug = this.road.getUndergroundSurfaceAt(this.charX, this.charZ);
+      const extraCharRect = this.road.getExtraDrivableRectAt(this.charX, this.charZ);
       let targetY = 0.12;
       if (ug.inZone) {
         targetY = ug.y;
+      } else if (extraCharRect) {
+        targetY = extraCharRect.y + 0.02;
       } else {
         const sd = this.road.worldToTrackSD(this.charX, this.charZ);
         const onSec = this.road.isNearSecondaryRoad(this.charX, this.charZ, 3.2);
         if (Math.abs(sd.d) <= ROAD_HALF_WIDTH + 3.2 || onSec) {
-          targetY = sd.sample.pos.y + 0.12;
+          targetY = Math.abs(sd.d) > ROAD_HALF_WIDTH + 6 ? 0.12 : sd.sample.pos.y + 0.12;
         } else {
           targetY = Math.max(-0.1, this.road.groundHeightAt(this.charX, this.charZ));
         }
@@ -3359,14 +3860,20 @@ export class DrivingEngine {
 
   private updateCamera(dt: number, steerInput: number): void {
     if (this.isJailed) {
-      const fwdX = -Math.sin(this.charHeading);
-      const fwdZ = -Math.cos(this.charHeading);
       const cx = PRISON_CELL_CENTER.x;
       const cz = PRISON_CELL_CENTER.z;
-      const camX = THREE.MathUtils.clamp(this.charX - fwdX * 2.1, cx - 2.75, cx + 2.75);
-      const camZ = THREE.MathUtils.clamp(this.charZ - fwdZ * 2.1, cz - 2.75, cz + 2.75);
-      _camPosTarget.set(camX, this.charY + 1.95, camZ);
-      _camLookTarget.set(this.charX + fwdX * 1.4, this.charY + 1.25, this.charZ + fwdZ * 1.4);
+      if (this.jailPose === 'sitting' || this.jailPose === 'lying') {
+        const bed = this.world.prisonBedPos;
+        _camPosTarget.set(cx - 1.55, 1.85, cz - 0.55);
+        _camLookTarget.set(bed.x - 0.1, bed.y + (this.jailPose === 'lying' ? 0.12 : 0.45), bed.z);
+      } else {
+        const fwdX = -Math.sin(this.charHeading);
+        const fwdZ = -Math.cos(this.charHeading);
+        const camX = THREE.MathUtils.clamp(this.charX - fwdX * 2.1, cx - 2.75, cx + 2.75);
+        const camZ = THREE.MathUtils.clamp(this.charZ - fwdZ * 2.1, cz - 2.75, cz + 2.75);
+        _camPosTarget.set(camX, this.charY + 1.95, camZ);
+        _camLookTarget.set(this.charX + fwdX * 1.4, this.charY + 1.25, this.charZ + fwdZ * 1.4);
+      }
       const dampLambda = dt > 1 ? 100 : 10;
       this.camera.position.lerp(_camPosTarget, Math.min(1, dt * dampLambda));
       this.camera.lookAt(_camLookTarget);
@@ -3647,15 +4154,27 @@ export class DrivingEngine {
     const canEnterCar =
       this.isOnFoot &&
       !this.isJailed &&
-      Math.hypot(this.charX - this.carX, this.charZ - this.carZ) <= 4.6 &&
+      Math.hypot(this.charX - this.carX, this.charZ - this.carZ) <= 4.8 &&
       Math.abs(this.charY - this.carY) < 2.2;
+
+    const imp = this.world.impoundSpotPos;
+    const impoundDistMeters = this.impoundActive
+      ? Math.round(Math.hypot(activeX - imp.x, activeZ - imp.z))
+      : 0;
+    const taxiDistMeters =
+      this.taxiOrderPhase === 'to_pickup' && this.taxiOrder
+        ? Math.round(Math.hypot(this.carX - this.taxiOrder.pickupX, this.carZ - this.taxiOrder.pickupZ))
+        : this.taxiOrderPhase === 'to_dropoff' && this.taxiOrder
+          ? Math.round(Math.hypot(this.carX - this.taxiOrder.dropoffX, this.carZ - this.taxiOrder.dropoffZ))
+          : 0;
 
     let laneStatus: DrivingTelemetry['laneStatus'] = 'ok';
     if (inUndergroundParking) {
       laneStatus = 'underground';
     } else if (this.road.trackId === 'city_highway') {
       const secNow = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
-      if (this.currentD < -(ROAD_HALF_WIDTH - 0.5) && secNow.signedDist <= 2.5) {
+      const extraNow = this.road.getExtraDrivableRectAt(this.carX, this.carZ);
+      if (extraNow || (Math.abs(this.currentD) > ROAD_HALF_WIDTH - 0.5 && secNow.signedDist <= 2.5)) {
         laneStatus = secNow.inRoundabout ? 'roundabout' : 'secondary';
       } else {
         const fDot =
@@ -3728,6 +4247,24 @@ export class DrivingEngine {
       isJailed: this.isJailed,
       jailRemainingSec: Math.ceil(this.jailRemainingSec),
       jailReason: this.jailReason,
+      jailPose: this.jailPose,
+      impoundActive: this.impoundActive,
+      impoundX: imp.x,
+      impoundZ: imp.z,
+      impoundDistMeters,
+      taxiMode: this.taxiMode,
+      taxiEarningsUah: this.taxiEarningsUah,
+      taxiTripsCompleted: this.taxiTripsCompleted,
+      taxiOrderPhase: this.taxiOrderPhase,
+      taxiOrder: this.taxiOrder,
+      taxiDistMeters,
+      taxiWaitingSpots: this.taxiWaitingSpots.map((s) => ({
+        id: s.id,
+        label: s.label,
+        x: s.x,
+        z: s.z,
+      })),
+      taxiMapSpots: this.road.taxiLocations,
       laneOffsetMeters: this.currentD,
       laneStatus,
       nearestTrafficDist: Math.round(this.getNearestTrafficAhead()),
@@ -3868,6 +4405,7 @@ export class DrivingEngine {
     this.mirrorCenterRT.dispose();
     this.mirrorRightRT.dispose();
 
+    this.clearTaxiVisuals();
     this.world.dispose();
     if (this.textures) {
       this.textures.asphaltCity.dispose();

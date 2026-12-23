@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import type { CrosswalkSpec, RoadNetwork } from './roadSystem';
 
+export type HumanPose = 'standing' | 'sitting' | 'lying';
+
 export interface HumanStyleOptions {
   shirtColor: number;
   pantsColor: number;
@@ -9,6 +11,7 @@ export interface HumanStyleOptions {
   shoeColor?: number;
   scale?: number;
   hasCap?: boolean;
+  uniform?: 'casual' | 'taxi';
 }
 
 export interface HumanRig {
@@ -18,6 +21,16 @@ export interface HumanRig {
   rightArmPivot: THREE.Group;
   leftLegPivot: THREE.Group;
   rightLegPivot: THREE.Group;
+  leftKneePivot: THREE.Group;
+  rightKneePivot: THREE.Group;
+  shirtMat: THREE.MeshStandardMaterial;
+  pantsMat: THREE.MeshStandardMaterial;
+  capGroup: THREE.Group;
+  taxiUniformParts: THREE.Object3D[];
+  baseShirtColor: number;
+  basePantsColor: number;
+  hasCasualCap: boolean;
+  pose: HumanPose;
 }
 
 export interface PedestrianInstance {
@@ -40,16 +53,20 @@ export function createHumanMesh(opts: HumanStyleOptions): HumanRig {
   const scale = opts.scale ?? 1.0;
   root.scale.setScalar(scale);
 
+  const isTaxi = opts.uniform === 'taxi';
+  const baseShirtColor = opts.shirtColor;
+  const basePantsColor = opts.pantsColor;
+
   const skinMat = new THREE.MeshStandardMaterial({
     color: opts.skinColor ?? 0xf1c29b,
     roughness: 0.72,
   });
   const shirtMat = new THREE.MeshStandardMaterial({
-    color: opts.shirtColor,
+    color: isTaxi ? 0xfacc15 : baseShirtColor,
     roughness: 0.68,
   });
   const pantsMat = new THREE.MeshStandardMaterial({
-    color: opts.pantsColor,
+    color: isTaxi ? 0x111827 : basePantsColor,
     roughness: 0.78,
   });
   const hairMat = new THREE.MeshStandardMaterial({
@@ -61,6 +78,8 @@ export function createHumanMesh(opts: HumanStyleOptions): HumanRig {
     roughness: 0.65,
   });
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0x11151d });
+  const checkerDarkMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.5 });
+  const checkerYellowMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.45 });
 
   const torsoGroup = new THREE.Group();
   torsoGroup.position.set(0, 0.88, 0);
@@ -72,6 +91,26 @@ export function createHumanMesh(opts: HumanStyleOptions): HumanRig {
   torso.castShadow = true;
   torso.receiveShadow = true;
   torsoGroup.add(torso);
+
+  // Taxi Uniform Checker Belt / Badge / Shoulder Epaulettes
+  const taxiUniformParts: THREE.Object3D[] = [];
+  const badge = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.07, 0.03), checkerDarkMat);
+  badge.position.set(-0.11, 0.42, 0.128);
+  const sashFront = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.065, 0.252), checkerDarkMat);
+  sashFront.position.set(0, 0.12, 0);
+  const sashCheck1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.068, 0.258), checkerYellowMat);
+  sashCheck1.position.set(-0.11, 0.12, 0);
+  const sashCheck2 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.068, 0.258), checkerYellowMat);
+  sashCheck2.position.set(0.11, 0.12, 0);
+  const leftEp = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 0.14), checkerDarkMat);
+  leftEp.position.set(-0.18, 0.57, 0);
+  const rightEp = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.035, 0.14), checkerDarkMat);
+  rightEp.position.set(0.18, 0.57, 0);
+  [badge, sashFront, sashCheck1, sashCheck2, leftEp, rightEp].forEach((part) => {
+    part.visible = isTaxi;
+    torsoGroup.add(part);
+    taxiUniformParts.push(part);
+  });
 
   // Pelvis / Belt
   const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.12, 0.23), pantsMat);
@@ -97,11 +136,25 @@ export function createHumanMesh(opts: HumanStyleOptions): HumanRig {
   hair.rotation.x = -0.18;
   torsoGroup.add(hair);
 
-  if (opts.hasCap) {
-    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.028, 0.13), shirtMat);
-    visor.position.set(0, 0.79, 0.14);
-    torsoGroup.add(visor);
-  }
+  // Cap / Taxi Driver Peaked Cap
+  const capGroup = new THREE.Group();
+  capGroup.visible = Boolean(opts.hasCap || isTaxi);
+  const capCrown = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.138, 0.146, 0.085, 14),
+    isTaxi ? checkerDarkMat : shirtMat,
+  );
+  capCrown.position.set(0, 0.85, 0);
+  const capBand = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.148, 0.149, 0.026, 14),
+    checkerYellowMat,
+  );
+  capBand.position.set(0, 0.815, 0);
+  capBand.visible = isTaxi;
+  taxiUniformParts.push(capBand);
+  const capVisor = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.024, 0.13), checkerDarkMat);
+  capVisor.position.set(0, 0.795, 0.14);
+  capGroup.add(capCrown, capBand, capVisor);
+  torsoGroup.add(capGroup);
 
   // Eyes facing +Z forward
   const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.018, 6, 6), eyeMat);
@@ -132,51 +185,127 @@ export function createHumanMesh(opts: HumanStyleOptions): HumanRig {
   const rightArmPivot = buildArm(0.29);
   torsoGroup.add(leftArmPivot, rightArmPivot);
 
-  // Legs (hips at y = 0.84)
-  const buildLeg = (xOffset: number): THREE.Group => {
-    const pivot = new THREE.Group();
-    pivot.position.set(xOffset, 0.84, 0);
+  // Legs with knee articulation (hips at y = 0.84 -> shoe bottom at y = 0)
+  const buildLeg = (xOffset: number): { hip: THREE.Group; knee: THREE.Group } => {
+    const hip = new THREE.Group();
+    hip.position.set(xOffset, 0.84, 0);
 
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.74, 0.18), pantsMat);
-    leg.position.y = -0.37;
-    leg.castShadow = true;
-    leg.receiveShadow = true;
-    pivot.add(leg);
+    const thigh = new THREE.Mesh(new THREE.BoxGeometry(0.165, 0.38, 0.185), pantsMat);
+    thigh.position.y = -0.19;
+    thigh.castShadow = true;
+    thigh.receiveShadow = true;
+    hip.add(thigh);
+
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.38, 0);
+    hip.add(knee);
+
+    const shin = new THREE.Mesh(new THREE.BoxGeometry(0.155, 0.36, 0.175), pantsMat);
+    shin.position.y = -0.18;
+    shin.castShadow = true;
+    shin.receiveShadow = true;
+    knee.add(shin);
 
     const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.1, 0.25), shoeMat);
-    shoe.position.set(0, -0.79, 0.03);
+    shoe.position.set(0, -0.41, 0.03);
     shoe.castShadow = true;
-    pivot.add(shoe);
+    knee.add(shoe);
 
-    return pivot;
+    return { hip, knee };
   };
 
-  const leftLegPivot = buildLeg(-0.115);
-  const rightLegPivot = buildLeg(0.115);
-  root.add(leftLegPivot, rightLegPivot);
+  const leftLeg = buildLeg(-0.115);
+  const rightLeg = buildLeg(0.115);
+  root.add(leftLeg.hip, rightLeg.hip);
 
   return {
     root,
     torsoGroup,
     leftArmPivot,
     rightArmPivot,
-    leftLegPivot,
-    rightLegPivot,
+    leftLegPivot: leftLeg.hip,
+    rightLegPivot: rightLeg.hip,
+    leftKneePivot: leftLeg.knee,
+    rightKneePivot: rightLeg.knee,
+    shirtMat,
+    pantsMat,
+    capGroup,
+    taxiUniformParts,
+    baseShirtColor,
+    basePantsColor,
+    hasCasualCap: Boolean(opts.hasCap),
+    pose: 'standing',
   };
 }
 
+export function setHumanTaxiUniform(rig: HumanRig, enabled: boolean): void {
+  rig.shirtMat.color.setHex(enabled ? 0xfacc15 : rig.baseShirtColor);
+  rig.pantsMat.color.setHex(enabled ? 0x111827 : rig.basePantsColor);
+  rig.capGroup.visible = enabled || rig.hasCasualCap;
+  for (const part of rig.taxiUniformParts) {
+    part.visible = enabled;
+  }
+}
+
+export function setHumanPose(rig: HumanRig, pose: HumanPose): void {
+  rig.pose = pose;
+  if (pose === 'standing') {
+    rig.root.rotation.x = 0;
+    rig.torsoGroup.position.set(0, 0.88, 0);
+    rig.torsoGroup.rotation.set(0, 0, 0);
+    rig.leftLegPivot.position.set(-0.115, 0.84, 0);
+    rig.rightLegPivot.position.set(0.115, 0.84, 0);
+    rig.leftLegPivot.rotation.set(0, 0, 0);
+    rig.rightLegPivot.rotation.set(0, 0, 0);
+    rig.leftKneePivot.rotation.set(0, 0, 0);
+    rig.rightKneePivot.rotation.set(0, 0, 0);
+    rig.leftArmPivot.rotation.set(0, 0, 0);
+    rig.rightArmPivot.rotation.set(0, 0, 0);
+  } else if (pose === 'sitting') {
+    rig.root.rotation.x = 0;
+    rig.torsoGroup.position.set(0, 0.48, 0);
+    rig.torsoGroup.rotation.set(-0.04, 0, 0);
+    rig.leftLegPivot.position.set(-0.115, 0.46, 0);
+    rig.rightLegPivot.position.set(0.115, 0.46, 0);
+    rig.leftLegPivot.rotation.set(-Math.PI * 0.48, 0, 0);
+    rig.rightLegPivot.rotation.set(-Math.PI * 0.48, 0, 0);
+    rig.leftKneePivot.rotation.set(Math.PI * 0.48, 0, 0);
+    rig.rightKneePivot.rotation.set(Math.PI * 0.48, 0, 0);
+    rig.leftArmPivot.rotation.set(-0.34, 0, 0.12);
+    rig.rightArmPivot.rotation.set(-0.34, 0, -0.12);
+  } else {
+    // Lying flat on back (eyes face +Y when root.rotation.x = -Math.PI * 0.5)
+    rig.torsoGroup.position.set(0, 0.88, 0);
+    rig.torsoGroup.rotation.set(0, 0, 0);
+    rig.leftLegPivot.position.set(-0.115, 0.84, 0);
+    rig.rightLegPivot.position.set(0.115, 0.84, 0);
+    rig.leftLegPivot.rotation.set(0, 0, 0);
+    rig.rightLegPivot.rotation.set(0, 0, 0);
+    rig.leftKneePivot.rotation.set(0, 0, 0);
+    rig.rightKneePivot.rotation.set(0, 0, 0);
+    rig.leftArmPivot.rotation.set(0, 0, 0.12);
+    rig.rightArmPivot.rotation.set(0, 0, -0.12);
+    rig.root.rotation.x = -Math.PI * 0.5;
+  }
+}
+
 export function animateHumanWalk(rig: HumanRig, walkPhase: number, movingRatio: number): void {
+  if (rig.pose !== 'standing') return;
   const amp = THREE.MathUtils.clamp(movingRatio, 0, 1);
   if (amp > 0.02) {
     const swing = Math.sin(walkPhase);
     rig.leftLegPivot.rotation.x = swing * 0.56 * amp;
     rig.rightLegPivot.rotation.x = -swing * 0.56 * amp;
+    rig.leftKneePivot.rotation.x = Math.max(0, -swing) * 0.35 * amp;
+    rig.rightKneePivot.rotation.x = Math.max(0, swing) * 0.35 * amp;
     rig.leftArmPivot.rotation.x = -swing * 0.46 * amp;
     rig.rightArmPivot.rotation.x = swing * 0.46 * amp;
     rig.torsoGroup.position.y = 0.88 + Math.abs(swing) * 0.035 * amp;
   } else {
     rig.leftLegPivot.rotation.x *= 0.82;
     rig.rightLegPivot.rotation.x *= 0.82;
+    rig.leftKneePivot.rotation.x *= 0.82;
+    rig.rightKneePivot.rotation.x *= 0.82;
     rig.leftArmPivot.rotation.x *= 0.82;
     rig.rightArmPivot.rotation.x *= 0.82;
     rig.torsoGroup.position.y = 0.88;
@@ -193,6 +322,50 @@ const PEDESTRIAN_PALETTES: Array<{ shirt: number; pants: number; hair: number; h
   { shirt: 0x0ea5e9, pants: 0x1e293b, hair: 0x1e1b18, hasCap: true },
   { shirt: 0xf97316, pants: 0x292524, hair: 0x3f2a18 },
 ];
+
+export interface TaxiBeaconRig {
+  root: THREE.Group;
+  markerMesh: THREE.Mesh;
+  ringMat: THREE.MeshBasicMaterial;
+  markerMat: THREE.MeshStandardMaterial;
+}
+
+export function createTaxiMarkerRig(colorHex: number): TaxiBeaconRig {
+  const root = new THREE.Group();
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: colorHex,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+  });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(2.2, 2.75, 28), ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.06;
+  root.add(ring);
+
+  const markerMat = new THREE.MeshStandardMaterial({
+    color: colorHex,
+    emissive: colorHex,
+    emissiveIntensity: 0.85,
+    roughness: 0.3,
+  });
+  const markerMesh = new THREE.Mesh(new THREE.OctahedronGeometry(0.55, 0), markerMat);
+  markerMesh.position.y = 3.2;
+  root.add(markerMesh);
+
+  return { root, markerMesh, ringMat, markerMat };
+}
+
+export function createTaxiPassengerMesh(paletteIndex: number): HumanRig {
+  const pal = PEDESTRIAN_PALETTES[Math.abs(paletteIndex) % PEDESTRIAN_PALETTES.length];
+  return createHumanMesh({
+    shirtColor: pal.shirt,
+    pantsColor: pal.pants,
+    hairColor: pal.hair,
+    hasCap: pal.hasCap,
+    scale: 1.0,
+  });
+}
 
 export function createCityPedestrians(
   parent: THREE.Group,

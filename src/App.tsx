@@ -184,6 +184,19 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   isJailed: false,
   jailRemainingSec: 0,
   jailReason: null,
+  jailPose: 'standing',
+  impoundActive: false,
+  impoundX: 121,
+  impoundZ: 274,
+  impoundDistMeters: 0,
+  taxiMode: false,
+  taxiEarningsUah: 0,
+  taxiTripsCompleted: 0,
+  taxiOrderPhase: 'idle',
+  taxiOrder: null,
+  taxiDistMeters: 0,
+  taxiWaitingSpots: [],
+  taxiMapSpots: [],
   laneOffsetMeters: 5.9,
   nearestTrafficDist: 999,
   wheelConnected: false,
@@ -209,6 +222,7 @@ export default function App() {
 
   const [selectedTrack, setSelectedTrack] = useState<TrackId>(loadSavedTrackId);
   const [trackRaceMode, setTrackRaceMode] = useState<TrackRaceMode>(loadSavedTrackRaceMode);
+  const [taxiModeSelected, setTaxiModeSelected] = useState(false);
   const [driveHistory, setDriveHistory] = useState<DriveHistoryEntry[]>(loadDriveHistory);
   const [telemetry, setTelemetry] = useState<DrivingTelemetry>(INITIAL_TELEMETRY);
   const [notices, setNotices] = useState<InstructorNotice[]>([]);
@@ -410,6 +424,9 @@ export default function App() {
 
   const handleTrackChange = (nextTrackId: TrackId) => {
     setSelectedTrack(nextTrackId);
+    if (nextTrackId !== 'city_highway') {
+      setTaxiModeSelected(false);
+    }
     try {
       localStorage.setItem(TRACK_STORAGE_KEY, nextTrackId);
     } catch {
@@ -424,6 +441,28 @@ export default function App() {
       setFinishLineMap(engine.getFinishLineMapSpec());
       setMapLandmarks(engine.getMapLandmarks());
     }
+  };
+
+  const handleToggleTaxiMode = (enabled: boolean) => {
+    setTaxiModeSelected(enabled);
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (enabled && selectedTrack !== 'city_highway') {
+      setSelectedTrack('city_highway');
+      try {
+        localStorage.setItem(TRACK_STORAGE_KEY, 'city_highway');
+      } catch {
+        // Ignore storage error
+      }
+      engine.setTaxiMode(true);
+      setRoadPath(engine.getRoadPathPoints());
+      setSecondaryPaths(engine.getSecondaryMapPaths());
+      setRoundaboutMap(engine.getRoundaboutMapSpec());
+      setFinishLineMap(engine.getFinishLineMapSpec());
+      setMapLandmarks(engine.getMapLandmarks());
+      return;
+    }
+    engine.setTaxiMode(enabled);
   };
 
   const handleTrackRaceModeChange = (nextMode: TrackRaceMode) => {
@@ -799,6 +838,10 @@ export default function App() {
           onOrbitPreset={(preset) => engineRef.current?.setOrbitViewPreset(preset)}
           onZoomOrbit={(delta) => engineRef.current?.zoomOrbit(delta)}
           onToggleExitCar={() => engineRef.current?.toggleExitCar()}
+          onToggleTaxiMode={() => handleToggleTaxiMode(!telemetry.taxiMode)}
+          onAcceptTaxiOrder={() => engineRef.current?.acceptTaxiOrder()}
+          onDeclineTaxiOrder={() => engineRef.current?.declineTaxiOrder()}
+          onSetJailPose={(pose) => engineRef.current?.setJailPose(pose)}
           onResetCar={handleResetToStart}
           onClearFines={() => engineRef.current?.clearFines()}
         />
@@ -1184,6 +1227,49 @@ export default function App() {
                 </button>
               </div>
             )}
+
+            {/* Taxi Driver Career Toggle */}
+            <div className="mt-3">
+              <button
+                type="button"
+                onClick={() => handleToggleTaxiMode(!taxiModeSelected)}
+                className={`flex w-full items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition-colors cursor-pointer ${
+                  taxiModeSelected
+                    ? 'border-yellow-400 bg-yellow-400/14'
+                    : 'border-white/10 bg-zinc-900/75 hover:border-white/25'
+                }`}
+              >
+                <div className="flex items-start gap-3 min-w-0">
+                  <div
+                    className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-xl font-display text-xs font-black ${
+                      taxiModeSelected
+                        ? 'bg-yellow-400 text-zinc-950'
+                        : 'bg-zinc-800 text-yellow-400'
+                    }`}
+                  >
+                    ТАКСІ
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-white">
+                      Робота Таксистом · Пасажири, Замовлення та Заробіток (₴)
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-zinc-400">
+                      Персонаж у формі таксиста, таксі-авто, замовлення на Аеропорт, ЖД Вокзал,
+                      Паром та місто з відображенням пасажирів на карті
+                    </p>
+                  </div>
+                </div>
+                <span
+                  className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-bold ${
+                    taxiModeSelected
+                      ? 'bg-yellow-400 text-zinc-950'
+                      : 'bg-zinc-800 text-zinc-300'
+                  }`}
+                >
+                  {taxiModeSelected ? 'Увімкнено' : 'Вимкнено'}
+                </span>
+              </button>
+            </div>
 
             <div className="mt-4 rounded-xl border border-white/10 bg-zinc-900/90 px-4 py-3 text-xs text-zinc-300">
               {telemetry.wheelConnected && telemetry.wheelName ? (

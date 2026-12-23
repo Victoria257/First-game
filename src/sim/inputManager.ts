@@ -32,6 +32,7 @@ export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
   { value: 'gearDown', label: 'Задній хід (R)' },
   { value: 'resetCar', label: 'Повернути авто на старт' },
   { value: 'toggleExitCar', label: 'Вийти з авто / Сісти в авто (V)' },
+  { value: 'cycleJailPose', label: 'Сісти / Лягти в камері (B)' },
 ];
 
 export const DEFAULT_BUTTON_BINDINGS: Record<number, WheelCommand> = {
@@ -104,6 +105,9 @@ export interface DiscreteInputEvents {
   gearDown: boolean;
   resetCar: boolean;
   toggleExitCar: boolean;
+  cycleJailPose: boolean;
+  acceptTaxiOrder: boolean;
+  declineTaxiOrder: boolean;
 }
 
 export function inferPedalCalibration(
@@ -305,6 +309,9 @@ export class InputManager {
     gearDown: false,
     resetCar: false,
     toggleExitCar: false,
+    cycleJailPose: false,
+    acceptTaxiOrder: false,
+    declineTaxiOrder: false,
   };
 
   private onKeyDownBound: (e: KeyboardEvent) => void;
@@ -507,6 +514,9 @@ export class InputManager {
       }
       if (code === 'KeyR') this.pendingEvents.resetCar = true;
       if (code === 'KeyV') this.pendingEvents.toggleExitCar = true;
+      if (code === 'KeyB') this.pendingEvents.cycleJailPose = true;
+      if (code === 'KeyY') this.pendingEvents.acceptTaxiOrder = true;
+      if (code === 'KeyN') this.pendingEvents.declineTaxiOrder = true;
     }
 
     this.keys.add(code);
@@ -1613,6 +1623,9 @@ export class InputManager {
     this.pendingEvents.gearDown = false;
     this.pendingEvents.resetCar = false;
     this.pendingEvents.toggleExitCar = false;
+    this.pendingEvents.cycleJailPose = false;
+    this.pendingEvents.acceptTaxiOrder = false;
+    this.pendingEvents.declineTaxiOrder = false;
     return copy;
   }
 
@@ -1680,6 +1693,9 @@ export class InputManager {
         break;
       case 'toggleExitCar':
         this.pendingEvents.toggleExitCar = true;
+        break;
+      case 'cycleJailPose':
+        this.pendingEvents.cycleJailPose = true;
         break;
       case 'horn':
       case 'handbrake':

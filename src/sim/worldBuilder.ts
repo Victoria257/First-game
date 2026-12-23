@@ -91,7 +91,7 @@ export interface TrafficLightVisual {
   greenMat: THREE.MeshStandardMaterial;
 }
 
-export const PRISON_CELL_CENTER = { x: 640, y: 0, z: 640 };
+export const PRISON_CELL_CENTER = { x: 196, y: 0, z: 268 };
 
 export type WorldObstacle =
   | {
@@ -121,6 +121,9 @@ export interface WorldEnvironment {
   obstacles: WorldObstacle[];
   pedestrians: PedestrianInstance[];
   prisonCellPos: THREE.Vector3;
+  prisonBedPos: THREE.Vector3;
+  prisonExitPos: THREE.Vector3;
+  impoundSpotPos: { x: number; y: number; z: number; heading: number };
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   lampBulbsMat: THREE.MeshStandardMaterial;
@@ -1562,7 +1565,41 @@ function createPrisonPlaqueTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function buildPrisonCell(parent: THREE.Object3D, obstacles: WorldObstacle[]): THREE.Vector3 {
+function createBannerSignTexture(
+  title: string,
+  subtitle: string,
+  bgHex: string,
+  borderHex: string,
+  titleHex: string,
+  subHex: string,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = bgHex;
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = borderHex;
+  ctx.lineWidth = 6;
+  ctx.strokeRect(5, 5, 502, 118);
+  ctx.fillStyle = titleHex;
+  ctx.font = 'bold 38px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(title, 256, 56);
+  ctx.fillStyle = subHex;
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText(subtitle, 256, 96);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.localWorldTex = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildPrisonCell(
+  parent: THREE.Object3D,
+  obstacles: WorldObstacle[],
+): { spawnPos: THREE.Vector3; bedPos: THREE.Vector3; exitPos: THREE.Vector3 } {
   const cx = PRISON_CELL_CENTER.x;
   const cy = PRISON_CELL_CENTER.y;
   const cz = PRISON_CELL_CENTER.z;
@@ -1575,12 +1612,14 @@ function buildPrisonCell(parent: THREE.Object3D, obstacles: WorldObstacle[]): TH
 
   const floorMat = new THREE.MeshStandardMaterial({ color: 0x333942, roughness: 0.85 });
   const wallMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.92 });
+  const extBrickMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88 });
+  const roofTrimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.72 });
   const ironMat = new THREE.MeshStandardMaterial({ color: 0x18181b, metalness: 0.82, roughness: 0.32 });
   const bunkWoodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.75 });
   const mattressMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88 });
   const pillowMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.85 });
 
-  // Floor & Ceiling
+  // Interior Floor & Ceiling
   const floor = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2 + 0.6, 0.2, halfSpan * 2 + 0.6), floorMat);
   floor.position.y = -0.1;
   floor.receiveShadow = true;
@@ -1615,6 +1654,45 @@ function buildPrisonCell(parent: THREE.Object3D, obstacles: WorldObstacle[]): TH
     group.add(crossBar);
   }
 
+  // City Prison Precinct Exterior Shell & Roof (south entrance faces southern_avenue at z=291)
+  const extRoof = new THREE.Mesh(new THREE.BoxGeometry(11.6, 1.3, 10.6), extBrickMat);
+  extRoof.position.set(0, wallH + 0.85, 0);
+  extRoof.castShadow = true;
+  const extLeft = new THREE.Mesh(new THREE.BoxGeometry(2.1, wallH + 0.4, 10.4), extBrickMat);
+  extLeft.position.set(-4.65, wallH * 0.5, 0);
+  const extRight = new THREE.Mesh(new THREE.BoxGeometry(2.1, wallH + 0.4, 10.4), extBrickMat);
+  extRight.position.set(4.65, wallH * 0.5, 0);
+  const extNorth = new THREE.Mesh(new THREE.BoxGeometry(11.4, wallH + 0.4, 1.6), extBrickMat);
+  extNorth.position.set(0, wallH * 0.5, -4.4);
+  const extSouthTop = new THREE.Mesh(new THREE.BoxGeometry(11.4, 1.8, 1.4), roofTrimMat);
+  extSouthTop.position.set(0, wallH + 0.6, 4.5);
+  group.add(extRoof, extLeft, extRight, extNorth, extSouthTop);
+
+  // Exterior paved plaza connecting south facade (z=+5..+27 -> world z=273..295) to southern_avenue sidewalk
+  const precinctPlaza = new THREE.Mesh(
+    new THREE.BoxGeometry(14.5, 0.08, 22.0),
+    new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: 0.9 }),
+  );
+  precinctPlaza.position.set(0, 0.055, 16.0);
+  precinctPlaza.receiveShadow = true;
+  group.add(precinctPlaza);
+
+  const prisonSignMesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.2, 1.65),
+    new THREE.MeshBasicMaterial({
+      map: createBannerSignTexture(
+        'МІСЬКА В’ЯЗНИЦЯ',
+        'ІЗОЛЯТОР ТИМЧАСОВОГО ТРИМАННЯ',
+        '#111827',
+        '#ef4444',
+        '#fca5a5',
+        '#e5e7eb',
+      ),
+    }),
+  );
+  prisonSignMesh.position.set(0, wallH + 0.65, 5.24);
+  group.add(prisonSignMesh);
+
   // Metal bunk bed on East wall
   const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 2.2), ironMat);
   bedFrame.position.set(halfSpan - 0.78, 0.5, 1.3);
@@ -1648,16 +1726,500 @@ function buildPrisonCell(parent: THREE.Object3D, obstacles: WorldObstacle[]): TH
   cellLight.position.set(0, wallH - 0.35, 0);
   group.add(bulb, cellLight);
 
-  // Containment obstacles inside the cell
+  // Containment obstacles inside & exterior precinct walls
   obstacles.push(
-    { kind: 'box', x: cx, z: cz + halfSpan, halfW: halfSpan + 0.4, halfD: 0.35, cos: 1, sin: 0, label: 'стіна камери', minY: -1, maxY: 4 },
-    { kind: 'box', x: cx, z: cz - halfSpan, halfW: halfSpan + 0.4, halfD: 0.35, cos: 1, sin: 0, label: 'ґрати камери', minY: -1, maxY: 4 },
-    { kind: 'box', x: cx - halfSpan, z: cz, halfW: 0.35, halfD: halfSpan + 0.4, cos: 1, sin: 0, label: 'стіна камери', minY: -1, maxY: 4 },
-    { kind: 'box', x: cx + halfSpan, z: cz, halfW: 0.35, halfD: halfSpan + 0.4, cos: 1, sin: 0, label: 'стіна камери', minY: -1, maxY: 4 },
+    { kind: 'box', x: cx, z: cz + halfSpan, halfW: halfSpan + 2.2, halfD: 0.45, cos: 1, sin: 0, label: 'стіна в’язниці', minY: -1, maxY: 6 },
+    { kind: 'box', x: cx, z: cz - halfSpan, halfW: halfSpan + 2.2, halfD: 0.55, cos: 1, sin: 0, label: 'ґрати в’язниці', minY: -1, maxY: 6 },
+    { kind: 'box', x: cx - halfSpan, z: cz, halfW: 0.45, halfD: halfSpan + 1.8, cos: 1, sin: 0, label: 'стіна в’язниці', minY: -1, maxY: 6 },
+    { kind: 'box', x: cx + halfSpan, z: cz, halfW: 0.45, halfD: halfSpan + 1.8, cos: 1, sin: 0, label: 'стіна в’язниці', minY: -1, maxY: 6 },
     { kind: 'box', x: cx + halfSpan - 0.78, z: cz + 1.3, halfW: 0.65, halfD: 1.15, cos: 1, sin: 0, label: 'ліжко в камері', minY: -1, maxY: 4 },
   );
 
-  return new THREE.Vector3(cx - 0.5, cy, cz - 0.3);
+  return {
+    spawnPos: new THREE.Vector3(cx - 0.5, cy, cz - 0.3),
+    bedPos: new THREE.Vector3(cx + halfSpan - 0.78, cy + 0.72, cz + 1.3),
+    exitPos: new THREE.Vector3(cx, cy + 0.12, cz + 23.0),
+  };
+}
+
+function buildImpoundLot(
+  parent: THREE.Object3D,
+  road: RoadNetwork,
+  obstacles: WorldObstacle[],
+): { x: number; y: number; z: number; heading: number } {
+  const impoundSpot = { x: 121, y: 0.1, z: 274, heading: Math.PI };
+  if (road.trackId !== 'city_highway') return impoundSpot;
+
+  const group = new THREE.Group();
+  parent.add(group);
+
+  const lotMat = new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.88 });
+  const stripeMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.6,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const fencePostMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.72, roughness: 0.38 });
+  const fenceMeshMat = new THREE.MeshStandardMaterial({
+    color: 0x475569,
+    metalness: 0.5,
+    roughness: 0.5,
+    transparent: true,
+    opacity: 0.68,
+  });
+
+  // Main lot pad + driveway neck connecting cleanly to southern_avenue (z=258..305)
+  const pad = new THREE.Mesh(new THREE.PlaneGeometry(32.5, 47.0), lotMat);
+  pad.rotation.x = -Math.PI / 2;
+  pad.position.set(121, 0.092, 281.5);
+  pad.receiveShadow = true;
+  group.add(pad);
+
+  // Yellow parking bay lines (center stall at x=121, z=274)
+  for (const bx of [112, 118.2, 123.8, 130]) {
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 6.2), stripeMat);
+    line.rotation.x = -Math.PI / 2;
+    line.position.set(bx, 0.105, 274);
+    group.add(line);
+  }
+  const backStopBar = new THREE.Mesh(new THREE.PlaneGeometry(18.2, 0.25), stripeMat);
+  backStopBar.rotation.x = -Math.PI / 2;
+  backStopBar.position.set(121, 0.105, 270.9);
+  group.add(backStopBar);
+
+  // Perimeter Chain-Link Fence (West x=104.8, East x=137.2, North z=257.8, South wings leaving gate x=113..129 open)
+  const addFenceSeg = (x: number, z: number, lenX: number, lenZ: number) => {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(lenX, 0.1, lenZ), fencePostMat);
+    rail.position.set(x, 2.0, z);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(lenX, 1.9, lenZ * 0.45), fenceMeshMat);
+    panel.position.set(x, 1.0, z);
+    group.add(rail, panel);
+    obstacles.push({
+      kind: 'box',
+      x,
+      z,
+      halfW: lenX * 0.5 + 0.25,
+      halfD: lenZ * 0.5 + 0.25,
+      cos: 1,
+      sin: 0,
+      label: 'огорожа штрафмайданчика',
+    });
+  };
+  addFenceSeg(121, 257.8, 32.6, 0.35);
+  addFenceSeg(104.8, 276.5, 0.35, 37.5);
+  addFenceSeg(137.2, 276.5, 0.35, 37.5);
+  addFenceSeg(108.8, 295.0, 8.2, 0.35);
+  addFenceSeg(133.2, 295.0, 8.2, 0.35);
+
+  // Entrance Gate Arch & Sign ("ШТРАФМАЙДАНЧИК")
+  for (const gx of [112.8, 129.2]) {
+    const col = new THREE.Mesh(new THREE.BoxGeometry(0.65, 4.3, 0.65), fencePostMat);
+    col.position.set(gx, 2.15, 295.0);
+    col.castShadow = true;
+    group.add(col);
+    obstacles.push({ kind: 'circle', x: gx, z: 295.0, radius: 0.45, label: 'стійка воріт штрафмайданчика' });
+  }
+  const archBeam = new THREE.Mesh(new THREE.BoxGeometry(17.2, 1.5, 0.45), new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55 }));
+  archBeam.position.set(121, 4.2, 295.0);
+  const archSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(9.6, 1.35),
+    new THREE.MeshBasicMaterial({
+      map: createBannerSignTexture(
+        'ШТРАФМАЙДАНЧИК',
+        'ВИДАЧА ЕВАКУЙОВАНИХ АВТО · 24/7',
+        '#0f172a',
+        '#facc15',
+        '#fef08a',
+        '#e2e8f0',
+      ),
+    }),
+  );
+  archSign.position.set(121, 4.2, 295.25);
+  group.add(archBeam, archSign);
+
+  // Security guard booth inside left corner
+  const booth = new THREE.Mesh(
+    new THREE.BoxGeometry(3.2, 2.7, 3.0),
+    new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.68 }),
+  );
+  booth.position.set(108.5, 1.35, 290.5);
+  booth.castShadow = true;
+  const boothRoof = new THREE.Mesh(
+    new THREE.BoxGeometry(3.6, 0.25, 3.4),
+    new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.5 }),
+  );
+  boothRoof.position.set(108.5, 2.8, 290.5);
+  group.add(booth, boothRoof);
+  obstacles.push({ kind: 'box', x: 108.5, z: 290.5, halfW: 1.8, halfD: 1.7, cos: 1, sin: 0, label: 'пост охорони штрафмайданчика' });
+
+  return impoundSpot;
+}
+
+function buildAirportZone(
+  parent: THREE.Object3D,
+  road: RoadNetwork,
+  obstacles: WorldObstacle[],
+): void {
+  if (road.trackId !== 'city_highway') return;
+  const group = new THREE.Group();
+  parent.add(group);
+
+  const apronMat = new THREE.MeshStandardMaterial({ color: 0x31363f, roughness: 0.86 });
+  const runwayMat = new THREE.MeshStandardMaterial({ color: 0x1f242c, roughness: 0.88 });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    metalness: 0.65,
+    roughness: 0.16,
+    emissive: 0x0c4a6e,
+    emissiveIntensity: 0.35,
+  });
+  const concreteMat = new THREE.MeshStandardMaterial({ color: 0xd1d5db, roughness: 0.78 });
+  const darkTrimMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.55 });
+  const yellowMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.55,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const whiteMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.6,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+
+  // Drivable Terminal Dropoff Apron (x: -212..-82, z: 345..400)
+  const apron = new THREE.Mesh(new THREE.PlaneGeometry(130, 56), apronMat);
+  apron.rotation.x = -Math.PI / 2;
+  apron.position.set(-147, 0.092, 372.5);
+  apron.receiveShadow = true;
+  group.add(apron);
+
+  // Taxi pickup & dropoff bay markings around (-168, 368)
+  const bayRing = new THREE.Mesh(new THREE.RingGeometry(5.6, 6.2, 32), yellowMat);
+  bayRing.rotation.x = -Math.PI / 2;
+  bayRing.position.set(-168, 0.105, 368);
+  group.add(bayRing);
+
+  // Airport Terminal Building (z = 408.5)
+  const termBase = new THREE.Mesh(new THREE.BoxGeometry(66, 9.5, 16), concreteMat);
+  termBase.position.set(-158, 4.75, 409);
+  termBase.castShadow = true;
+  termBase.receiveShadow = true;
+  const termGlass = new THREE.Mesh(new THREE.BoxGeometry(60, 6.4, 16.3), glassMat);
+  termGlass.position.set(-158, 4.6, 409);
+  const termRoof = new THREE.Mesh(new THREE.BoxGeometry(72, 1.2, 22), darkTrimMat);
+  termRoof.position.set(-158, 10.1, 407.5);
+  termRoof.castShadow = true;
+  const canopy = new THREE.Mesh(new THREE.BoxGeometry(44, 0.55, 7.5), concreteMat);
+  canopy.position.set(-164, 4.6, 398.5);
+  group.add(termBase, termGlass, termRoof, canopy);
+
+  for (const px of [-180, -168, -156, -144]) {
+    const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 4.6, 10), darkTrimMat);
+    col.position.set(px, 2.3, 396.2);
+    group.add(col);
+    obstacles.push({ kind: 'circle', x: px, z: 396.2, radius: 0.45, label: 'колона терміналу аеропорту' });
+  }
+
+  const airportSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(18.0, 3.2),
+    new THREE.MeshBasicMaterial({
+      map: createBannerSignTexture(
+        'АЕРОПОРТ · TERMINAL A',
+        'ВИЛІТ / ПРИЛІТ · ЗОНА ТАКСІ',
+        '#0f172a',
+        '#38bdf8',
+        '#f8fafc',
+        '#7dd3fc',
+      ),
+    }),
+  );
+  airportSign.rotation.y = Math.PI;
+  airportSign.position.set(-164, 7.2, 400.75);
+  group.add(airportSign);
+
+  obstacles.push({
+    kind: 'box',
+    x: -158,
+    z: 409,
+    halfW: 33.5,
+    halfD: 8.5,
+    cos: 1,
+    sin: 0,
+    label: 'термінал аеропорту',
+  });
+
+  // Air Traffic Control (ATC) Tower at (-202, 408)
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(2.6, 3.8, 22, 16), concreteMat);
+  shaft.position.set(-202, 11, 408);
+  shaft.castShadow = true;
+  const cab = new THREE.Mesh(new THREE.CylinderGeometry(4.8, 3.4, 3.6, 16), glassMat);
+  cab.position.set(-202, 23.5, 408);
+  const cabRoof = new THREE.Mesh(new THREE.CylinderGeometry(5.3, 5.1, 0.8, 16), darkTrimMat);
+  cabRoof.position.set(-202, 25.6, 408);
+  const radar = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.9, 0.4), whiteMat);
+  radar.position.set(-202, 27.1, 408);
+  group.add(shaft, cab, cabRoof, radar);
+  obstacles.push({ kind: 'circle', x: -202, z: 408, radius: 4.0, label: 'диспетчерська вежа аеропорту' });
+
+  // Runway & Parked Passenger Jetliner (z = 442)
+  const runway = new THREE.Mesh(new THREE.PlaneGeometry(250, 32), runwayMat);
+  runway.rotation.x = -Math.PI / 2;
+  runway.position.set(-170, 0.095, 442);
+  runway.receiveShadow = true;
+  group.add(runway);
+  for (let rx = -282; rx <= -58; rx += 16) {
+    const dash = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 0.45), whiteMat);
+    dash.rotation.x = -Math.PI / 2;
+    dash.position.set(rx, 0.108, 442);
+    group.add(dash);
+  }
+
+  // Parked Jetliner at (-136, 439)
+  const jet = new THREE.Group();
+  jet.position.set(-136, 0.1, 439);
+  jet.rotation.y = Math.PI * 0.12;
+  group.add(jet);
+  const jetBodyMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.3, roughness: 0.28 });
+  const jetBlueMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35 });
+  const fuselage = new THREE.Mesh(new THREE.CylinderGeometry(1.75, 1.75, 24, 18), jetBodyMat);
+  fuselage.rotation.z = Math.PI / 2;
+  fuselage.position.y = 3.1;
+  fuselage.castShadow = true;
+  const nose = new THREE.Mesh(new THREE.ConeGeometry(1.75, 4.8, 18), jetBodyMat);
+  nose.rotation.z = -Math.PI / 2;
+  nose.position.set(14.4, 3.1, 0);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.35, 26), jetBodyMat);
+  wing.position.set(1.5, 2.75, 0);
+  wing.castShadow = true;
+  const tailFin = new THREE.Mesh(new THREE.BoxGeometry(3.6, 5.2, 0.35), jetBlueMat);
+  tailFin.position.set(-10.2, 6.2, 0);
+  const hStab = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.24, 8.8), jetBlueMat);
+  hStab.position.set(-10.8, 4.1, 0);
+  for (const ez of [-5.2, 5.2]) {
+    const eng = new THREE.Mesh(new THREE.CylinderGeometry(0.68, 0.62, 3.2, 12), darkTrimMat);
+    eng.rotation.z = Math.PI / 2;
+    eng.position.set(2.2, 1.9, ez);
+    jet.add(eng);
+  }
+  jet.add(fuselage, nose, wing, tailFin, hStab);
+}
+
+function buildFerryTerminal(
+  parent: THREE.Object3D,
+  road: RoadNetwork,
+  obstacles: WorldObstacle[],
+): void {
+  if (road.trackId !== 'city_highway') return;
+  const group = new THREE.Group();
+  parent.add(group);
+
+  const pierMat = new THREE.MeshStandardMaterial({ color: 0x3b424c, roughness: 0.85 });
+  const quayWallMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.8 });
+  const waterMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0e7490,
+    roughness: 0.18,
+    metalness: 0.12,
+    clearcoat: 0.85,
+  });
+  const bollardMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 });
+
+  // Harbor water sheet north of the pier
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(260, 148), waterMat);
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(-90, -0.22, -166);
+  group.add(water);
+
+  // Concrete Pier Apron (x: -116..-64, z: -90..-48)
+  const pierPad = new THREE.Mesh(new THREE.PlaneGeometry(52, 42), pierMat);
+  pierPad.rotation.x = -Math.PI / 2;
+  pierPad.position.set(-90, 0.092, -69);
+  pierPad.receiveShadow = true;
+  group.add(pierPad);
+
+  const quayEdge = new THREE.Mesh(new THREE.BoxGeometry(58, 0.7, 1.6), quayWallMat);
+  quayEdge.position.set(-90, -0.05, -91.2);
+  group.add(quayEdge);
+
+  // Safety bollards & collider along water edge so player cannot drive into sea
+  for (let bx = -114; bx <= -66; bx += 4) {
+    const bol = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 0.75, 10), bollardMat);
+    bol.position.set(bx, 0.45, -90.6);
+    group.add(bol);
+  }
+  obstacles.push({
+    kind: 'box',
+    x: -90,
+    z: -91.4,
+    halfW: 28,
+    halfD: 0.9,
+    cos: 1,
+    sin: 0,
+    label: 'причальна стінка парому',
+  });
+
+  // Ticket Pavilion & Ferry Entrance Arch Sign
+  const kiosk = new THREE.Mesh(
+    new THREE.BoxGeometry(6.4, 3.2, 4.2),
+    new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.65 }),
+  );
+  kiosk.position.set(-109, 1.6, -64);
+  kiosk.castShadow = true;
+  const kioskRoof = new THREE.Mesh(
+    new THREE.BoxGeometry(7.4, 0.4, 5.2),
+    new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.4 }),
+  );
+  kioskRoof.position.set(-109, 3.35, -64);
+  group.add(kiosk, kioskRoof);
+  obstacles.push({ kind: 'box', x: -109, z: -64, halfW: 3.4, halfD: 2.3, cos: 1, sin: 0, label: 'каса парому' });
+
+  const ferrySign = new THREE.Mesh(
+    new THREE.PlaneGeometry(11.5, 2.2),
+    new THREE.MeshBasicMaterial({
+      map: createBannerSignTexture(
+        'ПАРОМ · ПРИЧАЛ №1',
+        'МОРСЬКА ПЕРЕПРАВА · ВИСАДКА ПАСАЖИРІВ',
+        '#0c4a6e',
+        '#38bdf8',
+        '#f8fafc',
+        '#bae6fd',
+      ),
+    }),
+  );
+  ferrySign.position.set(-90, 4.4, -89.8);
+  for (const fx of [-96.2, -83.8]) {
+    const pCol = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 5.6, 10), quayWallMat);
+    pCol.position.set(fx, 2.8, -89.8);
+    group.add(pCol);
+  }
+  group.add(ferrySign);
+
+  // Taxi stopping circle at (-90, -76)
+  const bay = new THREE.Mesh(
+    new THREE.RingGeometry(4.8, 5.3, 28),
+    new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.6 }),
+  );
+  bay.rotation.x = -Math.PI / 2;
+  bay.position.set(-90, 0.106, -76);
+  group.add(bay);
+
+  // Moored 3D Ferry Ship at (-90, -108)
+  const ship = new THREE.Group();
+  ship.position.set(-90, -0.2, -108);
+  group.add(ship);
+
+  const hullMat = new THREE.MeshStandardMaterial({ color: 0x0f3b6c, roughness: 0.48 });
+  const deckMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.42 });
+  const winMat = new THREE.MeshStandardMaterial({
+    color: 0x0f172a,
+    emissive: 0xfef08a,
+    emissiveIntensity: 0.35,
+  });
+  const hull = new THREE.Mesh(new THREE.BoxGeometry(34, 4.2, 13.5), hullMat);
+  hull.position.y = 2.0;
+  hull.castShadow = true;
+  const upperDeck = new THREE.Mesh(new THREE.BoxGeometry(26, 3.8, 11.2), deckMat);
+  upperDeck.position.set(-1.5, 6.0, 0);
+  upperDeck.castShadow = true;
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.6, 9.6), deckMat);
+  bridge.position.set(5.5, 9.2, 0);
+  const bridgeGlass = new THREE.Mesh(new THREE.BoxGeometry(7.35, 1.1, 8.8), winMat);
+  bridgeGlass.position.set(5.55, 9.3, 0);
+  const funnel = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.15, 1.45, 3.6, 14),
+    new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.5 }),
+  );
+  funnel.position.set(-6.0, 9.6, 0);
+  const ramp = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.35, 7.6), quayWallMat);
+  ramp.position.set(0, 1.1, 9.4);
+  ramp.rotation.x = 0.16;
+  ship.add(hull, upperDeck, bridge, bridgeGlass, funnel, ramp);
+}
+
+function buildTrainStation(
+  parent: THREE.Object3D,
+  road: RoadNetwork,
+  obstacles: WorldObstacle[],
+): void {
+  const sc = road.sideCorridors.find((c) => c.id === 'train_station');
+  if (!sc) return;
+
+  const sample = road.getSampleAtS(sc.centerS);
+  const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+  const group = new THREE.Group();
+  group.position.set(sample.pos.x, sample.pos.y, sample.pos.z);
+  group.rotation.y = rotY;
+  parent.add(group);
+
+  // Local +X = right (+d away from road), -Z = forward (+s)
+  const plazaMat = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.86 });
+  const platMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.8 });
+  const facadeMat = new THREE.MeshStandardMaterial({ color: 0xf1e6d2, roughness: 0.78 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, roughness: 0.58 });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    metalness: 0.5,
+    roughness: 0.2,
+    emissive: 0xfef08a,
+    emissiveIntensity: 0.22,
+  });
+
+  // Dropoff plaza asphalt connecting road edge (d=8.4) to d=25.0
+  const plaza = new THREE.Mesh(new THREE.BoxGeometry(18.0, 0.09, 40.0), plazaMat);
+  plaza.position.set(16.6, 0.056, 0);
+  plaza.receiveShadow = true;
+  group.add(plaza);
+
+  // Raised concrete station platform (d = 24.8..28.5)
+  const platform = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.42, 40.0), platMat);
+  platform.position.set(26.6, 0.22, 0);
+  platform.receiveShadow = true;
+  group.add(platform);
+
+  // Station Main Hall + Canopy + Clock Tower
+  const hall = new THREE.Mesh(new THREE.BoxGeometry(9.0, 7.6, 28.0), facadeMat);
+  hall.position.set(31.8, 3.8, 0);
+  hall.castShadow = true;
+  const roof = new THREE.Mesh(new THREE.BoxGeometry(10.6, 1.0, 29.6), roofMat);
+  roof.position.set(31.8, 8.1, 0);
+  const entranceCanopy = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.35, 16.0), roofMat);
+  entranceCanopy.position.set(25.4, 4.1, 0);
+  const winPane = new THREE.Mesh(new THREE.BoxGeometry(0.25, 4.2, 14.0), glassMat);
+  winPane.position.set(27.25, 2.7, 0);
+  const clockTower = new THREE.Mesh(new THREE.BoxGeometry(3.8, 12.2, 3.8), facadeMat);
+  clockTower.position.set(29.8, 6.1, 0);
+  clockTower.castShadow = true;
+  const clockFace = new THREE.Mesh(
+    new THREE.CircleGeometry(1.15, 20),
+    new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xfef3c7, emissiveIntensity: 0.45 }),
+  );
+  clockFace.rotation.y = -Math.PI / 2;
+  clockFace.position.set(27.88, 10.2, 0);
+  group.add(hall, roof, entranceCanopy, winPane, clockTower, clockFace);
+
+  const stationSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(11.0, 2.2),
+    new THREE.MeshBasicMaterial({
+      map: createBannerSignTexture(
+        'ЖД ВОКЗАЛ',
+        'ЗАЛІЗНИЧНА СТАНЦІЯ · ПОСАДКА ТАКСІ',
+        '#1e293b',
+        '#facc15',
+        '#fef08a',
+        '#f1f5f9',
+      ),
+    }),
+  );
+  stationSign.rotation.y = -Math.PI / 2;
+  stationSign.position.set(23.1, 4.85, 0);
+  group.add(stationSign);
+
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, 30.2, 0, 5.2, 14.8, 'будівля ЖД вокзалу');
 }
 
 function buildCourtyardDriveIn(
@@ -2506,6 +3068,7 @@ function buildParallelStreetAndRoundabout(
     [250, 120],
     [-90, 305],
     [165, 305],
+    [-90, 368],
   ];
   for (const [jx, jz] of junctionCoords) {
     const apron = new THREE.Mesh(new THREE.PlaneGeometry(15.8, 15.8), plainAsphaltMat);
@@ -2591,15 +3154,26 @@ function buildParallelStreetAndRoundabout(
     addSidewalkAndCurb(xMid, 36.2, len, 3.0, xMid, 37.55, len, 0.45);
     addSidewalkAndCurb(xMid, 53.8, len, 3.0, xMid, 52.45, len, 0.45);
   }
-  addSidewalkAndCurb(35, 36.2, 448, 3.0, 35, 37.55, 448, 0.45);
+
+  // Ferry Road sidewalks (x = -90, z = -48..36)
+  addSidewalkAndCurb(-99.2, -6, 3.0, 84, -97.85, -6, 0.45, 84);
+  addSidewalkAndCurb(-80.8, -6, 3.0, 84, -82.15, -6, 0.45, 84);
+
+  // Airport Road curbs (x = -90, z = 313..360)
+  addSidewalkAndCurb(-99.2, 336, 3.0, 46, -97.85, 336, 0.45, 46);
+  addSidewalkAndCurb(-80.8, 336, 3.0, 46, -82.15, 336, 0.45, 46);
 
   // East Connector Street (x = 250, z = 53..112)
   addSidewalkAndCurb(241.0, 82.5, 3.0, 59, 242.35, 82.5, 0.45, 59);
   addSidewalkAndCurb(259.0, 82.5, 3.0, 59, 257.65, 82.5, 0.45, 59);
 
-  // Southern Parallel Avenue (z = 305, x = -81..156)
-  addSidewalkAndCurb(37.5, 296.2, 237, 3.0, 37.5, 297.55, 237, 0.45);
-  addSidewalkAndCurb(37.5, 313.8, 255, 3.0, 37.5, 312.45, 255, 0.45);
+  // Southern Parallel Avenue (z = 305): north broken at Impound (113..129) & inter_2 (156..174); south broken at -90 (Airport)
+  for (const [xStart, xEnd] of [[-81, 113], [129, 156], [174, 232]]) {
+    const len = xEnd - xStart;
+    const xMid = (xStart + xEnd) * 0.5;
+    addSidewalkAndCurb(xMid, 296.2, len, 3.0, xMid, 297.55, len, 0.45);
+  }
+  addSidewalkAndCurb(75.5, 313.8, 313, 3.0, 75.5, 312.45, 313, 0.45);
 
   // 3. Full 2-Lane Roundabout at (165, 120)
   const rb = road.roundabout;
@@ -2842,7 +3416,9 @@ function buildParallelStreetAndRoundabout(
     addSecLamp(x, 36.5, Math.PI * 0.5, 1);
     addSecLamp(x, 53.5, -Math.PI * 0.5, 1);
   }
-  for (let x = -65; x <= 140; x += 40) {
+  for (let x = -65; x <= 220; x += 40) {
+    if (x >= 106 && x <= 136) continue;
+    if (Math.abs(x - 165) < 16) continue;
     addSecLamp(x, 296.5, Math.PI * 0.5, 1);
     addSecLamp(x, 313.5, -Math.PI * 0.5, 1);
   }
@@ -3117,6 +3693,9 @@ export function buildWorld(
     buildUndergroundParkingAndBuilding(worldGroup, road, textures, obstacles);
     buildDeadEndStreet(worldGroup, road, textures, obstacles);
     buildShoppingMallAndParking(worldGroup as unknown as THREE.Scene, road, textures, obstacles);
+    buildAirportZone(worldGroup, road, obstacles);
+    buildFerryTerminal(worldGroup, road, obstacles);
+    buildTrainStation(worldGroup, road, obstacles);
   } else {
     buildSpeedCircuitFeatures(worldGroup, road, textures, obstacles);
   }
@@ -3211,7 +3790,8 @@ export function buildWorld(
     worldGroup.add(poleInst, bulbInst);
   }
 
-  // 8. Instanced Guardrail Posts along Countryside Curves / Speed Circuit (keep open at Railway Crossing)
+  // 8. Instanced Guardrail Posts along Countryside Curves / Speed Circuit (keep open at Railway Crossing & Train Station)
+  const trainStationCorridor = road.sideCorridors.find((c) => c.id === 'train_station');
   const guardrailPosts: { pos: THREE.Vector3; rotY: number }[] = [];
   for (let i = 0; i < road.samples.length; i += 4) {
     const s = road.samples[i];
@@ -3219,6 +3799,13 @@ export function buildWorld(
     if (road.hasRailCrossing && Math.abs(road.signedDeltaS(s.s, road.railCrossing.s)) < 12) continue;
 
     for (const side of [-1, 1]) {
+      if (
+        side === 1 &&
+        trainStationCorridor &&
+        Math.abs(road.signedDeltaS(s.s, trainStationCorridor.centerS)) < 22
+      ) {
+        continue;
+      }
       const dist = road.trackId === 'speed_circuit' ? ROAD_HALF_WIDTH + 1.05 : ROAD_HALF_WIDTH + 0.65;
       const p = s.pos.clone().addScaledVector(s.right, side * dist);
       guardrailPosts.push({
@@ -3261,6 +3848,13 @@ export function buildWorld(
     if (road.trackId !== 'city_highway' || s.zone !== 'countryside') continue;
     if (road.hasRailCrossing && Math.abs(road.signedDeltaS(s.s, road.railCrossing.s)) < 14) continue;
     for (const side of [-1, 1]) {
+      if (
+        side === 1 &&
+        trainStationCorridor &&
+        Math.abs(road.signedDeltaS(s.s, trainStationCorridor.centerS)) < 22
+      ) {
+        continue;
+      }
       const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 0.48));
       delineators.push({
         pos: p,
@@ -3296,7 +3890,7 @@ export function buildWorld(
     worldGroup.add(delInst, refInst);
   }
 
-  // 9. Instanced Trees (clear of widened road, Mall lot, Courtyard, Dead-End, Grandstand & Railway)
+  // 9. Instanced Trees (clear of widened road, Mall lot, Courtyard, Dead-End, Airport, Ferry, Impound, Prison & Railway)
   const treeCoords: { x: number; y: number; z: number; scale: number; tint: THREE.Color }[] = [];
   for (let i = 0; i < 480; i++) {
     const rx = (Math.sin(i * 12.9898) * 43758.5453) % 1;
@@ -3320,7 +3914,11 @@ export function buildWorld(
     }
     if (road.isNearSecondaryRoad(x, z, 22)) continue;
     if (road.undergroundParking && x >= 32 && x <= 76 && z >= 224 && z <= 296) continue;
+    if (x >= -310 && x <= -40 && z >= 332 && z <= 468) continue; // Airport
+    if (x >= -225 && x <= 45 && z >= -245 && z <= -44) continue; // Ferry & Harbor
+    if (x >= 98 && x <= 144 && z >= 248 && z <= 304) continue; // Impound Lot
     if (Math.hypot(x - PRISON_CELL_CENTER.x, z - PRISON_CELL_CENTER.z) < 28) continue;
+    if (trainStationCorridor && Math.abs(road.signedDeltaS(sd.s, trainStationCorridor.centerS)) < 36) continue;
     if (road.hasRailCrossing && Math.abs(road.signedDeltaS(sd.s, road.railCrossing.s)) < 18) continue;
 
     const y = road.groundHeightAt(x, z);
@@ -3447,15 +4045,19 @@ export function buildWorld(
     envTex.dispose();
   };
 
-  // 10. Animated Crosswalk Pedestrians & Enclosed 3D Prison Cell
+  // 10. Animated Crosswalk Pedestrians, Impound Lot & City Prison Precinct
   const pedestrians = createCityPedestrians(worldGroup, road);
-  const prisonCellPos = buildPrisonCell(worldGroup, obstacles);
+  const prisonInfo = buildPrisonCell(worldGroup, obstacles);
+  const impoundSpotPos = buildImpoundLot(worldGroup, road, obstacles);
 
   return {
     trafficLightVisuals,
     obstacles,
     pedestrians,
-    prisonCellPos,
+    prisonCellPos: prisonInfo.spawnPos,
+    prisonBedPos: prisonInfo.bedPos,
+    prisonExitPos: prisonInfo.exitPos,
+    impoundSpotPos,
     sunLight,
     hemiLight,
     lampBulbsMat,

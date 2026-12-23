@@ -5,6 +5,31 @@ export type ZoneType = 'city' | 'countryside';
 export type TrackId = 'city_highway' | 'speed_circuit';
 export type TrackRaceMode = 'solo_time' | 'race_3';
 export type RacePhase = 'idle' | 'countdown' | 'racing' | 'finished';
+export type TaxiOrderPhase = 'idle' | 'offered' | 'to_pickup' | 'to_dropoff';
+export type JailPose = 'standing' | 'sitting' | 'lying';
+
+export interface TaxiLocationMarker {
+  id: string;
+  label: string;
+  shortTag: string;
+  kind: 'airport' | 'station' | 'ferry' | 'city' | 'impound';
+  x: number;
+  z: number;
+}
+
+export interface TaxiOrderSnapshot {
+  id: number;
+  pickupId: string;
+  pickupLabel: string;
+  dropoffId: string;
+  dropoffLabel: string;
+  pickupX: number;
+  pickupZ: number;
+  dropoffX: number;
+  dropoffZ: number;
+  fareUah: number;
+  distanceKm: number;
+}
 
 export interface RacerStanding {
   id: 'player' | 'rival_1' | 'rival_2';
@@ -86,7 +111,8 @@ export type WheelCommand =
   | 'gearUp'
   | 'gearDown'
   | 'resetCar'
-  | 'toggleExitCar';
+  | 'toggleExitCar'
+  | 'cycleJailPose';
 
 export interface WheelCalibrationConfig {
   enabled: boolean;
@@ -247,6 +273,19 @@ export interface DrivingTelemetry {
   isJailed: boolean;
   jailRemainingSec: number;
   jailReason: string | null;
+  jailPose: JailPose;
+  impoundActive: boolean;
+  impoundX: number;
+  impoundZ: number;
+  impoundDistMeters: number;
+  taxiMode: boolean;
+  taxiEarningsUah: number;
+  taxiTripsCompleted: number;
+  taxiOrderPhase: TaxiOrderPhase;
+  taxiOrder: TaxiOrderSnapshot | null;
+  taxiDistMeters: number;
+  taxiWaitingSpots: Array<{ id: string; label: string; x: number; z: number }>;
+  taxiMapSpots: TaxiLocationMarker[];
   laneOffsetMeters: number; // >0 right lane, <0 oncoming
   laneStatus?: 'ok' | 'oncoming' | 'secondary' | 'roundabout' | 'underground';
   nearestTrafficDist: number;
