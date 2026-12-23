@@ -7,8 +7,10 @@ import {
   Eye,
   EyeOff,
   Flag,
+  Footprints,
   History,
   Lightbulb,
+  Lock,
   Maximize2,
   Minimize2,
   Moon,
@@ -47,6 +49,13 @@ function formatStopwatch(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(whole).padStart(2, '0')}.${String(hundredths).padStart(2, '0')}`;
 }
 
+function formatJailTimer(sec: number): string {
+  const safe = Math.max(0, Math.ceil(sec));
+  const mins = Math.floor(safe / 60);
+  const rem = safe % 60;
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
 export interface MapLandmark {
   x: number;
   z: number;
@@ -68,6 +77,7 @@ interface CockpitHudProps {
   roadPath: { x: number; z: number; zone: 'city' | 'countryside' }[];
   secondaryPaths?: { x: number; z: number }[][];
   roundaboutMap?: { x: number; z: number; innerRadius: number; outerRadius: number } | null;
+  finishLineMap?: { x: number; z: number; heading: number } | null;
   mapLandmarks?: MapLandmark[];
   cameraMode: CameraMode;
   timeOfDay: TimeOfDay;
@@ -95,6 +105,7 @@ interface CockpitHudProps {
   onFlipCustomModel?: () => void;
   onOrbitPreset?: (preset: 'front34' | 'front' | 'side' | 'rear' | 'top') => void;
   onZoomOrbit?: (delta: number) => void;
+  onToggleExitCar?: () => void;
   onResetCar: () => void;
   onClearFines: () => void;
 }
@@ -105,6 +116,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   roadPath,
   secondaryPaths = [],
   roundaboutMap = null,
+  finishLineMap = null,
   mapLandmarks: _mapLandmarks = [],
   cameraMode,
   timeOfDay,
@@ -132,6 +144,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onFlipCustomModel,
   onOrbitPreset,
   onZoomOrbit,
+  onToggleExitCar,
   onResetCar,
   onClearFines,
 }) => {
@@ -269,44 +282,168 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       ctx.stroke();
     }
 
-    // Only the player's car on the road (1.5x larger & unmistakable)
-    const [px, py] = toMap(telemetry.playerX, telemetry.playerZ);
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(-telemetry.playerHeading);
+    // Start / Finish checkered line on speed_circuit
+    if (telemetry.trackId === 'speed_circuit' && finishLineMap) {
+      const [fx, fy] = toMap(finishLineMap.x, finishLineMap.z);
+      ctx.save();
+      ctx.translate(fx, fy);
+      ctx.rotate(-finishLineMap.heading);
 
-    // Subtle visibility halo
-    ctx.fillStyle = 'rgba(251, 191, 36, 0.26)';
-    ctx.beginPath();
-    ctx.arc(0, 0, 15, 0, Math.PI * 2);
-    ctx.fill();
+      // Checkered strip perpendicular to track forward (-Y)
+      const cols = 6;
+      const cellW = 3.5;
+      const cellH = 3.0;
+      const totalW = cols * cellW;
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(-totalW * 0.5 - 1.5, -cellH - 1.5, totalW + 3, cellH * 2 + 3);
+      for (let row = 0; row < 2; row++) {
+        for (let col = 0; col < cols; col++) {
+          ctx.fillStyle = (row + col) % 2 === 0 ? '#ffffff' : '#18181b';
+          ctx.fillRect(
+            -totalW * 0.5 + col * cellW,
+            -cellH + row * cellH,
+            cellW,
+            cellH,
+          );
+        }
+      }
 
-    // Car body + directional front nose
-    ctx.fillStyle = '#fbbf24';
-    ctx.strokeStyle = '#09090b';
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.moveTo(0, -13.5);
-    ctx.lineTo(6.5, -5.5);
-    ctx.lineTo(6.5, 10.5);
-    ctx.lineTo(-6.5, 10.5);
-    ctx.lineTo(-6.5, -5.5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+      // Crisp ФІНІШ badge beside the finish line (unrotated for readability)
+      ctx.rotate(finishLineMap.heading);
+      ctx.font = 'bold 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
+      ctx.fillRect(-20, -24, 40, 12);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fillText('ФІНІШ', 0, -15);
+      ctx.restore();
+    }
 
-    // Windshield bar to make orientation crystal-clear
-    ctx.fillStyle = '#09090b';
-    ctx.fillRect(-3.8, -4.5, 7.6, 3.6);
-    ctx.restore();
+    // Other racers on speed_circuit (isRival = true)
+    if (telemetry.trackId === 'speed_circuit') {
+      const rivals = telemetry.trafficDots.filter((d) => d.isRival);
+      for (const rival of rivals) {
+        const [rx, ry] = toMap(rival.x, rival.z);
+        ctx.save();
+        ctx.translate(rx, ry);
+        ctx.rotate(-rival.heading);
+
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.22)';
+        ctx.beginPath();
+        ctx.arc(0, 0, 16.5, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = rival.color ?? '#ef4444';
+        ctx.strokeStyle = '#09090b';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.moveTo(0, -17.5);
+        ctx.lineTo(8.5, -7);
+        ctx.lineTo(8.5, 13.5);
+        ctx.lineTo(-8.5, 13.5);
+        ctx.lineTo(-8.5, -7);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#09090b';
+        ctx.fillRect(-4.8, -5.8, 9.6, 4.4);
+        ctx.restore();
+      }
+    }
+
+    // Draw parked car + character when on foot (not jailed), or 1.5x player car when driving
+    if (telemetry.isOnFoot && !telemetry.isJailed) {
+      const [cx, cy] = toMap(telemetry.carX, telemetry.carZ);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(-telemetry.carHeading);
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.45)';
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, -20.25);
+      ctx.lineTo(9.75, -8.25);
+      ctx.lineTo(9.75, 15.75);
+      ctx.lineTo(-9.75, 15.75);
+      ctx.lineTo(-9.75, -8.25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+
+      const [px, py] = toMap(telemetry.playerX, telemetry.playerZ);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(-telemetry.playerHeading);
+      ctx.fillStyle = 'rgba(52, 211, 153, 0.32)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#34d399';
+      ctx.strokeStyle = '#09090b';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, 6.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      // Heading pointer
+      ctx.fillStyle = '#ecfdf5';
+      ctx.beginPath();
+      ctx.moveTo(0, -10);
+      ctx.lineTo(4, -4);
+      ctx.lineTo(-4, -4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    } else if (!telemetry.isJailed) {
+      // Player car marker — 1.5x larger & unmistakable
+      const [px, py] = toMap(telemetry.playerX, telemetry.playerZ);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(-telemetry.playerHeading);
+
+      // Subtle visibility halo (1.5x)
+      ctx.fillStyle = 'rgba(251, 191, 36, 0.28)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 22.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Car body + directional front nose (1.5x)
+      ctx.fillStyle = '#fbbf24';
+      ctx.strokeStyle = '#09090b';
+      ctx.lineWidth = 2.8;
+      ctx.beginPath();
+      ctx.moveTo(0, -20.25);
+      ctx.lineTo(9.75, -8.25);
+      ctx.lineTo(9.75, 15.75);
+      ctx.lineTo(-9.75, 15.75);
+      ctx.lineTo(-9.75, -8.25);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Windshield bar to make orientation crystal-clear (1.5x)
+      ctx.fillStyle = '#09090b';
+      ctx.fillRect(-5.7, -6.75, 11.4, 5.4);
+      ctx.restore();
+    }
   }, [
     telemetry.playerX,
     telemetry.playerZ,
     telemetry.playerHeading,
+    telemetry.carX,
+    telemetry.carZ,
+    telemetry.carHeading,
+    telemetry.isOnFoot,
+    telemetry.isJailed,
+    telemetry.trackId,
+    telemetry.trafficDots,
     telemetry.unlimitedSpeed,
     roadPath,
     secondaryPaths,
     roundaboutMap,
+    finishLineMap,
   ]);
 
   const latestNotice = notices[notices.length - 1];
@@ -324,7 +461,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       )}
 
       {/* Enlarged Rearview Mirrors Overlay Bezels */}
-      {mirrorsEnabled && (
+      {mirrorsEnabled && !telemetry.isOnFoot && !telemetry.isJailed && (
         <div className="pointer-events-none fixed top-[14px] left-1/2 z-10 -translate-x-1/2 flex items-start gap-[10px]">
           {/* Left Side Mirror (wide screens >= 1200px) */}
           <div className="hidden min-[1200px]:flex relative mt-[7px] h-[84px] w-[156px] items-end justify-center rounded-xl border-2 border-zinc-700/90 bg-transparent shadow-2xl overflow-hidden">
@@ -421,11 +558,17 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           <div className="mt-2 flex items-center justify-between gap-3 text-xs text-zinc-400">
             <div className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="font-medium text-zinc-200">
-                {telemetry.unlimitedSpeed
-                  ? 'Трек · Безліміт'
-                  : telemetry.zone === 'city'
-                    ? 'Місто'
-                    : 'За містом'}
+                {telemetry.isJailed
+                  ? 'Тюрма · Камера №1'
+                  : telemetry.isOnFoot
+                    ? 'Пішохід'
+                    : telemetry.inUndergroundParking
+                      ? 'Підземний паркінг'
+                      : telemetry.unlimitedSpeed
+                        ? 'Трек · Безліміт'
+                        : telemetry.zone === 'city'
+                          ? 'Місто'
+                          : 'За містом'}
               </span>
               <span aria-hidden="true">·</span>
               <span>
@@ -535,12 +678,25 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               </div>
             </div>
           )}
+          {telemetry.inUndergroundParking && !telemetry.isJailed && (
+            <div className="mt-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] font-medium text-sky-200">
+              Підземний паркінг · Обережний рух до 20 км/год
+            </div>
+          )}
+
+          {telemetry.isOnFoot && !telemetry.isJailed && (
+            <div className="mt-1.5 rounded-lg border border-emerald-400/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200">
+              {telemetry.canEnterCar
+                ? 'Поряд з авто — натисніть V, щоб сісти за кермо'
+                : 'Ви пішки — W/A/S/D ходьба, V біля авто — сісти'}
+            </div>
+          )}
         </div>
 
-        {/* Top-Center Calm Instructor Notification + Race Countdown / Finish Cards */}
+        {/* Top-Center Calm Instructor Notification + Prison Countdown + Race Cards */}
         <div
           className={`flex flex-1 flex-col items-center gap-3 ${
-            mirrorsEnabled ? 'mt-[114px]' : 'pt-1'
+            mirrorsEnabled && !telemetry.isOnFoot && !telemetry.isJailed ? 'mt-[114px]' : 'pt-1'
           }`}
         >
           {latestNotice && (
@@ -556,6 +712,50 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               }`}
             >
               {latestNotice.message}
+            </div>
+          )}
+
+          {/* 5-Minute Prison Cell Countdown Overlay */}
+          {telemetry.isJailed && (
+            <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-rose-500/50 bg-zinc-950/95 p-4 shadow-2xl">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-rose-500/20 text-rose-400">
+                    <Lock className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="font-display text-sm font-bold tracking-wide text-rose-300">
+                      ТЮРМА · КАМЕРА №1
+                    </div>
+                    <div className="text-xs text-zinc-300">
+                      {telemetry.jailReason || 'Збиття пішохода (ст. 286 ККУ)'}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right">
+                  <div className="text-[10px] uppercase tracking-wider text-zinc-400">Залишилось</div>
+                  <div className="font-mono-num text-2xl font-black text-rose-400 tabular-nums">
+                    {formatJailTimer(telemetry.jailRemainingSec)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                <div
+                  className="h-full bg-rose-500 transition-all duration-300"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(0, ((300 - telemetry.jailRemainingSec) / 300) * 100),
+                    )}%`,
+                  }}
+                />
+              </div>
+
+              <div className="mt-2 flex items-center justify-between text-[11px] text-zinc-400">
+                <span>W / A / S / D — ходити по камері</span>
+                <span>Звільнення після таймера</span>
+              </div>
             </div>
           )}
 
@@ -721,17 +921,23 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 {telemetry.wheelConnected ? 'Руль активний' : 'Клавіатура'}
               </span>
               <span className="font-mono-num text-zinc-300">
-                {telemetry.trackId === 'speed_circuit'
-                  ? telemetry.trackRaceMode === 'race_3'
-                    ? 'Гонка 3 авто'
-                    : 'Соло · Час'
-                  : telemetry.laneStatus === 'roundabout'
-                    ? 'Круговий рух'
-                    : telemetry.laneStatus === 'secondary'
-                      ? 'Паралельна вул.'
-                      : telemetry.laneStatus === 'oncoming'
-                        ? 'Зустрічна'
-                        : 'Смуга ОК'}
+                {telemetry.isJailed
+                  ? 'Тюрма'
+                  : telemetry.isOnFoot
+                    ? 'Пішки'
+                    : telemetry.inUndergroundParking || telemetry.laneStatus === 'underground'
+                      ? 'Підземний паркінг'
+                      : telemetry.trackId === 'speed_circuit'
+                        ? telemetry.trackRaceMode === 'race_3'
+                          ? 'Гонка 3 авто'
+                          : 'Соло · Час'
+                        : telemetry.laneStatus === 'roundabout'
+                          ? 'Круговий рух'
+                          : telemetry.laneStatus === 'secondary'
+                            ? 'Паралельна вул.'
+                            : telemetry.laneStatus === 'oncoming'
+                              ? 'Зустрічна'
+                              : 'Смуга ОК'}
               </span>
             </div>
           </div>
@@ -1174,11 +1380,41 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 </button>
               )}
 
+              {onToggleExitCar && (
+                <button
+                  type="button"
+                  onClick={onToggleExitCar}
+                  disabled={
+                    telemetry.isJailed ||
+                    (!telemetry.isOnFoot && telemetry.speedKmh > 6) ||
+                    (telemetry.isOnFoot && !telemetry.canEnterCar)
+                  }
+                  title={
+                    telemetry.isJailed
+                      ? 'У тюрмі вихід заблоковано до завершення терміну'
+                      : telemetry.isOnFoot
+                        ? telemetry.canEnterCar
+                          ? 'Сісти в авто (V)'
+                          : 'Підійдіть ближче до авто, щоб сісти (V)'
+                        : 'Вийти з авто (V, на зупинці)'
+                  }
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed ${
+                    telemetry.isOnFoot
+                      ? 'bg-emerald-400 text-zinc-950 hover:bg-emerald-300'
+                      : 'bg-zinc-900 border border-white/10 text-zinc-200 hover:bg-zinc-800'
+                  }`}
+                >
+                  <Footprints className="h-3.5 w-3.5" />
+                  <span>{telemetry.isOnFoot ? 'Сісти в авто (V)' : 'Вийти (V)'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onResetCar}
+                disabled={telemetry.isJailed}
                 title="Повернути авто на старт, стерти поточні штрафи та записати заїзд в історію (R)"
-                className="inline-flex items-center gap-1 rounded-xl bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white whitespace-nowrap transition-colors"
+                className="inline-flex items-center gap-1 rounded-xl bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 <span>На старт</span>

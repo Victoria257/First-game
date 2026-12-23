@@ -91,11 +91,10 @@ function getStiffnessLabel(val: number): string {
   return 'Жорстка';
 }
 
-function getSteerWeightLabel(val: number): string {
-  if (val < 0.9) return 'Легкий';
-  if (val <= 1.25) return 'Стандарт';
-  if (val <= 1.65) return 'Важкий (як авто)';
-  return 'Спорт (дуже жорсткий)';
+function getSteerCurveLabel(val: number): string {
+  if (val <= 0.92) return 'Швидкий відгук';
+  if (val <= 1.08) return 'Точно 1:1';
+  return 'Плавніший центр';
 }
 
 export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
@@ -917,7 +916,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                 {/* Steering */}
                 <div className="rounded-xl border border-sky-500/25 bg-zinc-950/50 p-4 space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-white">Кермо (важкість і кут)</span>
+                    <span className="text-sm font-semibold text-white">Кермо (кут і відгук)</span>
                     <span className="font-mono-num text-xs text-sky-300">
                       {config.steerMaxAngleDeg}°
                     </span>
@@ -939,7 +938,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   </label>
 
                   <div>
-                    <div className="text-xs text-zinc-400 mb-1.5">Кут повороту руля</div>
+                    <div className="text-xs text-zinc-400 mb-1.5">Кут повороту (має збігатися з ROT на рулі)</div>
                     <div className="grid grid-cols-4 gap-1.5">
                       {[360, 540, 720, 900].map((deg) => (
                         <button
@@ -959,33 +958,32 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   </div>
 
                   <label className="block text-xs text-zinc-400">
-                    Жорсткість керування:{' '}
+                    Крива відгуку:{' '}
                     <span className="font-mono-num text-sky-300">
-                      {(config.steerStiffness ?? 1.35).toFixed(2)} ·{' '}
-                      {getSteerWeightLabel(config.steerStiffness ?? 1.35)}
+                      {config.steerLinearity.toFixed(2)} · {getSteerCurveLabel(config.steerLinearity)}
                     </span>
                     <input
                       type="range"
-                      min={0.6}
-                      max={2.4}
+                      min={0.75}
+                      max={1.6}
                       step={0.05}
-                      value={config.steerStiffness ?? 1.35}
-                      onChange={(e) => updateCfg({ steerStiffness: Number(e.target.value) })}
+                      value={config.steerLinearity}
+                      onChange={(e) => updateCfg({ steerLinearity: Number(e.target.value) })}
                       className="mt-1 w-full accent-sky-400"
                     />
                   </label>
 
                   <label className="block text-xs text-zinc-400">
-                    Стійкість (демпфер у нулі):{' '}
+                    Згладжування дрібного тремтіння:{' '}
                     <span className="font-mono-num text-zinc-200">
-                      {Math.round((config.steerDamper ?? 0.45) * 100)}%
+                      {Math.round(Math.min(0.6, config.steerDamper ?? 0.1) * 100)}%
                     </span>
                     <input
                       type="range"
                       min={0}
-                      max={1.0}
+                      max={0.6}
                       step={0.05}
-                      value={config.steerDamper ?? 0.45}
+                      value={Math.min(0.6, config.steerDamper ?? 0.1)}
                       onChange={(e) => updateCfg({ steerDamper: Number(e.target.value) })}
                       className="mt-1 w-full accent-sky-400"
                     />
@@ -999,26 +997,10 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                     <input
                       type="range"
                       min={0}
-                      max={0.18}
+                      max={0.15}
                       step={0.01}
                       value={config.steerDeadzone}
                       onChange={(e) => updateCfg({ steerDeadzone: Number(e.target.value) })}
-                      className="mt-1 w-full accent-amber-400"
-                    />
-                  </label>
-
-                  <label className="block text-xs text-zinc-400">
-                    Плавність центру (для 900°):{' '}
-                    <span className="font-mono-num text-zinc-200">
-                      {config.steerLinearity.toFixed(2)}
-                    </span>
-                    <input
-                      type="range"
-                      min={1.0}
-                      max={2.2}
-                      step={0.05}
-                      value={config.steerLinearity}
-                      onChange={(e) => updateCfg({ steerLinearity: Number(e.target.value) })}
                       className="mt-1 w-full accent-amber-400"
                     />
                   </label>
@@ -1281,7 +1263,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                           ? 'WebHID (USB)'
                           : ffbTelemetry.activeMethod === 'gamepad'
                             ? 'Gamepad Haptics'
-                            : 'Драйвер руля (By the wheel)'}
+                            : 'Немає DirectInput (браузер)'}
                     </span>
 
                     <label className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-200 cursor-pointer">
@@ -1489,31 +1471,26 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   </button>
                 </div>
 
-                {/* Practical Hardware Guide for Thrustmaster T248 on Windows Chrome */}
-                <div className="rounded-xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-3 text-xs leading-relaxed text-zinc-200 space-y-1.5">
-                  <div className="font-semibold text-sky-300">
-                    Як зробити реальну жорсткість і віддачу на Thrustmaster T248 у браузері Chrome (Windows 11):
+                {/* Honest Technical Guide for Thrustmaster T248 on Windows Chrome */}
+                <div className="rounded-xl border border-amber-400/25 bg-amber-500/10 px-3.5 py-3 text-xs leading-relaxed text-zinc-200 space-y-1.5">
+                  <div className="font-semibold text-amber-300">
+                    Чому на Thrustmaster T248 у браузері не працює фізична важкість і що реально допомагає:
                   </div>
                   <p>
-                    1. <span className="font-semibold text-white">Чому 900° гуляє легко без налаштування драйвера:</span>{' '}
-                    у Windows драйвер Thrustmaster блокує прямі команди моторів (DirectInput) із браузера, а{' '}
-                    <em>Auto-Center</em> за замовчуванням стоїть у режимі <em>«By the game»</em> — тому мотори взагалі вимкнені.
+                    1. <span className="font-semibold text-white">Обмеження браузерів на Windows:</span>{' '}
+                    мотори T248 вмикаються <strong>тільки</strong> коли запущена нативна Windows-програма з{' '}
+                    <em>DirectInput Force Feedback</em> (звичайні ПК-ігри або окремий ПК-міст). Chrome фізично не вміє вмикати пружину чи демпфер в T248 напряму, і зміна пунктів у <span className="font-mono-num">joy.cpl</span> цьому не допоможе — залиште в <span className="font-mono-num">joy.cpl</span> стандартне <em>«By the game»</em> і закрийте вікно тесту.
                   </p>
                   <p>
-                    2. <span className="font-semibold text-white">Рішення в драйвері за 10 секунд:</span>{' '}
-                    натисніть <span className="font-mono-num text-amber-300">Win + R</span> → введіть{' '}
-                    <span className="font-mono-num text-amber-300">joy.cpl</span> → оберіть{' '}
-                    <span className="font-semibold">Thrustmaster T248</span> →{' '}
-                    <span className="font-semibold">Properties → Gain Settings</span> → перемкніть{' '}
-                    <span className="font-semibold text-emerald-300">Auto-Center Settings: «By the wheel» (70–85%)</span>{' '}
-                    та поставте <span className="font-semibold text-emerald-300">Damper: 100%</span> і{' '}
-                    <span className="font-semibold text-emerald-300">Overall Strength: 100%</span>. Руль одразу стане тугим і сам повертатиметься в центр!
-                  </p>
-                  <p>
-                    3. <span className="font-semibold text-white">Екран на самому рулі (кнопка MODE):</span>{' '}
-                    перевірте <span className="font-mono-num text-amber-300">ROT = 900°</span>,{' '}
-                    <span className="font-mono-num text-amber-300">FFB = FFB2</span> (або FFB3 для сильнішої жорсткості) та{' '}
-                    <span className="font-mono-num text-amber-300">FORCE = 100%</span>.
+                    2. <span className="font-semibold text-white">Як прибрати зайву «легкість» прямо на рулі (кнопка MODE):</span>{' '}
+                    натисніть <span className="font-mono-num text-amber-300">MODE</span> (відкриється{' '}
+                    <span className="font-mono-num">PC / Xbox</span>), потім хрестовиною{' '}
+                    <span className="font-semibold text-white">Вниз / Вгору</span> перейдіть до пункту{' '}
+                    <span className="font-mono-num text-amber-300">ROT</span> і кнопками{' '}
+                    <span className="font-semibold text-white">Вліво / Вправо</span> зменште кут з 900° на{' '}
+                    <span className="font-semibold text-emerald-300">540° або 360°</span> (після чого ще раз{' '}
+                    <span className="font-mono-num text-amber-300">MODE</span> для збереження, або комбінацією{' '}
+                    <span className="font-mono-num">MODE + Вліво</span> на хрестовині). І виставте той самий кут у картці «Кермо» вище.
                   </p>
                   <label className="flex items-center gap-2 pt-1 text-[11px] text-zinc-300 cursor-pointer">
                     <input
@@ -1526,7 +1503,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                       className="rounded accent-sky-400"
                     />
                     <span>
-                      Опціонально: підключатися до локального DirectInput-моста (ws://127.0.0.1:24890)
+                      Опціонально: підключатися до локального Windows DirectInput-моста (ws://127.0.0.1:24890)
                     </span>
                   </label>
                 </div>
@@ -1806,6 +1783,9 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   </div>
                   <div>
                     <span className="font-mono-num text-zinc-100">G</span> — Відкрити / закрити двері
+                  </div>
+                  <div>
+                    <span className="font-mono-num text-zinc-100">V</span> — Вийти / сісти в авто
                   </div>
                   <div>
                     <span className="font-mono-num text-zinc-100">R</span> — Повернути авто на старт

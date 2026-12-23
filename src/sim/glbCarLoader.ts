@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import type { CarCustomization } from '../types/sim';
-import { getSharedShadowTexture, type PlayerVehicleRig } from './vehicleModels';
+import {
+  createCarHeadlightRig,
+  getSharedShadowTexture,
+  type PlayerVehicleRig,
+} from './vehicleModels';
 
 let sharedGltfLoader: GLTFLoader | null = null;
 
@@ -212,20 +216,18 @@ export async function loadCustomGlbVehicle(
   shadowPlane.position.y = 0.02;
   root.add(shadowPlane);
 
-  // Headlight spotlights + sockets
-  const headlightLeft = new THREE.SpotLight(0xfff7ed, 0, 80, Math.PI / 4.6, 0.55, 1.35);
-  headlightLeft.position.set(-baseChassisWidth * 0.34, 0.62, -baseChassisLength * 0.51);
-  const headlightTargetLeft = new THREE.Object3D();
-  headlightTargetLeft.position.set(-0.9, 0.0, -24);
-  bodyGroup.add(headlightLeft, headlightTargetLeft);
-  headlightLeft.target = headlightTargetLeft;
-
-  const headlightRight = new THREE.SpotLight(0xfff7ed, 0, 80, Math.PI / 4.6, 0.55, 1.35);
-  headlightRight.position.set(baseChassisWidth * 0.34, 0.62, -baseChassisLength * 0.51);
-  const headlightTargetRight = new THREE.Object3D();
-  headlightTargetRight.position.set(0.9, 0.0, -24);
-  bodyGroup.add(headlightRight, headlightTargetRight);
-  headlightRight.target = headlightTargetRight;
+  // Headlight spotlights + long-range high beam + beam cones
+  const {
+    headlightLeft,
+    headlightRight,
+    headlightTargetLeft,
+    headlightTargetRight,
+    headlightHighBeam,
+    headlightHighBeamTarget,
+    headlightNearFill,
+    headlightBeamGroup,
+    headlightBeamMat,
+  } = createCarHeadlightRig(bodyGroup, baseChassisWidth, baseChassisLength, 0);
 
   const exhaustSocketL = new THREE.Object3D();
   exhaustSocketL.position.set(-0.38, 0.25, baseChassisLength * 0.5 + 0.08);
@@ -293,6 +295,11 @@ export async function loadCustomGlbVehicle(
     headlightRight,
     headlightTargetLeft,
     headlightTargetRight,
+    headlightHighBeam,
+    headlightHighBeamTarget,
+    headlightNearFill,
+    headlightBeamGroup,
+    headlightBeamMat,
     wheelRadius: 0.35,
     chassisLength: baseChassisLength,
     chassisWidth: baseChassisWidth,
@@ -318,8 +325,14 @@ export async function loadCustomGlbVehicle(
     rig.cockpitEyeY = Math.max(0.98, baseRoofHeight * scale * 0.84 + offsetY);
 
     shadowPlane.scale.set(w / baseChassisWidth, 1, l / baseChassisLength);
-    headlightLeft.position.set(-w * 0.34, Math.max(0.35, 0.62 * scale + offsetY), -l * 0.51);
-    headlightRight.position.set(w * 0.34, Math.max(0.35, 0.62 * scale + offsetY), -l * 0.51);
+    const hlY = Math.max(0.35, 0.62 * scale + offsetY);
+    headlightLeft.position.set(-w * 0.34, hlY, -l * 0.51);
+    headlightRight.position.set(w * 0.34, hlY, -l * 0.51);
+    headlightHighBeam.position.set(0, hlY + 0.05, -l * 0.51);
+    headlightNearFill.position.set(0, hlY + 0.14, -l * 0.51 - 1.65);
+    const beamChildren = headlightBeamGroup.children;
+    if (beamChildren[0]) beamChildren[0].position.set(-w * 0.34, hlY - 0.02, -l * 0.51 - 0.06);
+    if (beamChildren[1]) beamChildren[1].position.set(w * 0.34, hlY - 0.02, -l * 0.51 - 0.06);
   };
 
   rig.updateCustomTransform = applyCustomTransform;

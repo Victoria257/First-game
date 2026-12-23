@@ -15,6 +15,8 @@ export interface TrafficLightNode {
   s: number;
   stopLineS: number;
   oppStopLineS: number;
+  poleS: number;
+  oppPoleS: number;
   pos: THREE.Vector3;
   tangent: THREE.Vector3;
   right: THREE.Vector3;
@@ -22,6 +24,53 @@ export interface TrafficLightNode {
   phaseOffset: number;
   state: 'green' | 'yellow' | 'red';
   crossState: 'green' | 'yellow' | 'red';
+}
+
+export interface CrosswalkSpec {
+  id: string;
+  worldX: number;
+  worldZ: number;
+  crossDirX: number;
+  crossDirZ: number;
+  halfLength: number;
+  width: number;
+  trafficLightId?: number;
+}
+
+export interface UndergroundParkingSpec {
+  id: 'underground_parking';
+  label: string;
+  centerS: number;
+  sMin: number;
+  sMax: number;
+  xMin: number;
+  xMax: number;
+  rampXMin: number;
+  rampXMax: number;
+  throatZStart: number;
+  rampZStart: number;
+  rampZEnd: number;
+  hallZEnd: number;
+  pitXMin: number;
+  pitXMax: number;
+  pitZMin: number;
+  pitZMax: number;
+  surfaceY: number;
+  floorY: number;
+  ceilingY: number;
+  mapX: number;
+  mapZ: number;
+  shortTag: string;
+}
+
+export interface UndergroundSurfaceInfo {
+  inZone: boolean;
+  inPit: boolean;
+  inThroat: boolean;
+  inRamp: boolean;
+  inBasement: boolean;
+  y: number;
+  slopeZ: number;
 }
 
 export interface RoadSignPlacement {
@@ -137,10 +186,13 @@ export class RoadNetwork {
   public readonly cityEndS: number;
   public readonly playerStartS: number;
   public readonly parallelMergeS: number;
+  public readonly westBoulevardS: number;
   public readonly trafficLights: TrafficLightNode[] = [];
   public readonly signPlacements: RoadSignPlacement[] = [];
   public readonly crosswalkPositionsS: number[] = [];
+  public readonly crosswalks: CrosswalkSpec[] = [];
   public readonly parkingZones: ParkingZoneSpec[] = [];
+  public readonly undergroundParking: UndergroundParkingSpec | null = null;
   public readonly sideCorridors: SideCorridorSpec[] = [];
   public readonly secondaryPolylines: SecondaryPolylineSpec[] = [];
   public readonly roundabout: RoundaboutSpec | null = null;
@@ -231,6 +283,7 @@ export class RoadNetwork {
       this.cityEndS = 0;
       this.playerStartS = this.findNearestS(-340, 240);
       this.parallelMergeS = 0;
+      this.westBoulevardS = -9999;
       this.narrowingZone = { startS: 0, coreStartS: 0, coreEndS: 0, endS: 0 };
       const dummySample = this.samples[0];
       this.railCrossing = {
@@ -289,8 +342,10 @@ export class RoadNetwork {
       this.trafficLights.push({
         id: cfg.id,
         s: cfg.s,
-        stopLineS: this.wrapS(cfg.s - 13),
-        oppStopLineS: this.wrapS(cfg.s + 13),
+        stopLineS: this.wrapS(cfg.s - 14.5),
+        oppStopLineS: this.wrapS(cfg.s + 14.5),
+        poleS: this.wrapS(cfg.s - 13.6),
+        oppPoleS: this.wrapS(cfg.s + 13.6),
         pos: sample.pos.clone(),
         tangent: sample.tangent.clone(),
         right: sample.right.clone(),
@@ -299,11 +354,95 @@ export class RoadNetwork {
         state: 'green',
         crossState: 'red',
       });
-      this.crosswalkPositionsS.push(this.wrapS(cfg.s - 10.5), this.wrapS(cfg.s + 10.5));
+      const sBefore = this.wrapS(cfg.s - 10.5);
+      const sAfter = this.wrapS(cfg.s + 10.5);
+      this.crosswalkPositionsS.push(sBefore, sAfter);
+
+      const smpBefore = this.getSampleAtS(sBefore);
+      this.crosswalks.push({
+        id: `tl_${cfg.id}_west`,
+        worldX: smpBefore.pos.x,
+        worldZ: smpBefore.pos.z,
+        crossDirX: smpBefore.right.x,
+        crossDirZ: smpBefore.right.z,
+        halfLength: 9.8,
+        width: 3.2,
+        trafficLightId: cfg.id,
+      });
+      const smpAfter = this.getSampleAtS(sAfter);
+      this.crosswalks.push({
+        id: `tl_${cfg.id}_east`,
+        worldX: smpAfter.pos.x,
+        worldZ: smpAfter.pos.z,
+        crossDirX: smpAfter.right.x,
+        crossDirZ: smpAfter.right.z,
+        halfLength: 9.8,
+        width: 3.2,
+        trafficLightId: cfg.id,
+      });
     });
 
-    const midCrossS = this.findNearestS(40, 220);
+    const midCrossS = this.findNearestS(24, 220);
     this.crosswalkPositionsS.push(midCrossS);
+    const midCrossSample = this.getSampleAtS(midCrossS);
+    this.crosswalks.push({
+      id: 'mid_city_cross',
+      worldX: midCrossSample.pos.x,
+      worldZ: midCrossSample.pos.z,
+      crossDirX: midCrossSample.right.x,
+      crossDirZ: midCrossSample.right.z,
+      halfLength: 9.8,
+      width: 3.2,
+    });
+
+    // Side-street crosswalks for active pedestrian traffic throughout expanded streets
+    this.crosswalks.push(
+      {
+        id: 'west_blvd_cross',
+        worldX: -180,
+        worldZ: 207,
+        crossDirX: 1,
+        crossDirZ: 0,
+        halfLength: 8.6,
+        width: 2.8,
+      },
+      {
+        id: 'parallel_west_cross',
+        worldX: -76,
+        worldZ: 120,
+        crossDirX: 0,
+        crossDirZ: 1,
+        halfLength: 8.4,
+        width: 2.8,
+      },
+      {
+        id: 'roundabout_west_cross',
+        worldX: 136,
+        worldZ: 120,
+        crossDirX: 0,
+        crossDirZ: 1,
+        halfLength: 8.4,
+        width: 2.8,
+      },
+      {
+        id: 'northern_ave_cross',
+        worldX: 30,
+        worldZ: 45,
+        crossDirX: 0,
+        crossDirZ: 1,
+        halfLength: 8.4,
+        width: 2.8,
+      },
+      {
+        id: 'southern_ave_cross',
+        worldX: 35,
+        worldZ: 305,
+        crossDirX: 0,
+        crossDirZ: 1,
+        halfLength: 8.4,
+        width: 2.8,
+      },
+    );
 
     // City Drive-In Landmarks (House+Garage, Courtyard, Street Parking, Dead-End, Mall)
     const houseS = this.findNearestS(-215, 220);
@@ -377,6 +516,33 @@ export class RoadNetwork {
       },
     );
 
+    const ugS = this.findNearestS(54, 220);
+    this.undergroundParking = {
+      id: 'underground_parking',
+      label: 'Підземний паркінг під будинком',
+      centerS: ugS,
+      sMin: this.wrapS(ugS - 16.5),
+      sMax: this.wrapS(ugS + 16.5),
+      xMin: 38.0,
+      xMax: 70.0,
+      rampXMin: 48.3,
+      rampXMax: 59.7,
+      throatZStart: 228.4,
+      rampZStart: 233.0,
+      rampZEnd: 254.0,
+      hallZEnd: 288.0,
+      pitXMin: 36.0,
+      pitXMax: 72.0,
+      pitZMin: 232.0,
+      pitZMax: 290.0,
+      surfaceY: 0.08,
+      floorY: -4.1,
+      ceilingY: -0.38,
+      mapX: 54,
+      mapZ: 258,
+      shortTag: 'Паркінг -1',
+    };
+
     const i1Sample = this.getSampleAtS(inter1S);
     const i2Sample = this.getSampleAtS(inter2S);
     this.sideCorridors.push(
@@ -388,7 +554,7 @@ export class RoadNetwork {
         sMin: this.wrapS(inter1S - 7.8),
         sMax: this.wrapS(inter1S + 7.8),
         dMin: -54,
-        dMax: 54,
+        dMax: 93,
         mapX: i1Sample.pos.x,
         mapZ: i1Sample.pos.z,
         shortTag: 'П1',
@@ -401,7 +567,7 @@ export class RoadNetwork {
         sMin: this.wrapS(inter2S - 7.8),
         sMax: this.wrapS(inter2S + 7.8),
         dMin: -54,
-        dMax: 54,
+        dMax: 93,
         mapX: i2Sample.pos.x,
         mapZ: i2Sample.pos.z,
         shortTag: 'П2',
@@ -435,6 +601,7 @@ export class RoadNetwork {
     );
 
     this.parallelMergeS = this.findNearestS(368, 206);
+    this.westBoulevardS = this.findNearestS(-180, 220);
     const mergeSample = this.getSampleAtS(this.parallelMergeS);
 
     this.roundabout = {
@@ -461,12 +628,21 @@ export class RoadNetwork {
 
     this.secondaryPolylines.push(
       {
+        id: 'west_boulevard',
+        label: 'Західний бульвар',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: [
+          { x: -180, z: 220 },
+          { x: -180, z: 45 },
+        ],
+      },
+      {
         id: 'cross_1_north',
-        label: 'Виїзд на паралельну вулицю',
+        label: 'Північний проїзд 1',
         halfWidth: 7.6,
         points: [
           { x: -90, z: 220 },
-          { x: -90, z: 120 },
+          { x: -90, z: 45 },
         ],
       },
       {
@@ -479,12 +655,39 @@ export class RoadNetwork {
         ],
       },
       {
+        id: 'cross_2_far_north',
+        label: 'Північний проїзд 2',
+        halfWidth: 7.6,
+        points: [
+          { x: 165, z: 98.5 },
+          { x: 165, z: 45 },
+        ],
+      },
+      {
         id: 'parallel_west',
         label: 'Паралельна вулиця',
         halfWidth: SECONDARY_HALF_WIDTH,
         points: [
-          { x: -96.8, z: 120 },
+          { x: -180, z: 120 },
           { x: 143.5, z: 120 },
+        ],
+      },
+      {
+        id: 'northern_avenue',
+        label: 'Північний проспект',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: [
+          { x: -180, z: 45 },
+          { x: 250, z: 45 },
+        ],
+      },
+      {
+        id: 'east_connector',
+        label: 'Східна поперечна вулиця',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: [
+          { x: 250, z: 45 },
+          { x: 250, z: 121 },
         ],
       },
       {
@@ -492,6 +695,15 @@ export class RoadNetwork {
         label: 'Паралельна вулиця (виїзд на основну)',
         halfWidth: SECONDARY_HALF_WIDTH,
         points: eastMergePts,
+      },
+      {
+        id: 'southern_avenue',
+        label: 'Південна паралельна вулиця',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: [
+          { x: -90, z: 305 },
+          { x: 165, z: 305 },
+        ],
       },
     );
 
@@ -666,6 +878,29 @@ export class RoadNetwork {
         };
       }
     }
+    if (this.undergroundParking) {
+      const ug = this.undergroundParking;
+      if (this.isSWithinSpan(s, ug.sMin, ug.sMax)) {
+        if (d >= ROAD_HALF_WIDTH && d < 33.8) {
+          return {
+            sMin: this.wrapS(ug.centerS - 5.4),
+            sMax: this.wrapS(ug.centerS + 5.4),
+            dMin: 0,
+            dMax: 68.0,
+            label: ug.label,
+            isIntersection: false,
+          };
+        }
+        return {
+          sMin: ug.sMin,
+          sMax: ug.sMax,
+          dMin: 0,
+          dMax: 68.0,
+          label: ug.label,
+          isIntersection: false,
+        };
+      }
+    }
     for (const pz of this.parkingZones) {
       if (this.isSWithinSpan(s, pz.sMin, pz.sMax)) {
         return {
@@ -679,6 +914,92 @@ export class RoadNetwork {
       }
     }
     return null;
+  }
+
+  public getUndergroundSurfaceAt(x: number, z: number): UndergroundSurfaceInfo {
+    const ug = this.undergroundParking;
+    if (!ug) {
+      return {
+        inZone: false,
+        inPit: false,
+        inThroat: false,
+        inRamp: false,
+        inBasement: false,
+        y: 0,
+        slopeZ: 0,
+      };
+    }
+
+    const inPit = x >= ug.pitXMin && x <= ug.pitXMax && z >= ug.pitZMin && z <= ug.pitZMax;
+
+    if (
+      x >= ug.rampXMin - 0.5 &&
+      x <= ug.rampXMax + 0.5 &&
+      z >= ug.throatZStart &&
+      z <= ug.rampZStart
+    ) {
+      return {
+        inZone: true,
+        inPit,
+        inThroat: true,
+        inRamp: false,
+        inBasement: false,
+        y: ug.surfaceY,
+        slopeZ: 0,
+      };
+    }
+
+    if (
+      x >= ug.rampXMin - 0.5 &&
+      x <= ug.rampXMax + 0.5 &&
+      z > ug.rampZStart &&
+      z < ug.rampZEnd
+    ) {
+      const len = ug.rampZEnd - ug.rampZStart;
+      const t = (z - ug.rampZStart) / len;
+      const dy = ug.floorY - ug.surfaceY;
+      return {
+        inZone: true,
+        inPit,
+        inThroat: false,
+        inRamp: true,
+        inBasement: false,
+        y: ug.surfaceY + t * dy,
+        slopeZ: dy / len,
+      };
+    }
+
+    if (x >= ug.xMin && x <= ug.xMax && z >= ug.rampZEnd && z <= ug.hallZEnd) {
+      return {
+        inZone: true,
+        inPit,
+        inThroat: false,
+        inRamp: false,
+        inBasement: true,
+        y: ug.floorY,
+        slopeZ: 0,
+      };
+    }
+
+    return {
+      inZone: false,
+      inPit,
+      inThroat: false,
+      inRamp: false,
+      inBasement: false,
+      y: 0,
+      slopeZ: 0,
+    };
+  }
+
+  public getStartFinishLine(): { x: number; z: number; heading: number } | null {
+    if (this.trackId !== 'speed_circuit') return null;
+    const smp = this.getSampleAtS(this.wrapS(this.playerStartS + 4.8));
+    return {
+      x: smp.pos.x,
+      z: smp.pos.z,
+      heading: Math.atan2(smp.tangent.x, smp.tangent.z),
+    };
   }
 
   public getSampleAtS(s: number): RoadSample {
@@ -778,6 +1099,9 @@ export class RoadNetwork {
         return true;
       }
     }
+    if (Math.abs(this.signedDeltaS(s, this.westBoulevardS)) <= 22) {
+      return true;
+    }
     return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) <= 18;
   }
 
@@ -788,6 +1112,9 @@ export class RoadNetwork {
         return true;
       }
     }
+    if (Math.abs(this.signedDeltaS(s, this.westBoulevardS)) <= 10.5) {
+      return true;
+    }
     return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) <= 11.5;
   }
 
@@ -797,6 +1124,9 @@ export class RoadNetwork {
       if (Math.abs(this.signedDeltaS(s, tl.s)) < 12.5) {
         return true;
       }
+    }
+    if (Math.abs(this.signedDeltaS(s, this.westBoulevardS)) < 11.5) {
+      return true;
     }
     return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) < 14.5;
   }
@@ -888,8 +1218,14 @@ export class RoadNetwork {
   }
 
   public groundHeightAt(x: number, z: number): number {
-    // Keep entire urban area (main avenue, parallel street, roundabout & east merge) flat at y = -0.1
-    if (z > 70 && x > -365 && x < 405) {
+    if (this.undergroundParking) {
+      const ug = this.undergroundParking;
+      if (x >= ug.pitXMin && x <= ug.pitXMax && z >= ug.pitZMin && z <= ug.pitZMax) {
+        return ug.floorY - 0.55;
+      }
+    }
+    // Keep entire urban area (main avenue, expanded north/south streets, roundabout & east merge) flat at y = -0.1
+    if (this.trackId === 'city_highway' && z >= 20 && z <= 340 && x > -365 && x < 405) {
       return -0.1;
     }
 

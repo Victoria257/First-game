@@ -85,7 +85,8 @@ export type WheelCommand =
   | 'handbrake'
   | 'gearUp'
   | 'gearDown'
-  | 'resetCar';
+  | 'resetCar'
+  | 'toggleExitCar';
 
 export interface WheelCalibrationConfig {
   enabled: boolean;
@@ -237,8 +238,17 @@ export interface DrivingTelemetry {
   playerX: number;
   playerZ: number;
   playerHeading: number;
+  carX: number;
+  carZ: number;
+  carHeading: number;
+  isOnFoot: boolean;
+  canEnterCar: boolean;
+  inUndergroundParking: boolean;
+  isJailed: boolean;
+  jailRemainingSec: number;
+  jailReason: string | null;
   laneOffsetMeters: number; // >0 right lane, <0 oncoming
-  laneStatus?: 'ok' | 'oncoming' | 'secondary' | 'roundabout';
+  laneStatus?: 'ok' | 'oncoming' | 'secondary' | 'roundabout' | 'underground';
   nearestTrafficDist: number;
   wheelConnected: boolean;
   wheelName: string | null;

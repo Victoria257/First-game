@@ -175,6 +175,15 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   playerX: 0,
   playerZ: 0,
   playerHeading: 0,
+  carX: 0,
+  carZ: 0,
+  carHeading: 0,
+  isOnFoot: false,
+  canEnterCar: false,
+  inUndergroundParking: false,
+  isJailed: false,
+  jailRemainingSec: 0,
+  jailReason: null,
   laneOffsetMeters: 5.9,
   nearestTrafficDist: 999,
   wheelConnected: false,
@@ -212,6 +221,11 @@ export default function App() {
     z: number;
     innerRadius: number;
     outerRadius: number;
+  } | null>(null);
+  const [finishLineMap, setFinishLineMap] = useState<{
+    x: number;
+    z: number;
+    heading: number;
   } | null>(null);
   const [mapLandmarks, setMapLandmarks] = useState<MapLandmark[]>([]);
 
@@ -301,6 +315,7 @@ export default function App() {
     setRoadPath(engine.getRoadPathPoints());
     setSecondaryPaths(engine.getSecondaryMapPaths());
     setRoundaboutMap(engine.getRoundaboutMapSpec());
+    setFinishLineMap(engine.getFinishLineMapSpec());
     setMapLandmarks(engine.getMapLandmarks());
 
     void (async () => {
@@ -406,6 +421,7 @@ export default function App() {
       setRoadPath(engine.getRoadPathPoints());
       setSecondaryPaths(engine.getSecondaryMapPaths());
       setRoundaboutMap(engine.getRoundaboutMapSpec());
+      setFinishLineMap(engine.getFinishLineMapSpec());
       setMapLandmarks(engine.getMapLandmarks());
     }
   };
@@ -750,6 +766,7 @@ export default function App() {
           roadPath={roadPath}
           secondaryPaths={secondaryPaths}
           roundaboutMap={roundaboutMap}
+          finishLineMap={finishLineMap}
           mapLandmarks={mapLandmarks}
           cameraMode={cameraMode}
           timeOfDay={timeOfDay}
@@ -781,6 +798,7 @@ export default function App() {
           onFlipCustomModel={handleFlipCustomModel}
           onOrbitPreset={(preset) => engineRef.current?.setOrbitViewPreset(preset)}
           onZoomOrbit={(delta) => engineRef.current?.zoomOrbit(delta)}
+          onToggleExitCar={() => engineRef.current?.toggleExitCar()}
           onResetCar={handleResetToStart}
           onClearFines={() => engineRef.current?.clearFines()}
         />

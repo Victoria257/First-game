@@ -35,7 +35,8 @@ import {
 } from './vehicleModels';
 import { loadCustomGlbVehicle } from './glbCarLoader';
 import { getVehiclePhysicsSpec, type VehiclePhysicsSpec } from './vehicleSpec';
-import { buildWorld, type WorldEnvironment } from './worldBuilder';
+import { buildWorld, PRISON_CELL_CENTER, type WorldEnvironment } from './worldBuilder';
+import { animateHumanWalk, createHumanMesh, type HumanRig } from './characterAndPedestrians';
 
 interface TrafficAgent {
   id: number;
@@ -116,6 +117,7 @@ export class DrivingEngine {
   private textures!: RoadTextures;
   private world!: WorldEnvironment;
   private playerRig!: PlayerVehicleRig;
+  private playerHumanRig!: HumanRig;
   private initialTrackId: TrackId = 'city_highway';
   private trackRaceMode: TrackRaceMode = 'race_3';
   private carCustomization: CarCustomization = { ...DEFAULT_CAR_CUSTOMIZATION };
@@ -185,6 +187,17 @@ export class DrivingEngine {
   private transmission: TransmissionMode = 'auto';
   private cameraMode: CameraMode = 'cockpit';
   private timeOfDay: TimeOfDay = 'day';
+
+  // On-foot character & Prison state
+  private isOnFoot = false;
+  private charX = 0;
+  private charY = 0;
+  private charZ = 0;
+  private charHeading = 0;
+  private charWalkPhase = 0;
+  private isJailed = false;
+  private jailRemainingSec = 0;
+  private jailReason = '';
 
   // Active Aero, Safety & Doors
   private tcEnabled = true;
@@ -442,6 +455,14 @@ export class DrivingEngine {
 
     this.playerRig = createPlayerVehicle(this.carCustomization);
     this.scene.add(this.playerRig.root);
+    this.playerHumanRig = createHumanMesh({
+      shirtColor: 0x2563eb,
+      pantsColor: 0x1e293b,
+      hairColor: 0x231810,
+      hasCap: true,
+    });
+    this.playerHumanRig.root.visible = false;
+    this.scene.add(this.playerHumanRig.root);
     this.initVfxPools();
 
     this.spawnTraffic();
@@ -912,7 +933,105 @@ export class DrivingEngine {
     this.emitNotice(`Обрано трасу: ${this.road.trackLabel}`, 'good');
   }
 
+  public toggleExitCar(): void {
+    if (this.isJailed) {
+      this.emitNotice('Ви відбуваєте покарання в камері! Дочекайтесь завершення таймера.', 'warning');
+      return;
+    }
+    if (this.road.trackId === 'speed_circuit' && this.racePhase === 'countdown') {
+      return;
+    }
+    if (!this.isOnFoot) {
+      if (Math.abs(this.carSpeed) > 1.8) {
+        this.emitNotice('Зупиніть авто, щоб вийти!', 'warning');
+        return;
+      }
+      this.carSpeed = 0;
+      this.isOnFoot = true;
+      const rightX = Math.cos(this.carHeading);
+      const rightZ = -Math.sin(this.carHeading);
+      this.charX = this.carX - rightX * 1.55;
+      this.charY = this.carY;
+      this.charZ = this.carZ - rightZ * 1.55;
+      this.charHeading = this.carHeading;
+      this.charWalkPhase = 0;
+      this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+      this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+      this.playerHumanRig.root.visible = true;
+      animateHumanWalk(this.playerHumanRig, 0, 0);
+      this.emitNotice('Ви вийшли з авто (W/A/S/D — ходити, V — сісти в авто)', 'info');
+      this.snapCameraImmediate();
+    } else {
+      const dist = Math.hypot(this.charX - this.carX, this.charZ - this.carZ);
+      if (dist > 4.6 || Math.abs(this.charY - this.carY) > 2.2) {
+        this.emitNotice('Підійдіть ближче до свого авто, щоб сісти (V)', 'warning');
+        return;
+      }
+      this.isOnFoot = false;
+      this.playerHumanRig.root.visible = false;
+      this.emitNotice('Ви сіли за кермо авто', 'good');
+      this.snapCameraImmediate();
+    }
+    this.publishTelemetry(this.input.poll(0));
+  }
+
+  private enterPrison(reason: string, durationSec: number): void {
+    this.carSpeed = 0;
+    this.violationsCount++;
+    this.score = Math.max(0, this.score - 35);
+    this.addFine(
+      'ст. 286 ККУ',
+      'Наїзд на пішохода на переході (взяття під варту)',
+      17000,
+      'city',
+      Math.round(Math.abs(this.carSpeed) * 3.6),
+    );
+
+    this.isJailed = true;
+    this.jailRemainingSec = durationSec;
+    this.jailReason = reason;
+    this.isOnFoot = true;
+
+    const p = this.world.prisonCellPos;
+    this.charX = p.x;
+    this.charY = p.y;
+    this.charZ = p.z;
+    this.charHeading = 0; // Face toward iron bars (-Z)
+    this.charWalkPhase = 0;
+    this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+    this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+    this.playerHumanRig.root.visible = true;
+    animateHumanWalk(this.playerHumanRig, 0, 0);
+
+    this.impactShake = 1.0;
+    this.audio.playBump(1.0);
+    this.emitNotice('ЗБИТТЯ ПІШОХОДА! Вас посаджено в тюрму на 5 хвилин!', 'violation');
+    this.snapCameraImmediate();
+  }
+
+  private releaseFromPrison(): void {
+    this.isJailed = false;
+    this.jailRemainingSec = 0;
+    this.jailReason = '';
+    this.isOnFoot = false;
+    this.playerHumanRig.root.visible = false;
+    this.resetPlayerCar(false);
+    this.emitNotice('Термін ув\'язнення завершено — вас звільнено до авто!', 'good');
+  }
+
   public resetPlayerCar(archivePrevious = true): void {
+    if (this.isJailed && archivePrevious) {
+      this.emitNotice('Неможливо виїхати на старт під час відбування строку в тюрмі!', 'warning');
+      return;
+    }
+    this.isJailed = false;
+    this.jailRemainingSec = 0;
+    this.jailReason = '';
+    this.isOnFoot = false;
+    if (this.playerHumanRig) {
+      this.playerHumanRig.root.visible = false;
+    }
+
     if (archivePrevious) {
       this.archiveCurrentSession();
     }
@@ -1182,9 +1301,7 @@ export class DrivingEngine {
   public setTimeOfDay(tod: TimeOfDay): void {
     this.timeOfDay = tod;
     this.world.setTimeOfDay(tod);
-    if (tod === 'night' && !this.headlights) {
-      this.setHeadlights(true);
-    }
+    this.setHeadlights(tod === 'night' ? true : this.headlights);
   }
 
   public setTransmission(_mode: TransmissionMode): void {
@@ -1222,11 +1339,20 @@ export class DrivingEngine {
 
   public setHeadlights(on: boolean): void {
     this.headlights = on;
-    const intensity = on ? (this.timeOfDay === 'night' ? 9.5 : 3.2) : 0;
-    this.playerRig.headlightLeft.intensity = intensity;
-    this.playerRig.headlightRight.intensity = intensity;
-    this.playerRig.headlightLenses.emissiveIntensity = on ? 2.2 : 0.4;
-    this.playerRig.drlMat.emissiveIntensity = on || this.timeOfDay === 'night' ? 2.3 : 1.45;
+    const isNight = this.timeOfDay === 'night';
+    const isSunset = this.timeOfDay === 'sunset';
+    const mainIntensity = on ? (isNight ? 125 : isSunset ? 42 : 12) : 0;
+    const highBeamIntensity = on ? (isNight ? 190 : isSunset ? 55 : 14) : 0;
+    const nearFillIntensity = on ? (isNight ? 20 : isSunset ? 7 : 2) : 0;
+
+    this.playerRig.headlightLeft.intensity = mainIntensity;
+    this.playerRig.headlightRight.intensity = mainIntensity;
+    this.playerRig.headlightHighBeam.intensity = highBeamIntensity;
+    this.playerRig.headlightNearFill.intensity = nearFillIntensity;
+    this.playerRig.headlightBeamGroup.visible = on && (isNight || isSunset);
+    this.playerRig.headlightBeamMat.opacity = isNight ? 0.085 : 0.025;
+    this.playerRig.headlightLenses.emissiveIntensity = on ? (isNight ? 3.8 : 2.6) : 0.4;
+    this.playerRig.drlMat.emissiveIntensity = on || isNight ? 2.6 : 1.45;
   }
 
   public toggleLeftBlinker(): void {
@@ -1383,7 +1509,8 @@ export class DrivingEngine {
   private renderFrame(): void {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
-    const showMirrors = this.mirrorsEnabled && this.hudActive && !this.paused;
+    const showMirrors =
+      this.mirrorsEnabled && this.hudActive && !this.paused && !this.isOnFoot && !this.isJailed;
 
     if (showMirrors) {
       const fwdX = -Math.sin(this.carHeading);
@@ -1516,6 +1643,15 @@ export class DrivingEngine {
     const events = this.input.consumeEvents();
 
     if (!this.paused) {
+      this.world.updatePedestrians(dt);
+
+      if (this.isJailed) {
+        this.jailRemainingSec = Math.max(0, this.jailRemainingSec - dt);
+        if (this.jailRemainingSec <= 0) {
+          this.releaseFromPrison();
+        }
+      }
+
       if (events.toggleLeftBlinker) this.toggleLeftBlinker();
       if (events.toggleRightBlinker) this.toggleRightBlinker();
       if (events.toggleHeadlights) this.setHeadlights(!this.headlights);
@@ -1553,149 +1689,163 @@ export class DrivingEngine {
       if (events.toggleDoors) {
         this.toggleDoors();
       }
+      if (events.toggleExitCar) {
+        this.toggleExitCar();
+      }
       if (events.toggleMute) {
         this.onToggleMute?.();
       }
       if (events.resetCar) {
-        this.resetPlayerCar(true);
-        this.emitNotice(
-          this.road.trackId === 'speed_circuit'
-            ? 'Старт треку — табло штрафів очищено та збережено в історію'
-            : 'Авто на старті — штрафи очищено та збережено в історію',
-          'good',
-        );
-      }
-
-      // Automatic transmission with D (1..8) / R (0) selector
-      if (events.gearDown && this.gearIndex >= 1) {
-        if (this.carSpeed < 1.8) {
-          this.gearIndex = 0;
-          this.emitNotice('Увімкнено задній хід (R) — натисніть газ для руху назад', 'info');
+        if (this.isJailed) {
+          this.emitNotice('Неможливо повернутись на старт під час відбування строку в тюрмі!', 'warning');
         } else {
-          this.emitNotice('Зупиніться, щоб увімкнути задній хід (R)', 'warning');
-        }
-      } else if (events.gearUp && this.gearIndex === 0) {
-        if (this.carSpeed > -1.8) {
-          this.gearIndex = 1;
-          this.brakeReleasedSinceStop = false;
-          this.emitNotice('Увімкнено передній хід (D)', 'info');
-        } else {
-          this.emitNotice('Пригальмуйте перед перемиканням уперед (D)', 'warning');
+          this.resetPlayerCar(true);
+          this.emitNotice(
+            this.road.trackId === 'speed_circuit'
+              ? 'Старт треку — табло штрафів очищено та збережено в історію'
+              : 'Авто на старті — штрафи очищено та збережено в історію',
+            'good',
+          );
         }
       }
 
-      this.driveActiveSec += dt;
-
-      if (this.road.trackId === 'speed_circuit') {
-        if (this.racePhase === 'countdown') {
-          this.raceCountdownTimer -= dt;
-          const step = Math.ceil(Math.max(0, this.raceCountdownTimer));
-          if (step < this.raceLastBeep && step >= 1 && step <= 3) {
-            this.raceLastBeep = step;
-            this.audio.playCountdownBeep(false);
-          }
-          if (this.raceCountdownTimer <= 0) {
-            this.raceCountdownTimer = 0;
-            this.racePhase = 'racing';
-            this.raceGoBannerTimer = 1.25;
-            this.audio.playCountdownBeep(true);
-            this.emitNotice(
-              this.trackRaceMode === 'race_3'
-                ? 'СТАРТ! Гонка 3 спорткарів розпочалась!'
-                : 'СТАРТ! Відлік часу пішов!',
-              'good',
-            );
-          }
-        } else if (this.racePhase === 'racing' || this.racePhase === 'finished') {
-          this.raceElapsedSec += dt;
-          if (this.raceGoBannerTimer > 0) {
-            this.raceGoBannerTimer = Math.max(0, this.raceGoBannerTimer - dt);
-          }
-        }
-      }
-
-      this.updatePlayerPhysics(
-        dt,
-        inputState.steer,
-        inputState.throttle,
-        inputState.brake,
-        inputState.handbrake,
-      );
-
-      if (this.road.trackId === 'speed_circuit') {
-        const ds = this.road.signedDeltaS(this.prevRacePlayerS, this.currentS);
-        if (Math.abs(ds) < 120 && this.racePhase !== 'countdown') {
-          this.playerRaceMeters += ds;
-        }
-        this.prevRacePlayerS = this.currentS;
-
-        const raceTargetMeters = this.road.totalLength + 4.8;
-        if (
-          this.racePhase === 'racing' &&
-          !this.playerFinished &&
-          this.playerRaceMeters >= raceTargetMeters
-        ) {
-          this.playerFinished = true;
-          this.playerFinishTimeSec = this.raceElapsedSec;
-          this.finishedOrderCount++;
-          this.playerFinishPlace = Math.min(3, this.finishedOrderCount) as 1 | 2 | 3;
-          this.racePhase = 'finished';
-          this.audio.playFinishFanfare();
-
-          const m = Math.floor(this.playerFinishTimeSec / 60);
-          const s = (this.playerFinishTimeSec % 60).toFixed(2).padStart(5, '0');
-          const timeStr = `${String(m).padStart(2, '0')}:${s}`;
-
-          if (this.trackRaceMode === 'solo_time') {
-            const isBest =
-              this.bestSoloLapSec === null || this.playerFinishTimeSec < this.bestSoloLapSec;
-            if (isBest) {
-              this.bestSoloLapSec = this.playerFinishTimeSec;
-            }
-            this.emitNotice(
-              isBest
-                ? `Фініш! Новий рекорд кола: ${timeStr}`
-                : `Фініш! Час кола: ${timeStr}`,
-              'good',
-            );
+      if (!this.isOnFoot) {
+        // Automatic transmission with D (1..8) / R (0) selector
+        if (events.gearDown && this.gearIndex >= 1) {
+          if (this.carSpeed < 1.8) {
+            this.gearIndex = 0;
+            this.emitNotice('Увімкнено задній хід (R) — натисніть газ для руху назад', 'info');
           } else {
-            this.emitNotice(
-              `Фініш! Ваше місце: ${this.playerFinishPlace}-е · Час ${timeStr}`,
-              this.playerFinishPlace === 1 ? 'good' : 'info',
-            );
+            this.emitNotice('Зупиніться, щоб увімкнути задній хід (R)', 'warning');
+          }
+        } else if (events.gearUp && this.gearIndex === 0) {
+          if (this.carSpeed > -1.8) {
+            this.gearIndex = 1;
+            this.brakeReleasedSinceStop = false;
+            this.emitNotice('Увімкнено передній хід (D)', 'info');
+          } else {
+            this.emitNotice('Пригальмуйте перед перемиканням уперед (D)', 'warning');
           }
         }
+
+        this.driveActiveSec += dt;
+
+        if (this.road.trackId === 'speed_circuit') {
+          if (this.racePhase === 'countdown') {
+            this.raceCountdownTimer -= dt;
+            const step = Math.ceil(Math.max(0, this.raceCountdownTimer));
+            if (step < this.raceLastBeep && step >= 1 && step <= 3) {
+              this.raceLastBeep = step;
+              this.audio.playCountdownBeep(false);
+            }
+            if (this.raceCountdownTimer <= 0) {
+              this.raceCountdownTimer = 0;
+              this.racePhase = 'racing';
+              this.raceGoBannerTimer = 1.25;
+              this.audio.playCountdownBeep(true);
+              this.emitNotice(
+                this.trackRaceMode === 'race_3'
+                  ? 'СТАРТ! Гонка 3 спорткарів розпочалась!'
+                  : 'СТАРТ! Відлік часу пішов!',
+                'good',
+              );
+            }
+          } else if (this.racePhase === 'racing' || this.racePhase === 'finished') {
+            this.raceElapsedSec += dt;
+            if (this.raceGoBannerTimer > 0) {
+              this.raceGoBannerTimer = Math.max(0, this.raceGoBannerTimer - dt);
+            }
+          }
+        }
+
+        this.updatePlayerPhysics(
+          dt,
+          inputState.steer,
+          inputState.throttle,
+          inputState.brake,
+          inputState.handbrake,
+        );
+
+        if (this.road.trackId === 'speed_circuit') {
+          const ds = this.road.signedDeltaS(this.prevRacePlayerS, this.currentS);
+          if (Math.abs(ds) < 120 && this.racePhase !== 'countdown') {
+            this.playerRaceMeters += ds;
+          }
+          this.prevRacePlayerS = this.currentS;
+
+          const raceTargetMeters = this.road.totalLength + 4.8;
+          if (
+            this.racePhase === 'racing' &&
+            !this.playerFinished &&
+            this.playerRaceMeters >= raceTargetMeters
+          ) {
+            this.playerFinished = true;
+            this.playerFinishTimeSec = this.raceElapsedSec;
+            this.finishedOrderCount++;
+            this.playerFinishPlace = Math.min(3, this.finishedOrderCount) as 1 | 2 | 3;
+            this.racePhase = 'finished';
+            this.audio.playFinishFanfare();
+
+            const m = Math.floor(this.playerFinishTimeSec / 60);
+            const s = (this.playerFinishTimeSec % 60).toFixed(2).padStart(5, '0');
+            const timeStr = `${String(m).padStart(2, '0')}:${s}`;
+
+            if (this.trackRaceMode === 'solo_time') {
+              const isBest =
+                this.bestSoloLapSec === null || this.playerFinishTimeSec < this.bestSoloLapSec;
+              if (isBest) {
+                this.bestSoloLapSec = this.playerFinishTimeSec;
+              }
+              this.emitNotice(
+                isBest
+                  ? `Фініш! Новий рекорд кола: ${timeStr}`
+                  : `Фініш! Час кола: ${timeStr}`,
+                'good',
+              );
+            } else {
+              this.emitNotice(
+                `Фініш! Ваше місце: ${this.playerFinishPlace}-е · Час ${timeStr}`,
+                this.playerFinishPlace === 1 ? 'good' : 'info',
+              );
+            }
+          }
+        }
+
+        this.sessionTopSpeedKmh = Math.max(
+          this.sessionTopSpeedKmh,
+          Math.round(Math.abs(this.carSpeed) * 3.6),
+        );
+        this.updateVfxPools(dt);
+        this.updateBlinkers(dt);
+        this.evaluateDrivingRules(dt);
+        this.audio.update(
+          this.rpm,
+          inputState.throttle,
+          Math.abs(this.carSpeed) * 3.6,
+          inputState.horn,
+          this.driftSlipIntensity,
+          this.currentSpec.redlineRpm,
+        );
+
+        const speedKmhNow = Math.abs(this.carSpeed) * 3.6;
+        const onCurbShoulder =
+          Math.abs(this.currentD) > ROAD_HALF_WIDTH - 0.12 &&
+          Math.abs(this.currentD) < ROAD_HALF_WIDTH + 0.55;
+        this.input.updateForceFeedback(dt, {
+          speedKmh: speedKmhNow,
+          steerInput: this.visualSteer,
+          driftIntensity: this.driftSlipIntensity,
+          lateralLoad: THREE.MathUtils.clamp((this.carSpeed / 26) * this.visualSteer, -1, 1),
+          onRoughSurface: onCurbShoulder || this.impactShake > 0.08,
+          absActive: this.absEnabled && inputState.brake > 0.72 && speedKmhNow > 18,
+          paused: false,
+        });
+      } else {
+        this.updateCharacterPhysics(dt, inputState.steer, inputState.throttle, inputState.brake);
+        this.updateBlinkers(dt);
+        this.audio.update(this.currentSpec.idleRpm, 0, 0, false, 0, this.currentSpec.redlineRpm);
+        this.input.stopForceFeedback();
       }
-
-      this.sessionTopSpeedKmh = Math.max(
-        this.sessionTopSpeedKmh,
-        Math.round(Math.abs(this.carSpeed) * 3.6),
-      );
-      this.updateVfxPools(dt);
-      this.updateBlinkers(dt);
-      this.evaluateDrivingRules(dt);
-      this.audio.update(
-        this.rpm,
-        inputState.throttle,
-        Math.abs(this.carSpeed) * 3.6,
-        inputState.horn,
-        this.driftSlipIntensity,
-        this.currentSpec.redlineRpm,
-      );
-
-      const speedKmhNow = Math.abs(this.carSpeed) * 3.6;
-      const onCurbShoulder =
-        Math.abs(this.currentD) > ROAD_HALF_WIDTH - 0.12 &&
-        Math.abs(this.currentD) < ROAD_HALF_WIDTH + 0.55;
-      this.input.updateForceFeedback(dt, {
-        speedKmh: speedKmhNow,
-        steerInput: this.visualSteer,
-        driftIntensity: this.driftSlipIntensity,
-        lateralLoad: THREE.MathUtils.clamp((this.carSpeed / 26) * this.visualSteer, -1, 1),
-        onRoughSurface: onCurbShoulder || this.impactShake > 0.08,
-        absActive: this.absEnabled && inputState.brake > 0.72 && speedKmhNow > 18,
-        paused: false,
-      });
     } else {
       this.updateBlinkers(dt);
       this.input.stopForceFeedback();
@@ -1921,23 +2071,10 @@ export class DrivingEngine {
     }
     this.impactShake = Math.max(0, this.impactShake - dt * 2.4);
 
-    const steerStiffness = THREE.MathUtils.clamp(this.input.config.steerStiffness ?? 1.35, 0.6, 2.4);
-    const steerDamper = THREE.MathUtils.clamp(this.input.config.steerDamper ?? 0.45, 0, 1);
-    const wheelMaxDeg = THREE.MathUtils.clamp(this.input.config.steerMaxAngleDeg ?? 540, 270, 900);
-    const steerDampLambda = THREE.MathUtils.clamp(
-      11.5 - steerDamper * 4.2 - Math.max(0, steerStiffness - 1) * 1.6,
-      4.5,
-      13,
-    );
+    const steerDamper = THREE.MathUtils.clamp(this.input.config.steerDamper ?? 0.1, 0, 0.65);
+    const steerDampLambda = THREE.MathUtils.clamp(16 - steerDamper * 7, 9, 18);
     this.visualSteer = THREE.MathUtils.damp(this.visualSteer, steerInput, steerDampLambda, dt);
-    const degRatio = THREE.MathUtils.clamp((wheelMaxDeg - 270) / 630, 0, 1);
-    const highSpeedWeight = THREE.MathUtils.lerp(
-      1.0,
-      Math.max(0.58, 0.84 - degRatio * 0.14 - Math.max(0, steerStiffness - 1) * 0.07),
-      Math.min(1, speedKmh / 115),
-    );
-    const maxSteerAngle =
-      THREE.MathUtils.lerp(0.54, 0.21, Math.min(1, speedKmh / 145)) * highSpeedWeight;
+    const maxSteerAngle = THREE.MathUtils.lerp(0.54, 0.23, Math.min(1, speedKmh / 145));
     const frontWheelAngle = -this.visualSteer * maxSteerAngle + this.steerKickOffset * 0.22;
 
     // Drift & Traction Control physics (AWD 30/70 rear bias / RWD allows controlled oversteer when TC OFF)
@@ -2004,7 +2141,11 @@ export class DrivingEngine {
     const parkingZone = this.road.getParkingZoneAtS(sd.s);
     const drivableBounds = this.road.getDrivableBoundsAt(sd.s, sd.d);
 
-    // Guardrails / city sidewalk curbs / intersections / courtyard / dead-end bounds
+    const ugInfo = this.road.getUndergroundSurfaceAt(this.carX, this.carZ);
+    const inUndergroundRampOrHall =
+      ugInfo.inRamp || ugInfo.inBasement || (ugInfo.inZone && this.carY < -0.4);
+
+    // Guardrails / city sidewalk curbs / intersections / courtyard / dead-end / underground bounds
     if (this.road.trackId === 'speed_circuit' || sd.sample.zone === 'countryside') {
       const guardrailLimit =
         this.road.trackId === 'speed_circuit' ? ROAD_HALF_WIDTH + 0.35 : ROAD_HALF_WIDTH - 0.15;
@@ -2036,7 +2177,7 @@ export class DrivingEngine {
           this.carSpeed = 0;
         }
       }
-    } else {
+    } else if (!inUndergroundRampOrHall) {
       const secInfo = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
       const onSecondaryNetwork = secInfo.signedDist <= 2.35;
       const maxRight = drivableBounds ? drivableBounds.dMax : ROAD_HALF_WIDTH + 2.8;
@@ -2135,7 +2276,7 @@ export class DrivingEngine {
       }
     }
 
-    // Static obstacles (tight 3-circle vehicle spine + smooth sliding escape)
+    // Static obstacles (tight 3-circle vehicle spine + smooth sliding escape + elevation filter)
     const pHalfL = (this.playerRig.chassisLength || 4.44) * 0.5;
     const pHalfW = (this.playerRig.chassisWidth || 1.92) * 0.5;
     const pCircleR = Math.max(0.76, pHalfW * 0.86);
@@ -2143,6 +2284,8 @@ export class DrivingEngine {
     const spineOffsets = [-pSpineSpan, 0, pSpineSpan];
 
     for (const obs of this.world.obstacles) {
+      if (obs.minY !== undefined && this.carY + 1.55 < obs.minY) continue;
+      if (obs.maxY !== undefined && this.carY > obs.maxY) continue;
       if (obs.kind === 'circle') {
         const maxDist = obs.radius + pHalfL + 0.5;
         const cdx = this.carX - obs.x;
@@ -2307,9 +2450,11 @@ export class DrivingEngine {
       (parkingZone !== null && this.currentD > 0 && this.currentD <= parkingZone.dMax + 0.5) ||
       inSideCorridor ||
       onSecondaryForHeight;
-    const targetY = onRoadOrParking
-      ? (onSecondaryForHeight && this.currentD < -ROAD_HALF_WIDTH ? 0.1 : sd.sample.pos.y + 0.1)
-      : this.road.groundHeightAt(this.carX, this.carZ);
+    const targetY = ugInfo.inZone
+      ? ugInfo.y
+      : onRoadOrParking
+        ? (onSecondaryForHeight && this.currentD < -ROAD_HALF_WIDTH ? 0.1 : sd.sample.pos.y + 0.1)
+        : this.road.groundHeightAt(this.carX, this.carZ);
     this.carY = THREE.MathUtils.damp(this.carY, targetY, 18, dt);
 
     // Collisions with AI traffic (tight multi-circle spine matching real fender contours + smooth bypass)
@@ -2388,6 +2533,33 @@ export class DrivingEngine {
       }
     }
 
+    // Pedestrian collision check -> immediate arrest & 5-minute prison sentence!
+    if (!this.isJailed && !this.isOnFoot && Math.abs(this.carSpeed) > 1.2 && this.carY > -1.0) {
+      for (const ped of this.world.pedestrians) {
+        if (ped.hitCooldownSec > 0) continue;
+        const dxCenter = this.carX - ped.worldX;
+        const dzCenter = this.carZ - ped.worldZ;
+        if (dxCenter * dxCenter + dzCenter * dzCenter > (pHalfL + 1.1) * (pHalfL + 1.1)) continue;
+        let hit = false;
+        const hitR = pCircleR + 0.42;
+        for (const pOff of spineOffsets) {
+          const px = this.carX + fwdX * pOff;
+          const pz = this.carZ + fwdZ * pOff;
+          const pdx = px - ped.worldX;
+          const pdz = pz - ped.worldZ;
+          if (pdx * pdx + pdz * pdz < hitR * hitR) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) {
+          ped.hitCooldownSec = 6.0;
+          this.enterPrison('Збиття пішохода на пішохідному переході (ст. 286 ККУ)', 300);
+          return;
+        }
+      }
+    }
+
     // Visual wheel rotation & steering wheel spin (calipers steer with front pivots without spinning!)
     this.wheelSpinAngle += (this.carSpeed / wheelR) * dt;
     for (const w of this.playerRig.wheels) {
@@ -2418,14 +2590,16 @@ export class DrivingEngine {
     );
     this.bodyBounce = THREE.MathUtils.damp(this.bodyBounce, -downforceCompression, 10, dt);
 
-    const slopePitch = Math.asin(THREE.MathUtils.clamp(sd.sample.tangent.y, -0.25, 0.25));
     const facingDot = fwdX * sd.sample.tangent.x + fwdZ * sd.sample.tangent.z;
+    const slopePitch = ugInfo.inRamp
+      ? Math.atan(ugInfo.slopeZ) * fwdZ
+      : Math.asin(THREE.MathUtils.clamp(sd.sample.tangent.y, -0.25, 0.25)) * facingDot;
 
     this.playerRig.root.position.set(this.carX, this.carY, this.carZ);
     this.playerRig.root.rotation.set(0, this.carHeading, 0);
     this.playerRig.bodyGroup.position.y = this.bodyBounce;
     this.playerRig.bodyGroup.rotation.set(
-      this.bodyPitch + slopePitch * facingDot,
+      this.bodyPitch + slopePitch,
       this.driftSlipAngle,
       this.bodyRoll,
     );
@@ -3076,11 +3250,155 @@ export class DrivingEngine {
     return minD;
   }
 
+  private updateCharacterPhysics(
+    dt: number,
+    steerInput: number,
+    throttleInput: number,
+    brakeInput: number,
+  ): void {
+    this.charHeading -= steerInput * 2.55 * dt;
+    const moveAxis = throttleInput - brakeInput;
+    const walkSpeed = this.isJailed ? 2.5 : 4.2;
+    const speed = moveAxis * walkSpeed;
+
+    const fwdX = -Math.sin(this.charHeading);
+    const fwdZ = -Math.cos(this.charHeading);
+    this.charX += fwdX * speed * dt;
+    this.charZ += fwdZ * speed * dt;
+
+    const charR = 0.38;
+    for (const obs of this.world.obstacles) {
+      if (obs.minY !== undefined && this.charY + 1.65 < obs.minY) continue;
+      if (obs.maxY !== undefined && this.charY > obs.maxY) continue;
+      if (obs.kind === 'circle') {
+        const dx = this.charX - obs.x;
+        const dz = this.charZ - obs.z;
+        const minR = obs.radius + charR;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minR * minR) {
+          const d = Math.sqrt(dSq) || 0.01;
+          this.charX = obs.x + (dx / d) * minR;
+          this.charZ = obs.z + (dz / d) * minR;
+        }
+      } else {
+        const dx = this.charX - obs.x;
+        const dz = this.charZ - obs.z;
+        if (dx * dx + dz * dz > 1600) continue;
+        const lx = dx * obs.cos - dz * obs.sin;
+        const lz = dx * obs.sin + dz * obs.cos;
+        const clampedX = THREE.MathUtils.clamp(lx, -obs.halfW, obs.halfW);
+        const clampedZ = THREE.MathUtils.clamp(lz, -obs.halfD, obs.halfD);
+        const diffLx = lx - clampedX;
+        const diffLz = lz - clampedZ;
+        const dSq = diffLx * diffLx + diffLz * diffLz;
+        if (dSq < charR * charR) {
+          let sepLx = 0;
+          let sepLz = 0;
+          let push = 0;
+          if (dSq > 0.0001) {
+            const d = Math.sqrt(dSq);
+            sepLx = diffLx / d;
+            sepLz = diffLz / d;
+            push = charR - d + 0.02;
+          } else {
+            const penX = obs.halfW - Math.abs(lx);
+            const penZ = obs.halfD - Math.abs(lz);
+            if (penX < penZ) {
+              sepLx = Math.sign(lx) || 1;
+              push = penX + charR + 0.02;
+            } else {
+              sepLz = Math.sign(lz) || 1;
+              push = penZ + charR + 0.02;
+            }
+          }
+          this.charX += (sepLx * obs.cos + sepLz * obs.sin) * push;
+          this.charZ += (-sepLx * obs.sin + sepLz * obs.cos) * push;
+        }
+      }
+    }
+
+    if (this.isJailed) {
+      this.charY = this.world.prisonCellPos.y;
+    } else {
+      // Keep character outside parked car body
+      const carDx = this.charX - this.carX;
+      const carDz = this.charZ - this.carZ;
+      if (carDx * carDx + carDz * carDz < 1.35 * 1.35 && Math.abs(this.charY - this.carY) < 1.8) {
+        const d = Math.hypot(carDx, carDz) || 0.01;
+        this.charX = this.carX + (carDx / d) * 1.36;
+        this.charZ = this.carZ + (carDz / d) * 1.36;
+      }
+
+      const ug = this.road.getUndergroundSurfaceAt(this.charX, this.charZ);
+      let targetY = 0.12;
+      if (ug.inZone) {
+        targetY = ug.y;
+      } else {
+        const sd = this.road.worldToTrackSD(this.charX, this.charZ);
+        const onSec = this.road.isNearSecondaryRoad(this.charX, this.charZ, 3.2);
+        if (Math.abs(sd.d) <= ROAD_HALF_WIDTH + 3.2 || onSec) {
+          targetY = sd.sample.pos.y + 0.12;
+        } else {
+          targetY = Math.max(-0.1, this.road.groundHeightAt(this.charX, this.charZ));
+        }
+      }
+      this.charY = THREE.MathUtils.damp(this.charY, targetY, 18, dt);
+    }
+
+    if (Math.abs(moveAxis) > 0.05) {
+      this.charWalkPhase += dt * Math.abs(speed) * 3.4;
+    }
+    animateHumanWalk(this.playerHumanRig, this.charWalkPhase, Math.abs(moveAxis));
+    this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+    this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+  }
+
   private snapCameraImmediate(): void {
     this.updateCamera(10, 0);
   }
 
   private updateCamera(dt: number, steerInput: number): void {
+    if (this.isJailed) {
+      const fwdX = -Math.sin(this.charHeading);
+      const fwdZ = -Math.cos(this.charHeading);
+      const cx = PRISON_CELL_CENTER.x;
+      const cz = PRISON_CELL_CENTER.z;
+      const camX = THREE.MathUtils.clamp(this.charX - fwdX * 2.1, cx - 2.75, cx + 2.75);
+      const camZ = THREE.MathUtils.clamp(this.charZ - fwdZ * 2.1, cz - 2.75, cz + 2.75);
+      _camPosTarget.set(camX, this.charY + 1.95, camZ);
+      _camLookTarget.set(this.charX + fwdX * 1.4, this.charY + 1.25, this.charZ + fwdZ * 1.4);
+      const dampLambda = dt > 1 ? 100 : 10;
+      this.camera.position.lerp(_camPosTarget, Math.min(1, dt * dampLambda));
+      this.camera.lookAt(_camLookTarget);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 64, 6, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (this.isOnFoot) {
+      const fwdX = -Math.sin(this.charHeading);
+      const fwdZ = -Math.cos(this.charHeading);
+      const ugChar = this.road.getUndergroundSurfaceAt(this.charX, this.charZ);
+      if (this.cameraMode === 'topdown') {
+        _camPosTarget.set(this.charX, this.charY + 20, this.charZ - 2.5);
+        _camLookTarget.set(this.charX, this.charY + 0.8, this.charZ);
+      } else {
+        const rawCamY = this.charY + 1.95;
+        const clampedCamY =
+          ugChar.inBasement || this.charY < -0.5 ? Math.min(rawCamY, -0.78) : rawCamY;
+        _camPosTarget.set(this.charX - fwdX * 3.4, clampedCamY, this.charZ - fwdZ * 3.4);
+        _camLookTarget.set(this.charX + fwdX * 4.5, this.charY + 1.28, this.charZ + fwdZ * 4.5);
+      }
+      const dampLambda = dt > 1 ? 100 : 11;
+      this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _camPosTarget.x, dampLambda, dt);
+      this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _camPosTarget.y, dampLambda, dt);
+      this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _camPosTarget.z, dampLambda, dt);
+      this.camera.lookAt(_camLookTarget);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 62, 6, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
     const fwdX = -Math.sin(this.carHeading);
     const fwdZ = -Math.cos(this.carHeading);
     const rightX = Math.cos(this.carHeading);
@@ -3096,6 +3414,8 @@ export class DrivingEngine {
     const eyeY = this.playerRig.cockpitEyeY ?? 1.18;
     const eyeFwdZ = this.playerRig.cockpitFwdZ ?? -0.05;
     const driverXOffset = this.carCustomization.model === 'bus' ? 0.52 : 0.36;
+    const ugCam = this.road.getUndergroundSurfaceAt(this.carX, this.carZ);
+    const inUndergroundCeilingZone = ugCam.inBasement || this.carY < -0.6;
 
     if (this.cameraMode === 'cockpit') {
       this.camYawOffset = THREE.MathUtils.damp(this.camYawOffset, -steerInput * 0.11, 7, dt);
@@ -3152,7 +3472,7 @@ export class DrivingEngine {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
     } else if (this.cameraMode === 'topdown') {
-      const heightOffset = 24 + Math.min(8, (speedKmh / 140) * 8);
+      const heightOffset = inUndergroundCeilingZone ? 3.2 : 24 + Math.min(8, (speedKmh / 140) * 8);
       _camPosTarget.set(
         this.carX - fwdX * 4.5 + joltX * 2,
         this.carY + heightOffset + joltY * 2,
@@ -3181,10 +3501,11 @@ export class DrivingEngine {
       const dirX = rightX * Math.sin(this.orbitYaw) + fwdX * Math.cos(this.orbitYaw);
       const dirZ = rightZ * Math.sin(this.orbitYaw) + fwdZ * Math.cos(this.orbitYaw);
       const centerY = this.carCustomization.model === 'bus' ? 1.25 : 0.72;
+      const rawOrbitY = this.carY + centerY + vertDist + joltY;
 
       _camPosTarget.set(
         this.carX + dirX * horizDist + joltX,
-        this.carY + centerY + vertDist + joltY,
+        inUndergroundCeilingZone ? Math.min(rawOrbitY, -0.78) : rawOrbitY,
         this.carZ + dirZ * horizDist,
       );
       _camLookTarget.set(this.carX, this.carY + centerY, this.carZ);
@@ -3200,9 +3521,10 @@ export class DrivingEngine {
       const lenBonus = Math.max(0, (this.playerRig.chassisLength || 4.44) - 4.5) * 0.65;
       const chaseDist = 5.9 + lenBonus + Math.min(1.2, (speedKmh / 140) * 1.2);
       const chaseHeight = 2.35 + (this.carCustomization.model === 'bus' ? 1.15 : 0);
+      const rawChaseY = this.carY + chaseHeight + joltY * 1.5;
       _camPosTarget.set(
         this.carX - fwdX * chaseDist + joltX * 1.5,
-        this.carY + chaseHeight + joltY * 1.5,
+        inUndergroundCeilingZone ? Math.min(rawChaseY, -0.78) : rawChaseY,
         this.carZ - fwdZ * chaseDist,
       );
       _camLookTarget.set(
@@ -3224,13 +3546,16 @@ export class DrivingEngine {
 
   private syncSunShadowToPlayer(): void {
     if (this.isSoftwareGl) return;
-    _sunTargetPos.set(this.carX, this.carY, this.carZ);
+    const focusX = this.isOnFoot ? this.charX : this.carX;
+    const focusY = this.isOnFoot ? this.charY : this.carY;
+    const focusZ = this.isOnFoot ? this.charZ : this.carZ;
+    _sunTargetPos.set(focusX, focusY, focusZ);
     this.world.sunLight.target.position.copy(_sunTargetPos);
     const offset = this.timeOfDay === 'sunset' ? [-180, 65, 80] : [130, 190, 110];
     this.world.sunLight.position.set(
-      this.carX + offset[0],
-      this.carY + offset[1],
-      this.carZ + offset[2],
+      focusX + offset[0],
+      focusY + offset[1],
+      focusZ + offset[2],
     );
   }
 
@@ -3314,8 +3639,21 @@ export class DrivingEngine {
           ? 0
           : -1;
 
+    const activeX = this.isOnFoot ? this.charX : this.carX;
+    const activeZ = this.isOnFoot ? this.charZ : this.carZ;
+    const ugNow = this.road.getUndergroundSurfaceAt(activeX, activeZ);
+    const inUndergroundParking =
+      !this.isJailed && (ugNow.inBasement || ugNow.inRamp || (this.isOnFoot ? this.charY : this.carY) < -0.45);
+    const canEnterCar =
+      this.isOnFoot &&
+      !this.isJailed &&
+      Math.hypot(this.charX - this.carX, this.charZ - this.carZ) <= 4.6 &&
+      Math.abs(this.charY - this.carY) < 2.2;
+
     let laneStatus: DrivingTelemetry['laneStatus'] = 'ok';
-    if (this.road.trackId === 'city_highway') {
+    if (inUndergroundParking) {
+      laneStatus = 'underground';
+    } else if (this.road.trackId === 'city_highway') {
       const secNow = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
       if (this.currentD < -(ROAD_HALF_WIDTH - 0.5) && secNow.signedDist <= 2.5) {
         laneStatus = secNow.inRoundabout ? 'roundabout' : 'secondary';
@@ -3343,8 +3681,8 @@ export class DrivingEngine {
       bestSoloLapSec: this.bestSoloLapSec,
       playerFinishPlace: this.playerFinishPlace,
       standings,
-      speedKmh: Math.round(Math.abs(this.carSpeed) * 3.6),
-      rpm: Math.round(this.rpm),
+      speedKmh: this.isOnFoot ? 0 : Math.round(Math.abs(this.carSpeed) * 3.6),
+      rpm: this.isOnFoot ? 0 : Math.round(this.rpm),
       maxRpm: this.currentSpec.redlineRpm,
       gear: this.gearIndex === 0 ? 'R' : `D${this.gearIndex}`,
       steerAngle: this.visualSteer,
@@ -3378,9 +3716,18 @@ export class DrivingEngine {
       totalFinesUah: this.totalFinesUah,
       fines: this.fines,
       lastImpactAt: this.lastImpactAt,
-      playerX: this.carX,
-      playerZ: this.carZ,
-      playerHeading: this.carHeading,
+      playerX: activeX,
+      playerZ: activeZ,
+      playerHeading: this.isOnFoot ? this.charHeading : this.carHeading,
+      carX: this.carX,
+      carZ: this.carZ,
+      carHeading: this.carHeading,
+      isOnFoot: this.isOnFoot,
+      canEnterCar,
+      inUndergroundParking,
+      isJailed: this.isJailed,
+      jailRemainingSec: Math.ceil(this.jailRemainingSec),
+      jailReason: this.jailReason,
       laneOffsetMeters: this.currentD,
       laneStatus,
       nearestTrafficDist: Math.round(this.getNearestTrafficAhead()),
@@ -3393,6 +3740,10 @@ export class DrivingEngine {
         state: tl.state,
       })),
     });
+  }
+
+  public getFinishLineMapSpec(): { x: number; z: number; heading: number } | null {
+    return this.road.getStartFinishLine();
   }
 
   public getRoadPathPoints(): { x: number; z: number; zone: 'city' | 'countryside' }[] {

@@ -3,6 +3,11 @@ import type { TimeOfDay } from '../types/sim';
 import { RoadNetwork, ROAD_HALF_WIDTH } from './roadSystem';
 import type { RoadTextures } from './textures';
 import { createTrafficVehicle, type TrafficVehicleKind } from './vehicleModels';
+import {
+  createCityPedestrians,
+  updatePedestrians,
+  type PedestrianInstance,
+} from './characterAndPedestrians';
 
 function createSkyReflectionEnv(
   renderer: THREE.WebGLRenderer,
@@ -86,8 +91,18 @@ export interface TrafficLightVisual {
   greenMat: THREE.MeshStandardMaterial;
 }
 
+export const PRISON_CELL_CENTER = { x: 640, y: 0, z: 640 };
+
 export type WorldObstacle =
-  | { kind: 'circle'; x: number; z: number; radius: number; label: string }
+  | {
+      kind: 'circle';
+      x: number;
+      z: number;
+      radius: number;
+      label: string;
+      minY?: number;
+      maxY?: number;
+    }
   | {
       kind: 'box';
       x: number;
@@ -97,11 +112,15 @@ export type WorldObstacle =
       cos: number;
       sin: number;
       label: string;
+      minY?: number;
+      maxY?: number;
     };
 
 export interface WorldEnvironment {
   trafficLightVisuals: TrafficLightVisual[];
   obstacles: WorldObstacle[];
+  pedestrians: PedestrianInstance[];
+  prisonCellPos: THREE.Vector3;
   sunLight: THREE.DirectionalLight;
   hemiLight: THREE.HemisphereLight;
   lampBulbsMat: THREE.MeshStandardMaterial;
@@ -109,6 +128,7 @@ export interface WorldEnvironment {
   setTimeOfDay: (tod: TimeOfDay) => void;
   updateTrafficLightMeshes: () => void;
   updateRailwayMeshes: () => void;
+  updatePedestrians: (dt: number) => void;
   dispose: () => void;
 }
 
@@ -310,9 +330,15 @@ function buildSidewalks(road: RoadNetwork, textures: RoadTextures): THREE.Mesh {
         continue;
       }
 
-      // Leave sidewalk open at parking zones / garage / courtyard / dead-end on right side
+      // Leave sidewalk open at parking zones / underground ramp / courtyard / dead-end on right side
       if (sideSign === 1 && road.getParkingZoneAtS(road.samples[i].s) !== null) {
         continue;
+      }
+      if (sideSign === 1 && road.undergroundParking) {
+        const ug = road.undergroundParking;
+        if (Math.abs(road.signedDeltaS(road.samples[i].s, ug.centerS)) < 6.0) {
+          continue;
+        }
       }
       if (sideSign === 1) {
         const sc = road.getSideCorridorAtS(road.samples[i].s);
@@ -650,6 +676,8 @@ function addOrientedBoxObstacle(
   halfW: number,
   halfD: number,
   label: string,
+  minY?: number,
+  maxY?: number,
 ): void {
   const cos = Math.cos(rotY);
   const sin = Math.sin(rotY);
@@ -664,6 +692,8 @@ function addOrientedBoxObstacle(
     cos,
     sin,
     label,
+    minY,
+    maxY,
   });
 }
 
@@ -1172,6 +1202,462 @@ function buildShoppingMallAndParking(
     mallD * 0.5 + 0.5,
     'будівля ТРЦ «АВТОМОЛ»',
   );
+}
+
+function createGaragePortalSignTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = '#38bdf8';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(4, 4, 504, 120);
+
+  ctx.fillStyle = '#2563eb';
+  ctx.fillRect(16, 20, 88, 88);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 56px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('P', 60, 66);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 28px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('ПІДЗЕМНИЙ ПАРКІНГ -1', 124, 46);
+  ctx.fillStyle = '#facc15';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.fillText('ЖК «ПАРКОВИЙ» · МАКС. H 2.8 м  ↓', 124, 88);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.localWorldTex = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildUndergroundParkingAndBuilding(
+  parent: THREE.Object3D,
+  road: RoadNetwork,
+  textures: RoadTextures,
+  obstacles: WorldObstacle[],
+): void {
+  const ug = road.undergroundParking;
+  if (!ug) return;
+
+  const group = new THREE.Group();
+  parent.add(group);
+
+  const centerX = (ug.xMin + ug.xMax) * 0.5; // 54
+  const hallW = ug.xMax - ug.xMin; // 32
+  const hallD = ug.hallZEnd - ug.rampZEnd; // 34
+  const hallCenterZ = (ug.rampZEnd + ug.hallZEnd) * 0.5; // 271
+  const rampW = ug.rampXMax - ug.rampXMin; // 11.4
+  const rampLenZ = ug.rampZEnd - ug.rampZStart; // 21
+  const rampDrop = ug.surfaceY - ug.floorY; // 4.18
+
+  const concreteMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.88 });
+  const darkConcreteMat = new THREE.MeshStandardMaterial({ color: 0x3f4550, roughness: 0.85 });
+  const epoxyFloorMat = new THREE.MeshStandardMaterial({
+    color: 0x2f3540,
+    roughness: 0.48,
+    metalness: 0.08,
+  });
+  const hazardYellowMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.5 });
+  const whiteLineMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.6,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+  const ceilingLightMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    emissive: 0xfffbeb,
+    emissiveIntensity: 1.9,
+  });
+  const plazaMat = new THREE.MeshStandardMaterial({ map: textures.sidewalk, roughness: 0.9 });
+
+  // 1. Entry throat connecting street edge (z=228.4) to ramp start (z=233.0)
+  const throat = new THREE.Mesh(
+    new THREE.BoxGeometry(rampW, 0.16, ug.rampZStart - ug.throatZStart + 0.6),
+    darkConcreteMat,
+  );
+  throat.position.set(centerX, ug.surfaceY - 0.08, (ug.throatZStart + ug.rampZStart) * 0.5);
+  throat.receiveShadow = true;
+  group.add(throat);
+
+  // 2. Smoothly sloped descending ramp slab (z=233 -> 254, y=0.08 -> -4.10)
+  const rampHypot = Math.hypot(rampLenZ, rampDrop);
+  const rampPitch = Math.atan2(rampDrop, rampLenZ);
+  const rampSlab = new THREE.Mesh(new THREE.BoxGeometry(rampW, 0.36, rampHypot + 0.25), darkConcreteMat);
+  rampSlab.position.set(
+    centerX,
+    (ug.surfaceY + ug.floorY) * 0.5 - 0.18 * Math.cos(rampPitch),
+    (ug.rampZStart + ug.rampZEnd) * 0.5 - 0.18 * Math.sin(rampPitch),
+  );
+  rampSlab.rotation.x = rampPitch;
+  rampSlab.receiveShadow = true;
+  group.add(rampSlab);
+
+  // Ramp side grip stripes
+  for (const sx of [ug.rampXMin + 0.35, ug.rampXMax - 0.35]) {
+    const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.02, rampHypot), hazardYellowMat);
+    stripe.position.set(
+      sx,
+      (ug.surfaceY + ug.floorY) * 0.5 + 0.015,
+      (ug.rampZStart + ug.rampZEnd) * 0.5,
+    );
+    stripe.rotation.x = rampPitch;
+    group.add(stripe);
+  }
+
+  // Ramp retaining concrete side walls + safety parapets
+  const rampWallH = ug.surfaceY - ug.floorY + 1.1;
+  const rampWallCenterY = (ug.floorY + ug.surfaceY + 1.1) * 0.5;
+  for (const wallX of [ug.rampXMin - 0.25, ug.rampXMax + 0.25]) {
+    const rWall = new THREE.Mesh(
+      new THREE.BoxGeometry(0.5, rampWallH, rampLenZ + 1.2),
+      concreteMat,
+    );
+    rWall.position.set(wallX, rampWallCenterY, (ug.rampZStart + ug.rampZEnd) * 0.5);
+    rWall.castShadow = true;
+    rWall.receiveShadow = true;
+    group.add(rWall);
+
+    const coping = new THREE.Mesh(
+      new THREE.BoxGeometry(0.56, 0.12, rampLenZ + 1.2),
+      hazardYellowMat,
+    );
+    coping.position.set(wallX, ug.surfaceY + 1.12, (ug.rampZStart + ug.rampZEnd) * 0.5);
+    group.add(coping);
+
+    obstacles.push({
+      kind: 'box',
+      x: wallX,
+      z: (ug.rampZStart + ug.rampZEnd) * 0.5,
+      halfW: 0.4,
+      halfD: rampLenZ * 0.5 + 0.6,
+      cos: 1,
+      sin: 0,
+      label: 'стіна спуску у паркінг',
+      minY: ug.floorY - 0.8,
+      maxY: 2.2,
+    });
+  }
+
+  // 3. Overhead Portal Sign Arch at top of ramp (z=233.2)
+  const portalMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.5, metalness: 0.4 });
+  for (const px of [ug.rampXMin - 0.25, ug.rampXMax + 0.25]) {
+    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.45, 3.3, 0.45), portalMat);
+    pillar.position.set(px, 1.65, ug.rampZStart + 0.2);
+    group.add(pillar);
+  }
+  const portalBeam = new THREE.Mesh(new THREE.BoxGeometry(rampW + 1.0, 0.95, 0.48), portalMat);
+  portalBeam.position.set(centerX, 3.1, ug.rampZStart + 0.2);
+  group.add(portalBeam);
+
+  const portalSign = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.2, 1.75),
+    new THREE.MeshBasicMaterial({ map: createGaragePortalSignTexture() }),
+  );
+  portalSign.rotation.y = Math.PI;
+  portalSign.position.set(centerX, 3.1, ug.rampZStart - 0.06);
+  group.add(portalSign);
+
+  // 4. Underground Basement Hall (x=38..70, z=254..288, floor y=-4.10, ceiling y=-0.38)
+  const floorSlab = new THREE.Mesh(new THREE.BoxGeometry(hallW + 0.8, 0.3, hallD + 0.8), epoxyFloorMat);
+  floorSlab.position.set(centerX, ug.floorY - 0.15, hallCenterZ);
+  floorSlab.receiveShadow = true;
+  group.add(floorSlab);
+
+  const clearH = ug.ceilingY - ug.floorY; // 3.72m
+  const wallCenterY = ug.floorY + clearH * 0.5;
+
+  // Perimeter underground walls + colliders
+  const westWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, clearH + 0.5, hallD + 0.6), concreteMat);
+  westWall.position.set(ug.xMin - 0.3, wallCenterY, hallCenterZ);
+  const eastWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, clearH + 0.5, hallD + 0.6), concreteMat);
+  eastWall.position.set(ug.xMax + 0.3, wallCenterY, hallCenterZ);
+  const southWall = new THREE.Mesh(new THREE.BoxGeometry(hallW + 1.2, clearH + 0.5, 0.6), concreteMat);
+  southWall.position.set(centerX, wallCenterY, ug.hallZEnd + 0.3);
+  group.add(westWall, eastWall, southWall);
+
+  // Front underground walls flanking the ramp mouth (x=38..48.3 and x=59.7..70)
+  const leftFrontW = ug.rampXMin - ug.xMin;
+  const rightFrontW = ug.xMax - ug.rampXMax;
+  const frontWallL = new THREE.Mesh(new THREE.BoxGeometry(leftFrontW + 0.4, clearH + 0.5, 0.6), concreteMat);
+  frontWallL.position.set(ug.xMin + leftFrontW * 0.5 - 0.1, wallCenterY, ug.rampZEnd);
+  const frontWallR = new THREE.Mesh(new THREE.BoxGeometry(rightFrontW + 0.4, clearH + 0.5, 0.6), concreteMat);
+  frontWallR.position.set(ug.rampXMax + rightFrontW * 0.5 + 0.1, wallCenterY, ug.rampZEnd);
+  group.add(frontWallL, frontWallR);
+
+  const ugMinY = ug.floorY - 0.8;
+  const ugMaxY = ug.ceilingY + 0.2;
+  obstacles.push(
+    { kind: 'box', x: ug.xMin - 0.3, z: hallCenterZ, halfW: 0.45, halfD: hallD * 0.5 + 0.4, cos: 1, sin: 0, label: 'стіна підземного паркінгу', minY: ugMinY, maxY: ugMaxY },
+    { kind: 'box', x: ug.xMax + 0.3, z: hallCenterZ, halfW: 0.45, halfD: hallD * 0.5 + 0.4, cos: 1, sin: 0, label: 'стіна підземного паркінгу', minY: ugMinY, maxY: ugMaxY },
+    { kind: 'box', x: centerX, z: ug.hallZEnd + 0.3, halfW: hallW * 0.5 + 0.5, halfD: 0.45, cos: 1, sin: 0, label: 'стіна підземного паркінгу', minY: ugMinY, maxY: ugMaxY },
+    { kind: 'box', x: ug.xMin + leftFrontW * 0.5, z: ug.rampZEnd, halfW: leftFrontW * 0.5 + 0.2, halfD: 0.45, cos: 1, sin: 0, label: 'стіна підземного паркінгу', minY: ugMinY, maxY: ugMaxY },
+    { kind: 'box', x: ug.rampXMax + rightFrontW * 0.5, z: ug.rampZEnd, halfW: rightFrontW * 0.5 + 0.2, halfD: 0.45, cos: 1, sin: 0, label: 'стіна підземного паркінгу', minY: ugMinY, maxY: ugMaxY },
+  );
+
+  // Structural Concrete Support Pillars (4 pillars supporting the multi-story apartment building above)
+  const pillarCoords = [
+    { x: 47.4, z: 263.5 },
+    { x: 60.6, z: 263.5 },
+    { x: 47.4, z: 277.5 },
+    { x: 60.6, z: 277.5 },
+  ];
+  for (const pc of pillarCoords) {
+    const col = new THREE.Mesh(new THREE.BoxGeometry(0.85, clearH, 0.85), concreteMat);
+    col.position.set(pc.x, wallCenterY, pc.z);
+    group.add(col);
+    const band = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.5, 0.9), hazardYellowMat);
+    band.position.set(pc.x, ug.floorY + 0.95, pc.z);
+    group.add(band);
+
+    obstacles.push({
+      kind: 'box',
+      x: pc.x,
+      z: pc.z,
+      halfW: 0.55,
+      halfD: 0.55,
+      cos: 1,
+      sin: 0,
+      label: 'колона паркінгу',
+      minY: ugMinY,
+      maxY: ugMaxY,
+    });
+  }
+
+  // Painted underground parking stalls + yellow wheel stops + 2 parked cars
+  const bayWidth = 2.9;
+  const bayDepth = 5.4;
+  for (const sideCfg of [
+    { x: ug.xMin + bayDepth * 0.5 + 0.4, stopX: ug.xMin + 1.15, dir: 1 },
+    { x: ug.xMax - bayDepth * 0.5 - 0.4, stopX: ug.xMax - 1.15, dir: -1 },
+  ]) {
+    for (let s = 0; s <= 5; s++) {
+      const zLine = 259.5 + s * bayWidth;
+      const line = new THREE.Mesh(new THREE.PlaneGeometry(bayDepth, 0.12), whiteLineMat);
+      line.rotation.x = -Math.PI / 2;
+      line.position.set(sideCfg.x, ug.floorY + 0.015, zLine);
+      group.add(line);
+      if (s < 5) {
+        const stop = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 1.85), hazardYellowMat);
+        stop.position.set(sideCfg.stopX, ug.floorY + 0.045, zLine + bayWidth * 0.5);
+        group.add(stop);
+      }
+    }
+  }
+  for (let b = 0; b <= 4; b++) {
+    const xLine = 46.5 + b * 3.2;
+    const line = new THREE.Mesh(new THREE.PlaneGeometry(0.12, 5.4), whiteLineMat);
+    line.rotation.x = -Math.PI / 2;
+    line.position.set(xLine, ug.floorY + 0.015, ug.hallZEnd - 2.9);
+    group.add(line);
+  }
+
+  // Two static parked cars underground
+  for (const pc of [
+    { kind: 'sedan' as TrafficVehicleKind, color: 0, x: ug.xMin + 3.1, z: 259.5 + bayWidth * 1.5, rotY: Math.PI / 2 },
+    { kind: 'suv' as TrafficVehicleKind, color: 3, x: ug.xMax - 3.1, z: 259.5 + bayWidth * 3.5, rotY: -Math.PI / 2 },
+  ]) {
+    const rig = createTrafficVehicle(pc.kind, pc.color);
+    rig.root.position.set(pc.x, ug.floorY + 0.01, pc.z);
+    rig.root.rotation.y = pc.rotY;
+    group.add(rig.root);
+    obstacles.push({
+      kind: 'box',
+      x: pc.x,
+      z: pc.z,
+      halfW: rig.length * 0.5 + 0.14,
+      halfD: rig.width * 0.5 + 0.1,
+      cos: 1,
+      sin: 0,
+      label: 'припарковане авто у підземному паркінгу',
+      minY: ugMinY,
+      maxY: ugMaxY,
+    });
+  }
+
+  // Concrete Ceiling Slab (separates underground hall from building above) + Overhead LEDs
+  const ceilingSlab = new THREE.Mesh(new THREE.BoxGeometry(hallW + 1.4, 0.44, hallD + 1.2), concreteMat);
+  ceilingSlab.position.set(centerX, ug.ceilingY + 0.22, hallCenterZ);
+  ceilingSlab.receiveShadow = true;
+  group.add(ceilingSlab);
+
+  for (const lz of [261, 271, 281]) {
+    for (const lx of [46, 54, 62]) {
+      const strip = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.06, 0.28), ceilingLightMat);
+      strip.position.set(lx, ug.ceilingY - 0.03, lz);
+      group.add(strip);
+    }
+  }
+  const ugLight1 = new THREE.PointLight(0xfffbeb, 2.5, 34, 1.3);
+  ugLight1.position.set(centerX, ug.ceilingY - 0.4, 263);
+  const ugLight2 = new THREE.PointLight(0xfffbeb, 2.5, 34, 1.3);
+  ugLight2.position.set(centerX, ug.ceilingY - 0.4, 279);
+  group.add(ugLight1, ugLight2);
+
+  // 5. Surface Plaza Decks flanking the ramp pit (covering terrain pit edges cleanly)
+  const deckLeftW = ug.rampXMin - 35.0; // 13.3m
+  const deckRightW = 73.0 - ug.rampXMax; // 13.3m
+  const deckL = new THREE.Mesh(new THREE.BoxGeometry(deckLeftW, 0.14, 62.0), plazaMat);
+  deckL.position.set(35.0 + deckLeftW * 0.5 - 0.15, 0.02, 259.5);
+  deckL.receiveShadow = true;
+  const deckR = new THREE.Mesh(new THREE.BoxGeometry(deckRightW, 0.14, 62.0), plazaMat);
+  deckR.position.set(ug.rampXMax + deckRightW * 0.5 + 0.15, 0.02, 259.5);
+  deckR.receiveShadow = true;
+  group.add(deckL, deckR);
+
+  // 6. Multi-Story Residential Apartment Building DIRECTLY ABOVE the Underground Parking!
+  const bldgW = 28.5;
+  const bldgD = 25.0;
+  const bldgH = 22.0;
+  const bldg = createBuilding(bldgW, bldgD, bldgH, textures.buildingFacades[1]);
+  bldg.position.set(centerX, 0.05, 271.5);
+  bldg.rotation.y = Math.PI;
+  group.add(bldg);
+
+  // Surface-only collider so underground cars pass underneath cleanly!
+  obstacles.push({
+    kind: 'box',
+    x: centerX,
+    z: 271.5,
+    halfW: bldgW * 0.5 + 0.35,
+    halfD: bldgD * 0.5 + 0.35,
+    cos: 1,
+    sin: 0,
+    label: 'житловий будинок над паркінгом',
+    minY: -0.2,
+    maxY: 26,
+  });
+}
+
+function createPrisonPlaqueTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#18181b';
+  ctx.fillRect(0, 0, 512, 128);
+  ctx.strokeStyle = '#ef4444';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(6, 6, 500, 116);
+  ctx.fillStyle = '#fca5a5';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('КАМЕРА №1 · ТЮРМА', 256, 52);
+  ctx.fillStyle = '#e5e7eb';
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText('ПОРУШЕННЯ ПДР · СТ. 286 ККУ', 256, 94);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData.localWorldTex = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function buildPrisonCell(parent: THREE.Object3D, obstacles: WorldObstacle[]): THREE.Vector3 {
+  const cx = PRISON_CELL_CENTER.x;
+  const cy = PRISON_CELL_CENTER.y;
+  const cz = PRISON_CELL_CENTER.z;
+  const halfSpan = 3.3; // 6.6m x 6.6m cell
+  const wallH = 3.6;
+
+  const group = new THREE.Group();
+  group.position.set(cx, cy, cz);
+  parent.add(group);
+
+  const floorMat = new THREE.MeshStandardMaterial({ color: 0x333942, roughness: 0.85 });
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x6b7280, roughness: 0.92 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x18181b, metalness: 0.82, roughness: 0.32 });
+  const bunkWoodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.75 });
+  const mattressMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88 });
+  const pillowMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.85 });
+
+  // Floor & Ceiling
+  const floor = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2 + 0.6, 0.2, halfSpan * 2 + 0.6), floorMat);
+  floor.position.y = -0.1;
+  floor.receiveShadow = true;
+  const ceiling = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2 + 0.6, 0.25, halfSpan * 2 + 0.6), wallMat);
+  ceiling.position.y = wallH + 0.12;
+  group.add(floor, ceiling);
+
+  // Back wall (+Z), Left wall (-X), Right wall (+X)
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2 + 0.6, wallH, 0.35), wallMat);
+  backWall.position.set(0, wallH * 0.5, halfSpan);
+  const leftWall = new THREE.Mesh(new THREE.BoxGeometry(0.35, wallH, halfSpan * 2 + 0.2), wallMat);
+  leftWall.position.set(-halfSpan, wallH * 0.5, 0);
+  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(0.35, wallH, halfSpan * 2 + 0.2), wallMat);
+  rightWall.position.set(halfSpan, wallH * 0.5, 0);
+  group.add(backWall, leftWall, rightWall);
+
+  // Front wall (-Z) with iron bars
+  const frontLintel = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2 + 0.6, 0.55, 0.35), wallMat);
+  frontLintel.position.set(0, wallH - 0.27, -halfSpan);
+  const frontCurb = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2 + 0.6, 0.22, 0.35), wallMat);
+  frontCurb.position.set(0, 0.11, -halfSpan);
+  group.add(frontLintel, frontCurb);
+
+  for (let bx = -3.0; bx <= 3.0; bx += 0.38) {
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, wallH - 0.6, 10), ironMat);
+    bar.position.set(bx, wallH * 0.5 - 0.08, -halfSpan);
+    group.add(bar);
+  }
+  for (const hy of [1.1, 2.2]) {
+    const crossBar = new THREE.Mesh(new THREE.BoxGeometry(halfSpan * 2, 0.055, 0.07), ironMat);
+    crossBar.position.set(0, hy, -halfSpan);
+    group.add(crossBar);
+  }
+
+  // Metal bunk bed on East wall
+  const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.12, 2.2), ironMat);
+  bedFrame.position.set(halfSpan - 0.78, 0.5, 1.3);
+  const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.16, 2.1), mattressMat);
+  mattress.position.set(halfSpan - 0.78, 0.64, 1.3);
+  const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.12, 0.42), pillowMat);
+  pillow.position.set(halfSpan - 0.78, 0.75, 2.08);
+  group.add(bedFrame, mattress, pillow);
+
+  // Small bench on West wall
+  const bench = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 1.5), bunkWoodMat);
+  bench.position.set(-halfSpan + 0.55, 0.225, 0.4);
+  group.add(bench);
+
+  // Plaque on back wall
+  const plaque = new THREE.Mesh(
+    new THREE.PlaneGeometry(2.4, 0.6),
+    new THREE.MeshBasicMaterial({ map: createPrisonPlaqueTexture() }),
+  );
+  plaque.rotation.y = Math.PI;
+  plaque.position.set(0, 2.35, halfSpan - 0.19);
+  group.add(plaque);
+
+  // Overhead cell lamp & point light
+  const bulb = new THREE.Mesh(
+    new THREE.BoxGeometry(1.2, 0.08, 0.25),
+    new THREE.MeshStandardMaterial({ color: 0xf8fafc, emissive: 0xe0f2fe, emissiveIntensity: 2.0 }),
+  );
+  bulb.position.set(0, wallH - 0.06, 0);
+  const cellLight = new THREE.PointLight(0xe0f2fe, 2.4, 16, 1.2);
+  cellLight.position.set(0, wallH - 0.35, 0);
+  group.add(bulb, cellLight);
+
+  // Containment obstacles inside the cell
+  obstacles.push(
+    { kind: 'box', x: cx, z: cz + halfSpan, halfW: halfSpan + 0.4, halfD: 0.35, cos: 1, sin: 0, label: 'стіна камери', minY: -1, maxY: 4 },
+    { kind: 'box', x: cx, z: cz - halfSpan, halfW: halfSpan + 0.4, halfD: 0.35, cos: 1, sin: 0, label: 'ґрати камери', minY: -1, maxY: 4 },
+    { kind: 'box', x: cx - halfSpan, z: cz, halfW: 0.35, halfD: halfSpan + 0.4, cos: 1, sin: 0, label: 'стіна камери', minY: -1, maxY: 4 },
+    { kind: 'box', x: cx + halfSpan, z: cz, halfW: 0.35, halfD: halfSpan + 0.4, cos: 1, sin: 0, label: 'стіна камери', minY: -1, maxY: 4 },
+    { kind: 'box', x: cx + halfSpan - 0.78, z: cz + 1.3, halfW: 0.65, halfD: 1.15, cos: 1, sin: 0, label: 'ліжко в камері', minY: -1, maxY: 4 },
+  );
+
+  return new THREE.Vector3(cx - 0.5, cy, cz - 0.3);
 }
 
 function buildCourtyardDriveIn(
@@ -2000,7 +2486,6 @@ function buildParallelStreetAndRoundabout(
     parent.add(mesh);
   }
 
-  // Clean T-junction asphalt apron at (-90, 120) + crosswalks
   const plainAsphaltMat = new THREE.MeshStandardMaterial({
     color: 0x2b2e33,
     roughness: 0.85,
@@ -2009,11 +2494,26 @@ function buildParallelStreetAndRoundabout(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  const tJuncApron = new THREE.Mesh(new THREE.PlaneGeometry(15.6, 15.6), plainAsphaltMat);
-  tJuncApron.rotation.x = -Math.PI / 2;
-  tJuncApron.position.set(-90, 0.099, 120);
-  tJuncApron.receiveShadow = true;
-  parent.add(tJuncApron);
+
+  // Junction asphalt aprons for all new 3-way & 4-way intersections
+  const junctionCoords: [number, number][] = [
+    [-180, 120],
+    [-90, 120],
+    [-180, 45],
+    [-90, 45],
+    [165, 45],
+    [250, 45],
+    [250, 120],
+    [-90, 305],
+    [165, 305],
+  ];
+  for (const [jx, jz] of junctionCoords) {
+    const apron = new THREE.Mesh(new THREE.PlaneGeometry(15.8, 15.8), plainAsphaltMat);
+    apron.rotation.x = -Math.PI / 2;
+    apron.position.set(jx, 0.099, jz);
+    apron.receiveShadow = true;
+    parent.add(apron);
+  }
 
   const cwMat = new THREE.MeshStandardMaterial({
     map: textures.crosswalk,
@@ -2023,16 +2523,21 @@ function buildParallelStreetAndRoundabout(
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -2,
   });
-  const cwT1 = new THREE.Mesh(new THREE.PlaneGeometry(14.4, 3.2), cwMat);
-  cwT1.rotation.x = -Math.PI / 2;
-  cwT1.position.set(-90, 0.104, 129.8);
-  const cwT2 = new THREE.Mesh(new THREE.PlaneGeometry(13.8, 3.2), cwMat);
-  cwT2.rotation.x = -Math.PI / 2;
-  cwT2.rotation.z = Math.PI / 2;
-  cwT2.position.set(-80.2, 0.104, 120);
-  parent.add(cwT1, cwT2);
+  const addSecondaryCrosswalk = (cx: number, cz: number, rotatedZ: boolean) => {
+    const cw = new THREE.Mesh(new THREE.PlaneGeometry(14.0, 3.0), cwMat);
+    cw.rotation.x = -Math.PI / 2;
+    if (rotatedZ) cw.rotation.z = Math.PI / 2;
+    cw.position.set(cx, 0.105, cz);
+    parent.add(cw);
+  };
+  // Crosswalks matching RoadNetwork.crosswalks
+  addSecondaryCrosswalk(-180, 207, false);
+  addSecondaryCrosswalk(-76, 120, true);
+  addSecondaryCrosswalk(-90, 129.8, false);
+  addSecondaryCrosswalk(30, 45, true);
+  addSecondaryCrosswalk(35, 305, true);
 
-  // Sidewalks & concrete curbs along Cross-Street 1 North, Cross-Street 2 North, and Parallel Street West
+  // Sidewalks & concrete curbs along all expanded city streets
   const swMat = new THREE.MeshStandardMaterial({
     map: textures.sidewalk,
     roughness: 0.9,
@@ -2049,19 +2554,52 @@ function buildParallelStreetAndRoundabout(
     parent.add(sw, cb);
   };
 
-  // Cross-Street 1 North (x = -90, z = 128..208)
-  addSidewalkAndCurb(-99.2, 168.5, 3.0, 77, -97.85, 168.5, 0.45, 77);
-  addSidewalkAndCurb(-80.8, 168.5, 3.0, 77, -82.15, 168.5, 0.45, 77);
+  // West Boulevard (x = -180, z = 53..112 and z = 128..210)
+  for (const [zStart, zEnd] of [[53, 112], [128, 210]]) {
+    const len = zEnd - zStart;
+    const zMid = (zStart + zEnd) * 0.5;
+    addSidewalkAndCurb(-189.0, zMid, 3.0, len, -187.65, zMid, 0.45, len);
+    addSidewalkAndCurb(-171.0, zMid, 3.0, len, -172.35, zMid, 0.45, len);
+  }
 
-  // Cross-Street 2 North (x = 165, z = 144..208)
+  // Cross-Street 1 North (x = -90, z = 53..112 and z = 128..208)
+  for (const [zStart, zEnd] of [[53, 112], [128, 208]]) {
+    const len = zEnd - zStart;
+    const zMid = (zStart + zEnd) * 0.5;
+    addSidewalkAndCurb(-99.2, zMid, 3.0, len, -97.85, zMid, 0.45, len);
+    addSidewalkAndCurb(-80.8, zMid, 3.0, len, -82.15, zMid, 0.45, len);
+  }
+
+  // Cross-Street 2 North (x = 165, z = 144..208) & Far North (z = 53..97)
   addSidewalkAndCurb(155.8, 176.5, 3.0, 62, 157.15, 176.5, 0.45, 62);
   addSidewalkAndCurb(174.2, 176.5, 3.0, 62, 172.85, 176.5, 0.45, 62);
+  addSidewalkAndCurb(155.8, 75, 3.0, 44, 157.15, 75, 0.45, 44);
+  addSidewalkAndCurb(174.2, 75, 3.0, 44, 172.85, 75, 0.45, 44);
 
-  // Parallel Street West (z = 120, x = -80..141)
-  addSidewalkAndCurb(30.5, 111.2, 221, 3.0, 30.5, 112.55, 221, 0.45);
-  addSidewalkAndCurb(30.5, 128.8, 221, 3.0, 30.5, 127.45, 221, 0.45);
-  // Outer cap West end of T-junction (-98.8, z = 109..131)
-  addSidewalkAndCurb(-99.2, 120, 3.0, 22, -97.85, 120, 0.45, 22);
+  // Middle Parallel Street (z = 120, spans -171..-99 and -81..141)
+  for (const [xStart, xEnd] of [[-171, -99], [-81, 141]]) {
+    const len = xEnd - xStart;
+    const xMid = (xStart + xEnd) * 0.5;
+    addSidewalkAndCurb(xMid, 111.2, len, 3.0, xMid, 112.55, len, 0.45);
+    addSidewalkAndCurb(xMid, 128.8, len, 3.0, xMid, 127.45, len, 0.45);
+  }
+
+  // Northern Parallel Avenue (z = 45, broken cleanly at -180, -90, 165, 250)
+  for (const [xStart, xEnd] of [[-171, -99], [-81, 156], [174, 241]]) {
+    const len = xEnd - xStart;
+    const xMid = (xStart + xEnd) * 0.5;
+    addSidewalkAndCurb(xMid, 36.2, len, 3.0, xMid, 37.55, len, 0.45);
+    addSidewalkAndCurb(xMid, 53.8, len, 3.0, xMid, 52.45, len, 0.45);
+  }
+  addSidewalkAndCurb(35, 36.2, 448, 3.0, 35, 37.55, 448, 0.45);
+
+  // East Connector Street (x = 250, z = 53..112)
+  addSidewalkAndCurb(241.0, 82.5, 3.0, 59, 242.35, 82.5, 0.45, 59);
+  addSidewalkAndCurb(259.0, 82.5, 3.0, 59, 257.65, 82.5, 0.45, 59);
+
+  // Southern Parallel Avenue (z = 305, x = -81..156)
+  addSidewalkAndCurb(37.5, 296.2, 237, 3.0, 37.5, 297.55, 237, 0.45);
+  addSidewalkAndCurb(37.5, 313.8, 255, 3.0, 37.5, 312.45, 255, 0.45);
 
   // 3. Full 2-Lane Roundabout at (165, 120)
   const rb = road.roundabout;
@@ -2158,11 +2696,12 @@ function buildParallelStreetAndRoundabout(
       label: 'центральний острівець кругового руху',
     });
 
-    // Outer curb + sidewalk blocks around the 3 closed arcs (open at East 0, South PI/2, West PI)
+    // Outer curb + sidewalk blocks around all 4 quadrants (open at East 0, South PI/2, West PI, North 3PI/2)
     const arcRanges: [number, number][] = [
       [0.37, Math.PI * 0.5 - 0.37],
       [Math.PI * 0.5 + 0.37, Math.PI - 0.37],
-      [Math.PI + 0.37, Math.PI * 2 - 0.37],
+      [Math.PI + 0.37, Math.PI * 1.5 - 0.37],
+      [Math.PI * 1.5 + 0.37, Math.PI * 2 - 0.37],
     ];
     const outerCurbPts: number[] = [];
     for (const [aStart, aEnd] of arcRanges) {
@@ -2197,10 +2736,14 @@ function buildParallelStreetAndRoundabout(
     oWalkInst.computeBoundingSphere();
     parent.add(oCurbInst, oWalkInst);
 
-    // Crosswalks at all 3 roundabout entrances
+    // Crosswalks at all 4 roundabout entrances
     const cwSouth = new THREE.Mesh(new THREE.PlaneGeometry(14.4, 3.2), cwMat);
     cwSouth.rotation.x = -Math.PI / 2;
     cwSouth.position.set(rb.x, 0.104, rb.z + rb.outerRadius + 1.8);
+
+    const cwNorth = new THREE.Mesh(new THREE.PlaneGeometry(14.4, 3.2), cwMat);
+    cwNorth.rotation.x = -Math.PI / 2;
+    cwNorth.position.set(rb.x, 0.104, rb.z - rb.outerRadius - 1.8);
 
     const cwWest = new THREE.Mesh(new THREE.PlaneGeometry(13.8, 3.2), cwMat);
     cwWest.rotation.x = -Math.PI / 2;
@@ -2212,18 +2755,16 @@ function buildParallelStreetAndRoundabout(
     cwEast.rotation.z = Math.PI / 2;
     cwEast.position.set(rb.x + rb.outerRadius + 1.8, 0.104, rb.z);
 
-    parent.add(cwSouth, cwWest, cwEast);
+    parent.add(cwSouth, cwNorth, cwWest, cwEast);
 
-    // Signs: 4.10 Roundabout + 2.1 Yield at all 3 roundabout approaches
+    // Signs: 4.10 Roundabout + 2.1 Yield at all 4 roundabout approaches
     const rbSignSpecs = [
       { tex: textures.signs.roundabout, w: 1.32, h: 1.32, isCircle: true, isTriangle: false },
       { tex: textures.signs.yield, w: 1.32, h: 1.32, isCircle: false, isTriangle: true },
     ];
-    // South approach (heading North: 0, -1)
     buildWorldSignPost(parent, rb.x + 8.3, rb.z + rb.outerRadius + 5.0, 0, -1, rbSignSpecs, obstacles);
-    // West approach (heading East: +1, 0)
+    buildWorldSignPost(parent, rb.x - 8.3, rb.z - rb.outerRadius - 5.0, 0, 1, rbSignSpecs, obstacles);
     buildWorldSignPost(parent, rb.x - rb.outerRadius - 5.0, rb.z + 8.0, 1, 0, rbSignSpecs, obstacles);
-    // East approach (heading West: -1, 0)
     buildWorldSignPost(parent, rb.x + rb.outerRadius + 5.0, rb.z - 8.0, -1, 0, rbSignSpecs, obstacles);
   }
 
@@ -2238,61 +2779,77 @@ function buildParallelStreetAndRoundabout(
     obstacles,
   );
 
-  // 4. City Buildings flanking Parallel Street (North side z=94 and South side z=152)
-  const northBldgXs = [-122, -55, -20, 15, 50, 85, 120, 212, 250];
-  northBldgXs.forEach((bx, idx) => {
-    const bw = 16 + ((idx * 7) % 6);
-    const bd = 13 + ((idx * 5) % 5);
-    const bh = 12 + ((idx * 11) % 18);
-    const tex = textures.buildingFacades[idx % textures.buildingFacades.length];
+  // 4. City Buildings flanking Parallel Streets, Northern Avenue, West Blvd & Southern Avenue
+  const addUrbanBlockBuilding = (bx: number, bz: number, bw: number, bd: number, bh: number, rotY: number, texIdx: number) => {
+    if (road.isNearSecondaryRoad(bx, bz, 11.5)) return;
+    const tex = textures.buildingFacades[texIdx % textures.buildingFacades.length];
     const bldg = createBuilding(bw, bd, bh, tex);
-    bldg.position.set(bx, -0.1, 95);
-    bldg.rotation.y = Math.PI;
+    bldg.position.set(bx, -0.1, bz);
+    bldg.rotation.y = rotY;
     parent.add(bldg);
     obstacles.push({
       kind: 'box',
       x: bx,
-      z: 95,
+      z: bz,
       halfW: bw * 0.5 + 0.3,
       halfD: bd * 0.5 + 0.3,
-      cos: -1,
-      sin: 0,
+      cos: Math.cos(rotY),
+      sin: Math.sin(rotY),
       label: 'будівля',
     });
+  };
+
+  // Middle Parallel street buildings (North side z=86, South side z=151)
+  [-132, -52, -16, 20, 56, 92, 128, 212].forEach((bx, idx) => {
+    addUrbanBlockBuilding(bx, 86, 16 + ((idx * 7) % 6), 13 + ((idx * 5) % 4), 12 + ((idx * 11) % 16), Math.PI, idx);
+  });
+  [-132, -48, -10, 28, 66, 106, 215].forEach((bx, idx) => {
+    addUrbanBlockBuilding(bx, 151, 15 + ((idx * 9) % 6), 13 + ((idx * 3) % 4), 11 + ((idx * 13) % 16), 0, idx + 2);
   });
 
-  const southBldgXs = [-48, -10, 28, 66, 106, 215];
-  southBldgXs.forEach((bx, idx) => {
-    const bw = 15 + ((idx * 9) % 6);
-    const bd = 13 + ((idx * 3) % 4);
-    const bh = 11 + ((idx * 13) % 16);
-    const tex = textures.buildingFacades[(idx + 2) % textures.buildingFacades.length];
-    const bldg = createBuilding(bw, bd, bh, tex);
-    bldg.position.set(bx, -0.1, 151);
-    bldg.rotation.y = 0;
-    parent.add(bldg);
-    obstacles.push({
-      kind: 'box',
-      x: bx,
-      z: 151,
-      halfW: bw * 0.5 + 0.3,
-      halfD: bd * 0.5 + 0.3,
-      cos: 1,
-      sin: 0,
-      label: 'будівля',
-    });
+  // Northern Parallel Avenue buildings (North side z=21)
+  [-142, -52, -14, 24, 62, 100, 134, 205].forEach((bx, idx) => {
+    addUrbanBlockBuilding(bx, 21, 18, 13, 14 + ((idx * 7) % 14), 0, idx + 1);
   });
 
-  // 5. Street Lamps along Parallel Street, Cross Streets & Roundabout
+  // West Boulevard outer buildings (x=-206)
+  [78, 158].forEach((bz, idx) => {
+    addUrbanBlockBuilding(-206, bz, 15, 16, 15 + idx * 5, Math.PI * 0.5, idx + 3);
+  });
+
+  // East Connector outer buildings (x=276)
+  [72, 104].forEach((bz, idx) => {
+    addUrbanBlockBuilding(276, bz, 15, 14, 14 + idx * 4, -Math.PI * 0.5, idx + 2);
+  });
+
+  // Southern Parallel Avenue outer buildings (z=329)
+  [-62, -24, 14, 52, 90, 128].forEach((bx, idx) => {
+    addUrbanBlockBuilding(bx, 329, 17, 14, 13 + ((idx * 9) % 14), Math.PI, idx + 4);
+  });
+
+  // 5. Street Lamps along all secondary city streets & roundabout
   const addSecLamp = (lx: number, lz: number, rotY: number, side: number) => {
     lampPositions.push({ pos: new THREE.Vector3(lx, 0, lz), rotY, side });
     obstacles.push({ kind: 'circle', x: lx, z: lz, radius: 0.35, label: 'ліхтарний стовп' });
   };
-  for (let x = -65; x <= 130; x += 38) {
+  for (let x = -155; x <= 130; x += 38) {
+    if (Math.abs(x + 90) < 15) continue;
     addSecLamp(x, 111.5, Math.PI * 0.5, 1);
     addSecLamp(x, 128.5, -Math.PI * 0.5, 1);
   }
-  for (let z = 142; z <= 198; z += 28) {
+  for (let x = -155; x <= 228; x += 38) {
+    if (Math.abs(x + 90) < 15 || Math.abs(x - 165) < 15) continue;
+    addSecLamp(x, 36.5, Math.PI * 0.5, 1);
+    addSecLamp(x, 53.5, -Math.PI * 0.5, 1);
+  }
+  for (let x = -65; x <= 140; x += 40) {
+    addSecLamp(x, 296.5, Math.PI * 0.5, 1);
+    addSecLamp(x, 313.5, -Math.PI * 0.5, 1);
+  }
+  for (let z = 62; z <= 198; z += 34) {
+    if (Math.abs(z - 120) < 15) continue;
+    addSecLamp(-188.5, z, Math.PI, 1);
+    addSecLamp(-171.5, z, 0, 1);
     addSecLamp(-98.5, z, Math.PI, 1);
     addSecLamp(-81.5, z, 0, 1);
   }
@@ -2300,6 +2857,14 @@ function buildParallelStreetAndRoundabout(
     addSecLamp(156.5, z, Math.PI, 1);
     addSecLamp(173.5, z, 0, 1);
   }
+  for (let z = 242; z <= 288; z += 24) {
+    addSecLamp(-98.5, z, Math.PI, 1);
+    addSecLamp(-81.5, z, 0, 1);
+    addSecLamp(156.5, z, Math.PI, 1);
+    addSecLamp(173.5, z, 0, 1);
+  }
+  addSecLamp(241.5, 82, Math.PI, 1);
+  addSecLamp(258.5, 82, 0, 1);
   if (rb) {
     for (const ang of [Math.PI * 0.25, Math.PI * 0.75, Math.PI * 1.25, Math.PI * 1.75]) {
       addSecLamp(
@@ -2360,7 +2925,7 @@ export function buildWorld(
     worldGroup.add(buildSidewalks(road, textures));
   }
 
-  // 2. Drivable Cross-streets at signalized intersections (South dead-end arm +58m; North arm open to Parallel Street!)
+  // 2. Drivable Cross-streets at signalized intersections (South arms connect cleanly to Southern Parallel Avenue at z=305!)
   if (road.trafficLights.length > 0) {
     const crossStreetMat = new THREE.MeshStandardMaterial({
       map: textures.asphaltCityOpen,
@@ -2370,8 +2935,6 @@ export function buildWorld(
       polygonOffsetUnits: -1,
     });
     const crossCurbMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 });
-    const endBarrierRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
-    const endBarrierWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
 
     for (const tl of road.trafficLights) {
       const cGroup = new THREE.Group();
@@ -2380,39 +2943,18 @@ export function buildWorld(
       cGroup.rotation.y = rotY;
       worldGroup.add(cGroup);
 
-      // Local +X = South (+d), -X = North (-d). Cross-street spans intersection core & South arm (-11..+58)
-      const crossMesh = new THREE.Mesh(new THREE.BoxGeometry(69, 0.08, 15.6), crossStreetMat);
-      crossMesh.position.set(23.5, 0.056, 0);
+      // Local +X = South (+d), -X = North (-d). Cross-street spans intersection core & South arm (-11..+91)
+      const crossMesh = new THREE.Mesh(new THREE.BoxGeometry(102, 0.08, 15.6), crossStreetMat);
+      crossMesh.position.set(40.0, 0.056, 0);
       crossMesh.receiveShadow = true;
       cGroup.add(crossMesh);
 
-      // Curbs & turnaround barrier ONLY on South arm (+X); North arm (-X) connects through to Parallel Street
+      // Side curbs along South arm between main avenue (x=+11) and Southern Parallel Avenue (x=+77)
       for (const edgeZ of [-8.2, 8.2]) {
-        const curb = new THREE.Mesh(new THREE.BoxGeometry(47.5, 0.18, 0.85), crossCurbMat);
-        curb.position.set(34.2, 0.12, edgeZ);
+        const curb = new THREE.Mesh(new THREE.BoxGeometry(66, 0.18, 0.85), crossCurbMat);
+        curb.position.set(44.0, 0.12, edgeZ);
         cGroup.add(curb);
       }
-      const endWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.05, 16.0), crossCurbMat);
-      endWall.position.set(56.8, 0.52, 0);
-      cGroup.add(endWall);
-      for (let b = 0; b < 10; b++) {
-        const seg = new THREE.Mesh(
-          new THREE.BoxGeometry(0.68, 0.34, 1.56),
-          b % 2 === 0 ? endBarrierRed : endBarrierWhite,
-        );
-        seg.position.set(56.75, 1.2, -7.02 + b * 1.56);
-        cGroup.add(seg);
-      }
-      addOrientedBoxObstacle(
-        obstacles,
-        tl.pos,
-        rotY,
-        57.0,
-        0,
-        0.7,
-        8.2,
-        'кінець бічної вулиці',
-      );
     }
   }
 
@@ -2462,10 +3004,10 @@ export function buildWorld(
     }
   }
 
-  // 4. Traffic Light Poles
+  // 4. Traffic Light Poles (placed BEFORE each intersection & crosswalk!)
   const trafficLightVisuals: TrafficLightVisual[] = [];
   for (const tl of road.trafficLights) {
-    const fwdSample = road.getSampleAtS(road.wrapS(tl.s + 10.5));
+    const fwdSample = road.getSampleAtS(tl.poleS);
     const fwdRig = createTrafficLightPole(tl.id, fwdSample.pos, fwdSample.tangent, fwdSample.right);
     worldGroup.add(fwdRig.group);
     trafficLightVisuals.push(fwdRig.visual);
@@ -2477,7 +3019,7 @@ export function buildWorld(
       label: 'опора світлофора',
     });
 
-    const oppSample = road.getSampleAtS(road.wrapS(tl.s - 10.5));
+    const oppSample = road.getSampleAtS(tl.oppPoleS);
     const oppRig = createTrafficLightPole(
       tl.id,
       oppSample.pos,
@@ -2528,7 +3070,11 @@ export function buildWorld(
           continue;
         }
         if (side === 1) {
+          const nearUg =
+            road.undergroundParking !== null &&
+            Math.abs(road.signedDeltaS(sample.s, road.undergroundParking.centerS)) < 25;
           const hasRightFeature =
+            nearUg ||
             road.getParkingZoneAtS(sample.s) !== null ||
             road.getParkingZoneAtS(road.wrapS(sample.s - 14)) !== null ||
             road.getParkingZoneAtS(road.wrapS(sample.s + 14)) !== null ||
@@ -2564,10 +3110,11 @@ export function buildWorld(
       }
     }
 
-    // 6b. Special Drive-In Landmarks: House+Garage, Courtyard, Street Parking, Dead-End, Shopping Mall
+    // 6b. Special Drive-In Landmarks: House+Garage, Courtyard, Street Parking, Underground Parking, Dead-End, Shopping Mall
     buildHouseAndGarage(worldGroup as unknown as THREE.Scene, road, obstacles);
     buildCourtyardDriveIn(worldGroup, road, textures, obstacles);
     buildStreetParkingPocket(worldGroup as unknown as THREE.Scene, road, obstacles);
+    buildUndergroundParkingAndBuilding(worldGroup, road, textures, obstacles);
     buildDeadEndStreet(worldGroup, road, textures, obstacles);
     buildShoppingMallAndParking(worldGroup as unknown as THREE.Scene, road, textures, obstacles);
   } else {
@@ -2617,7 +3164,10 @@ export function buildWorld(
       }
       if (
         side === 1 &&
-        (road.getParkingZoneAtS(s.s) !== null || road.getSideCorridorAtS(s.s) !== null)
+        (road.getParkingZoneAtS(s.s) !== null ||
+          road.getSideCorridorAtS(s.s) !== null ||
+          (road.undergroundParking !== null &&
+            Math.abs(road.signedDeltaS(s.s, road.undergroundParking.centerS)) < 16))
       ) {
         continue;
       }
@@ -2769,6 +3319,8 @@ export function buildWorld(
       continue;
     }
     if (road.isNearSecondaryRoad(x, z, 22)) continue;
+    if (road.undergroundParking && x >= 32 && x <= 76 && z >= 224 && z <= 296) continue;
+    if (Math.hypot(x - PRISON_CELL_CENTER.x, z - PRISON_CELL_CENTER.z) < 28) continue;
     if (road.hasRailCrossing && Math.abs(road.signedDeltaS(sd.s, road.railCrossing.s)) < 18) continue;
 
     const y = road.groundHeightAt(x, z);
@@ -2895,9 +3447,15 @@ export function buildWorld(
     envTex.dispose();
   };
 
+  // 10. Animated Crosswalk Pedestrians & Enclosed 3D Prison Cell
+  const pedestrians = createCityPedestrians(worldGroup, road);
+  const prisonCellPos = buildPrisonCell(worldGroup, obstacles);
+
   return {
     trafficLightVisuals,
     obstacles,
+    pedestrians,
+    prisonCellPos,
     sunLight,
     hemiLight,
     lampBulbsMat,
@@ -2905,6 +3463,7 @@ export function buildWorld(
     setTimeOfDay,
     updateTrafficLightMeshes,
     updateRailwayMeshes,
+    updatePedestrians: (dt: number) => updatePedestrians(pedestrians, dt, road),
     dispose,
   };
 }

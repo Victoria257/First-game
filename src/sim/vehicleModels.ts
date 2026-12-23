@@ -68,12 +68,127 @@ export interface PlayerVehicleRig {
   headlightRight: THREE.SpotLight;
   headlightTargetLeft: THREE.Object3D;
   headlightTargetRight: THREE.Object3D;
+  headlightHighBeam: THREE.SpotLight;
+  headlightHighBeamTarget: THREE.Object3D;
+  headlightNearFill: THREE.PointLight;
+  headlightBeamGroup: THREE.Group;
+  headlightBeamMat: THREE.MeshBasicMaterial;
   wheelRadius: number;
   chassisLength: number;
   chassisWidth: number;
   cockpitEyeY: number;
   cockpitFwdZ: number;
   updateCustomTransform?: (custom: CarCustomization) => void;
+}
+
+let cachedBeamTex: THREE.CanvasTexture | null = null;
+function getHeadlightBeamTexture(): THREE.CanvasTexture {
+  if (cachedBeamTex) return cachedBeamTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 16;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 128);
+  grad.addColorStop(0.0, 'rgba(255, 253, 244, 0.95)');
+  grad.addColorStop(0.28, 'rgba(240, 248, 255, 0.55)');
+  grad.addColorStop(0.68, 'rgba(220, 238, 255, 0.16)');
+  grad.addColorStop(1.0, 'rgba(210, 232, 255, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 16, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.userData = { shared: true };
+  cachedBeamTex = tex;
+  return tex;
+}
+
+export function createCarHeadlightRig(
+  bodyGroup: THREE.Group,
+  chassisWidth: number,
+  chassisLength: number,
+  bodyLift = 0,
+): {
+  headlightLeft: THREE.SpotLight;
+  headlightRight: THREE.SpotLight;
+  headlightTargetLeft: THREE.Object3D;
+  headlightTargetRight: THREE.Object3D;
+  headlightHighBeam: THREE.SpotLight;
+  headlightHighBeamTarget: THREE.Object3D;
+  headlightNearFill: THREE.PointLight;
+  headlightBeamGroup: THREE.Group;
+  headlightBeamMat: THREE.MeshBasicMaterial;
+} {
+  const lightY = 0.62 + bodyLift;
+  const lightZ = -chassisLength * 0.51;
+  const lightX = chassisWidth * 0.34;
+
+  const headlightLeft = new THREE.SpotLight(0xf8fbff, 0, 155, Math.PI / 3.1, 0.65, 0.9);
+  headlightLeft.position.set(-lightX, lightY, lightZ);
+  const headlightTargetLeft = new THREE.Object3D();
+  headlightTargetLeft.position.set(-1.6, -0.35, -38);
+  bodyGroup.add(headlightLeft, headlightTargetLeft);
+  headlightLeft.target = headlightTargetLeft;
+
+  const headlightRight = new THREE.SpotLight(0xf8fbff, 0, 155, Math.PI / 3.1, 0.65, 0.9);
+  headlightRight.position.set(lightX, lightY, lightZ);
+  const headlightTargetRight = new THREE.Object3D();
+  headlightTargetRight.position.set(1.6, -0.35, -38);
+  bodyGroup.add(headlightRight, headlightTargetRight);
+  headlightRight.target = headlightTargetRight;
+
+  // Long-range high-beam center spotlight illuminating distant road & signs
+  const headlightHighBeam = new THREE.SpotLight(0xfffef2, 0, 230, Math.PI / 4.2, 0.52, 0.85);
+  headlightHighBeam.position.set(0, lightY + 0.05, lightZ);
+  const headlightHighBeamTarget = new THREE.Object3D();
+  headlightHighBeamTarget.position.set(0, 0.2, -88);
+  bodyGroup.add(headlightHighBeam, headlightHighBeamTarget);
+  headlightHighBeam.target = headlightHighBeamTarget;
+
+  // Soft near-bumper pool fill light so immediate road markings & curbs pop cleanly
+  const headlightNearFill = new THREE.PointLight(0xf8fbff, 0, 19, 1.05);
+  headlightNearFill.position.set(0, lightY + 0.14, lightZ - 1.65);
+  bodyGroup.add(headlightNearFill);
+
+  // Subtle volumetric headlight cones visible in night / dusk air
+  const beamGeo = new THREE.ConeGeometry(3.2, 22, 20, 1, true);
+  beamGeo.translate(0, -11, 0);
+  beamGeo.rotateX(Math.PI / 2);
+
+  const headlightBeamMat = new THREE.MeshBasicMaterial({
+    map: getHeadlightBeamTexture(),
+    color: 0xf8fbff,
+    transparent: true,
+    opacity: 0.09,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const headlightBeamGroup = new THREE.Group();
+  headlightBeamGroup.visible = false;
+
+  const beamL = new THREE.Mesh(beamGeo, headlightBeamMat);
+  beamL.position.set(-lightX, lightY - 0.02, lightZ - 0.06);
+  beamL.rotation.set(-0.055, 0.04, 0);
+
+  const beamR = new THREE.Mesh(beamGeo, headlightBeamMat);
+  beamR.position.set(lightX, lightY - 0.02, lightZ - 0.06);
+  beamR.rotation.set(-0.055, -0.04, 0);
+
+  headlightBeamGroup.add(beamL, beamR);
+  bodyGroup.add(headlightBeamGroup);
+
+  return {
+    headlightLeft,
+    headlightRight,
+    headlightTargetLeft,
+    headlightTargetRight,
+    headlightHighBeam,
+    headlightHighBeamTarget,
+    headlightNearFill,
+    headlightBeamGroup,
+    headlightBeamMat,
+  };
 }
 
 export type TrafficVehicleKind =
@@ -2143,19 +2258,17 @@ export function createPlayerVehicle(
   blRR.position.set(chassisWidth * 0.39, 0.6 + bodyLift, chassisLength * 0.475);
   bodyGroup.add(blFL, blRL, blFR, blRR);
 
-  const headlightLeft = new THREE.SpotLight(0xfff7ed, 0, 80, Math.PI / 4.6, 0.55, 1.35);
-  headlightLeft.position.set(-chassisWidth * 0.34, 0.62 + bodyLift, -chassisLength * 0.51);
-  const headlightTargetLeft = new THREE.Object3D();
-  headlightTargetLeft.position.set(-0.9, 0.0, -24);
-  bodyGroup.add(headlightLeft, headlightTargetLeft);
-  headlightLeft.target = headlightTargetLeft;
-
-  const headlightRight = new THREE.SpotLight(0xfff7ed, 0, 80, Math.PI / 4.6, 0.55, 1.35);
-  headlightRight.position.set(chassisWidth * 0.34, 0.62 + bodyLift, -chassisLength * 0.51);
-  const headlightTargetRight = new THREE.Object3D();
-  headlightTargetRight.position.set(0.9, 0.0, -24);
-  bodyGroup.add(headlightRight, headlightTargetRight);
-  headlightRight.target = headlightTargetRight;
+  const {
+    headlightLeft,
+    headlightRight,
+    headlightTargetLeft,
+    headlightTargetRight,
+    headlightHighBeam,
+    headlightHighBeamTarget,
+    headlightNearFill,
+    headlightBeamGroup,
+    headlightBeamMat,
+  } = createCarHeadlightRig(bodyGroup, chassisWidth, chassisLength, bodyLift);
 
   // 6. Wheels & Non-Spinning Caliper Carriers + 4 Ground VFX Sockets
   const wheelWidth = isSupercar || isSport || isBus || wheelStyle === 'offroad' ? 0.28 : 0.23;
@@ -2251,6 +2364,11 @@ export function createPlayerVehicle(
     headlightRight,
     headlightTargetLeft,
     headlightTargetRight,
+    headlightHighBeam,
+    headlightHighBeamTarget,
+    headlightNearFill,
+    headlightBeamGroup,
+    headlightBeamMat,
     wheelRadius,
     chassisLength,
     chassisWidth,

@@ -31,6 +31,7 @@ export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
   { value: 'gearUp', label: 'Режим вперед (D)' },
   { value: 'gearDown', label: 'Задній хід (R)' },
   { value: 'resetCar', label: 'Повернути авто на старт' },
+  { value: 'toggleExitCar', label: 'Вийти з авто / Сісти в авто (V)' },
 ];
 
 export const DEFAULT_BUTTON_BINDINGS: Record<number, WheelCommand> = {
@@ -53,10 +54,10 @@ export const DEFAULT_WHEEL_CONFIG: WheelCalibrationConfig = {
   preferredGamepadIndex: null,
   steerAxis: 0,
   steerInvert: false,
-  steerDeadzone: 0.03,
-  steerLinearity: 1.4,
-  steerStiffness: 1.35,
-  steerDamper: 0.45,
+  steerDeadzone: 0.02,
+  steerLinearity: 1.0,
+  steerStiffness: 1.0,
+  steerDamper: 0.1,
   steerMaxAngleDeg: 540,
   maxSpeedKmh: 140,
   throttleAxis: 1,
@@ -102,6 +103,7 @@ export interface DiscreteInputEvents {
   gearUp: boolean;
   gearDown: boolean;
   resetCar: boolean;
+  toggleExitCar: boolean;
 }
 
 export function inferPedalCalibration(
@@ -302,6 +304,7 @@ export class InputManager {
     gearUp: false,
     gearDown: false,
     resetCar: false,
+    toggleExitCar: false,
   };
 
   private onKeyDownBound: (e: KeyboardEvent) => void;
@@ -380,9 +383,9 @@ export class InputManager {
       base.steerAxis = 0;
       base.steerInvert = false;
       base.steerMaxAngleDeg = 900;
-      base.steerLinearity = 1.45;
-      base.steerStiffness = 1.55;
-      base.steerDamper = 0.55;
+      base.steerLinearity = 1.0;
+      base.steerStiffness = 1.0;
+      base.steerDamper = 0.08;
       base.throttleAxis = 1;
       base.throttleMode = 'rest_positive';
       base.throttleInvert = false;
@@ -402,9 +405,9 @@ export class InputManager {
       base.steerAxis = 0;
       base.steerInvert = false;
       base.steerMaxAngleDeg = 900;
-      base.steerLinearity = 1.4;
-      base.steerStiffness = 1.45;
-      base.steerDamper = 0.5;
+      base.steerLinearity = 1.0;
+      base.steerStiffness = 1.0;
+      base.steerDamper = 0.08;
       base.throttleAxis = 1;
       base.throttleMode = 'rest_positive';
       base.throttleInvert = false;
@@ -503,6 +506,7 @@ export class InputManager {
         this.pendingEvents.gearDown = true;
       }
       if (code === 'KeyR') this.pendingEvents.resetCar = true;
+      if (code === 'KeyV') this.pendingEvents.toggleExitCar = true;
     }
 
     this.keys.add(code);
@@ -1319,7 +1323,7 @@ export class InputManager {
         return {
           ok: true,
           method: 'webhid',
-          message: `Тест жорсткості/центру (${hidRes.summary}) надіслано. Щоб на Windows у Chrome завжди була фізична важкість керма, перемкніть у драйвері Thrustmaster пункт Auto-Center → «By the wheel (75%)».`,
+          message: `Сигнал (${hidRes.summary}) надіслано. Увага: на Windows драйвер Thrustmaster T248 зазвичай ігнорує FFB із браузера без локального DirectInput-моста.`,
         };
       }
     }
@@ -1373,14 +1377,14 @@ export class InputManager {
         return {
           ok: true,
           method: 'webhid',
-          message: `Імпульс (${hidRes.summary}) надіслано на ${devLabel}. Якщо фізичний руль крутиться занадто легко — у панелі Thrustmaster Windows виберіть Auto-Center: «By the wheel» (70–85%).`,
+          message: `Імпульс (${hidRes.summary}) надіслано на ${devLabel}. Якщо фізичний руль не реагує — на Windows Chrome не підтримує DirectInput FFB без локального ПК-моста.`,
         };
       }
       this.hidWriteStatus = 'blocked';
       return {
         ok: false,
         method: 'none',
-        message: `${devLabel} приймає лише загальний звіт (${hidRes.summary}) без FFB-каналу моторів. Для фізичної важкості T248 у браузері увімкніть у драйвері Windows: Auto-Center → «By the wheel (75%)» + Damper 100%.`,
+        message: `${devLabel} не відкриває FFB-канал моторів у браузері (${hidRes.summary}). Браузер Chrome на Windows не має доступу до DirectInput FFB Thrustmaster.`,
       };
     }
 
@@ -1456,7 +1460,7 @@ export class InputManager {
         ok: false,
         method: 'none',
         message:
-          'Windows блокує запис у мотори руля з браузера Chrome (драйвер Thrustmaster утримує DirectInput). Рішення без програм: у Панелі Thrustmaster Windows перемкніть Auto-Center на «By the wheel (75%)» і Damper 100% — тоді T248 одразу стане тугим як справжнє авто!',
+          'Windows блокує запис у мотори руля з браузера Chrome: Thrustmaster T248 приймає FFB лише від програм із DirectInput (не з веб-браузера).',
       };
     }
 
@@ -1464,7 +1468,7 @@ export class InputManager {
       ok: false,
       method: 'none',
       message:
-        'Chrome на Windows не передає DirectInput-віддачу автоматично. Натисніть «Підключити руль (WebHID / USB)» або виставте в Панелі Thrustmaster Windows: Auto-Center → «By the wheel (70–85%)» для реальної жорсткості руля.',
+        'Chrome на Windows не передає DirectInput FFB на мотори Thrustmaster T248 — у браузері фізичний опір руля не керується без локального ПК-моста DirectInput.',
     };
   }
 
@@ -1586,13 +1590,8 @@ export class InputManager {
     if (Math.abs(v) <= dz) return 0;
     const sign = Math.sign(v);
     const scaled = (Math.abs(v) - dz) / Math.max(0.01, 1 - dz);
-    const stiffness = Math.max(0.6, Math.min(2.4, this.config.steerStiffness ?? 1.35));
-    const angleWeight = Math.max(0, (this.config.steerMaxAngleDeg - 360) / 540) * 0.22;
-    const effectiveExp = Math.max(
-      0.85,
-      Math.min(2.85, this.config.steerLinearity + (stiffness - 1.0) * 0.48 + angleWeight),
-    );
-    const curved = Math.pow(Math.min(1, scaled), effectiveExp);
+    const exp = Math.max(0.75, Math.min(1.85, this.config.steerLinearity ?? 1.0));
+    const curved = Math.pow(Math.min(1, scaled), exp);
     return sign * curved;
   }
 
@@ -1613,6 +1612,7 @@ export class InputManager {
     this.pendingEvents.gearUp = false;
     this.pendingEvents.gearDown = false;
     this.pendingEvents.resetCar = false;
+    this.pendingEvents.toggleExitCar = false;
     return copy;
   }
 
@@ -1677,6 +1677,9 @@ export class InputManager {
         break;
       case 'resetCar':
         this.pendingEvents.resetCar = true;
+        break;
+      case 'toggleExitCar':
+        this.pendingEvents.toggleExitCar = true;
         break;
       case 'horn':
       case 'handbrake':
@@ -1746,13 +1749,16 @@ export class InputManager {
       const initRest = this.initialAxisRest.get(gp.index);
       const rawSteer = gp.axes[this.config.steerAxis] ?? 0;
       const gpSteerTarget = this.mapSteering(rawSteer);
-      const damper = Math.max(0, Math.min(1, this.config.steerDamper ?? 0.45));
-      const stiffness = Math.max(0.6, Math.min(2.4, this.config.steerStiffness ?? 1.35));
-      const rackRate = Math.max(5.5, 22 - damper * 11 - Math.max(0, stiffness - 1) * 3.5);
-      this.wheelSteerSmoothed +=
-        (gpSteerTarget - this.wheelSteerSmoothed) * Math.min(1, Math.max(0.01, dt) * rackRate);
-      if (Math.abs(this.wheelSteerSmoothed) < 0.002 && gpSteerTarget === 0) {
-        this.wheelSteerSmoothed = 0;
+      const damper = Math.max(0, Math.min(0.65, this.config.steerDamper ?? 0.1));
+      if (damper <= 0.02) {
+        this.wheelSteerSmoothed = gpSteerTarget;
+      } else {
+        const rackRate = Math.max(14, 34 - damper * 28);
+        this.wheelSteerSmoothed +=
+          (gpSteerTarget - this.wheelSteerSmoothed) * Math.min(1, Math.max(0.01, dt) * rackRate);
+        if (Math.abs(this.wheelSteerSmoothed) < 0.002 && gpSteerTarget === 0) {
+          this.wheelSteerSmoothed = 0;
+        }
       }
 
       if (
