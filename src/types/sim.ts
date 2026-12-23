@@ -94,7 +94,9 @@ export interface WheelCalibrationConfig {
   steerInvert: boolean;
   steerDeadzone: number; // 0 .. 0.2
   steerLinearity: number; // 1.0 (linear) .. 2.2 (smooth center for 900deg)
-  steerMaxAngleDeg: number; // Visual wheel rotation: 270 .. 900
+  steerStiffness: number; // 0.6 .. 2.4 (steering weight & progressive center firmness)
+  steerDamper: number; // 0 .. 1.0 (anti-wobble damping at speed & center)
+  steerMaxAngleDeg: number; // Wheel rotation: 270 .. 900
   maxSpeedKmh: number; // 40 .. 310 km/h configurable top speed
   throttleAxis: number;
   throttleInvert: boolean;
@@ -112,6 +114,12 @@ export interface WheelCalibrationConfig {
   brakeDeadzone: number; // 0 .. 0.15
   brakeMaxPress: number; // 0.35 .. 1.0 (travel needed for 100%)
   brakeStiffness: number; // 0.45 .. 2.4 (response curve exponent)
+  ffbEnabled: boolean;
+  ffbGain: number; // 0.1 .. 1.0 overall FFB strength
+  ffbSpring: number; // 0 .. 1.0 speed-based centering spring
+  ffbDamper: number; // 0 .. 1.0 wheel turning resistance / damper
+  ffbRoadEffects: number; // 0 .. 1.0 curbs, ABS & collision impulses
+  ffbBridgeEnabled: boolean; // optional local DirectInput WebSocket bridge (ws://127.0.0.1:24890)
   mouseSteering: boolean;
   mouseSensitivity: number;
   // Dynamic button index -> command mapping

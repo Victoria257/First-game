@@ -54,7 +54,9 @@ export const DEFAULT_WHEEL_CONFIG: WheelCalibrationConfig = {
   steerAxis: 0,
   steerInvert: false,
   steerDeadzone: 0.03,
-  steerLinearity: 1.35,
+  steerLinearity: 1.4,
+  steerStiffness: 1.35,
+  steerDamper: 0.45,
   steerMaxAngleDeg: 540,
   maxSpeedKmh: 140,
   throttleAxis: 1,
@@ -73,6 +75,12 @@ export const DEFAULT_WHEEL_CONFIG: WheelCalibrationConfig = {
   brakeDeadzone: 0.03,
   brakeMaxPress: 0.85,
   brakeStiffness: 1.15,
+  ffbEnabled: true,
+  ffbGain: 0.85,
+  ffbSpring: 0.8,
+  ffbDamper: 0.75,
+  ffbRoadEffects: 0.65,
+  ffbBridgeEnabled: false,
   mouseSteering: false,
   mouseSensitivity: 1.0,
   buttonBindings: { ...DEFAULT_BUTTON_BINDINGS },
@@ -167,8 +175,30 @@ interface NavigatorWithHID extends Navigator {
 
 export interface ForceFeedbackResult {
   ok: boolean;
-  method: 'webhid' | 'gamepad' | 'none';
+  method: 'webhid' | 'bridge' | 'gamepad' | 'none';
   message: string;
+}
+
+export interface FfbSimulationState {
+  speedKmh: number;
+  steerInput: number; // -1 .. +1
+  driftIntensity: number; // 0 .. 1
+  lateralLoad: number; // -1 .. +1
+  onRoughSurface: boolean;
+  absActive: boolean;
+  paused: boolean;
+}
+
+export interface FfbTelemetrySnapshot {
+  enabled: boolean;
+  activeMethod: 'webhid' | 'bridge' | 'gamepad' | 'driver_only';
+  hidWriteStatus: 'idle' | 'ok' | 'blocked';
+  bridgeConnected: boolean;
+  constantForce: number; // -1 .. +1
+  spring: number; // 0 .. 1
+  damper: number; // 0 .. 1
+  vibration: number; // 0 .. 1
+  lastError: string | null;
 }
 
 export interface GamepadDiagnostics {
@@ -232,6 +262,30 @@ export class InputManager {
   private keySteerSmooth = 0;
   private keyThrottleSmooth = 0;
   private keyBrakeSmooth = 0;
+  private wheelSteerSmoothed = 0;
+  private prevSteerForFfb = 0;
+  private steerAngularVel = 0;
+  private hidInitialized = false;
+  private hidWriteBusy = false;
+  private hidWriteStatus: 'idle' | 'ok' | 'blocked' = 'idle';
+  private hidLastError: string | null = null;
+  private ffbLastDispatchAt = 0;
+  private ffbLastRumbleAt = 0;
+  private ffbActiveIdleSent = true;
+  private ffbTestHoldUntil = 0;
+  private ffbTelemetry: FfbTelemetrySnapshot = {
+    enabled: true,
+    activeMethod: 'driver_only',
+    hidWriteStatus: 'idle',
+    bridgeConnected: false,
+    constantForce: 0,
+    spring: 0,
+    damper: 0,
+    vibration: 0,
+    lastError: null,
+  };
+  private bridgeWs: WebSocket | null = null;
+  private bridgeLastAttemptAt = 0;
   private pendingEvents: DiscreteInputEvents = {
     toggleLeftBlinker: false,
     toggleRightBlinker: false,
@@ -326,7 +380,9 @@ export class InputManager {
       base.steerAxis = 0;
       base.steerInvert = false;
       base.steerMaxAngleDeg = 900;
-      base.steerLinearity = 1.4;
+      base.steerLinearity = 1.45;
+      base.steerStiffness = 1.55;
+      base.steerDamper = 0.55;
       base.throttleAxis = 1;
       base.throttleMode = 'rest_positive';
       base.throttleInvert = false;
@@ -337,11 +393,18 @@ export class InputManager {
       base.brakeInvert = false;
       base.brakeRestValue = 1;
       base.brakeCalibrated = false;
+      base.ffbEnabled = true;
+      base.ffbGain = 0.9;
+      base.ffbSpring = 0.85;
+      base.ffbDamper = 0.8;
+      base.ffbRoadEffects = 0.7;
     } else if (preset === 'logitech') {
       base.steerAxis = 0;
       base.steerInvert = false;
       base.steerMaxAngleDeg = 900;
-      base.steerLinearity = 1.35;
+      base.steerLinearity = 1.4;
+      base.steerStiffness = 1.45;
+      base.steerDamper = 0.5;
       base.throttleAxis = 1;
       base.throttleMode = 'rest_positive';
       base.throttleInvert = false;
@@ -352,11 +415,18 @@ export class InputManager {
       base.brakeInvert = false;
       base.brakeRestValue = 1;
       base.brakeCalibrated = false;
+      base.ffbEnabled = true;
+      base.ffbGain = 0.85;
+      base.ffbSpring = 0.8;
+      base.ffbDamper = 0.75;
+      base.ffbRoadEffects = 0.65;
     } else {
       base.steerAxis = 0;
       base.steerInvert = false;
       base.steerMaxAngleDeg = 540;
       base.steerLinearity = 1.25;
+      base.steerStiffness = 1.1;
+      base.steerDamper = 0.25;
       base.throttleAxis = 5;
       base.throttleMode = 'rest_negative';
       base.throttleInvert = false;
@@ -367,6 +437,11 @@ export class InputManager {
       base.brakeInvert = false;
       base.brakeRestValue = -1;
       base.brakeCalibrated = false;
+      base.ffbEnabled = true;
+      base.ffbGain = 0.75;
+      base.ffbSpring = 0.55;
+      base.ffbDamper = 0.4;
+      base.ffbRoadEffects = 0.7;
     }
 
     this.saveConfig(base);
@@ -404,6 +479,7 @@ export class InputManager {
 
   private handleBlur(): void {
     this.keys.clear();
+    this.stopForceFeedback();
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
@@ -619,6 +695,9 @@ export class InputManager {
       await dev.open();
     }
     this.hidDevice = dev;
+    this.hidInitialized = false;
+    this.hidWriteStatus = 'idle';
+    this.hidLastError = null;
     this.buildHidReportMap(dev);
 
     if (this.onHidInputReportBound) {
@@ -934,6 +1013,325 @@ export class InputManager {
     return { sent: false, hasFfbChannel, reason: lastError || 'blocked_by_os_driver' };
   }
 
+  public getFfbTelemetry(): FfbTelemetrySnapshot {
+    return { ...this.ffbTelemetry };
+  }
+
+  public ensureBridgeConnection(): void {
+    if (!this.config.ffbBridgeEnabled) {
+      if (this.bridgeWs) {
+        try {
+          this.bridgeWs.close();
+        } catch {
+          // ignore
+        }
+        this.bridgeWs = null;
+      }
+      return;
+    }
+    if (
+      this.bridgeWs &&
+      (this.bridgeWs.readyState === WebSocket.OPEN ||
+        this.bridgeWs.readyState === WebSocket.CONNECTING)
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (now - this.bridgeLastAttemptAt < 5000) return;
+    this.bridgeLastAttemptAt = now;
+    try {
+      const ws = new WebSocket('ws://127.0.0.1:24890');
+      ws.onopen = () => {
+        this.ffbTelemetry.bridgeConnected = true;
+      };
+      ws.onclose = () => {
+        this.ffbTelemetry.bridgeConnected = false;
+        if (this.bridgeWs === ws) this.bridgeWs = null;
+      };
+      ws.onerror = () => {
+        this.ffbTelemetry.bridgeConnected = false;
+      };
+      this.bridgeWs = ws;
+    } catch {
+      this.ffbTelemetry.bridgeConnected = false;
+    }
+  }
+
+  private async writeContinuousWebHidFfb(
+    constantForce: number,
+    spring: number,
+    damper: number,
+  ): Promise<void> {
+    const dev = this.hidDevice;
+    if (!dev || !dev.opened || this.hidWriteBusy) return;
+
+    const collections = dev.collections ?? [];
+    const pidCollection = collections.find((c) => c.usagePage === 0x0f);
+    const tmReport = collections
+      .flatMap((c) => c.outputReports ?? [])
+      .find((r) => r.reportId === 0x60);
+    const pidReport = pidCollection?.outputReports?.[0];
+    const targetReport = tmReport ?? pidReport;
+    if (!targetReport) return;
+
+    const rid = targetReport.reportId ?? 0;
+    const byteLen = this.getReportByteLength(targetReport);
+    const makeBuf = (bytes: number[]): Uint8Array<ArrayBuffer> => {
+      const buf = new Uint8Array(new ArrayBuffer(byteLen));
+      for (let k = 0; k < Math.min(bytes.length, byteLen); k++) {
+        buf[k] = bytes[k];
+      }
+      return buf;
+    };
+
+    const gainByte = Math.round(Math.min(255, Math.max(0, this.config.ffbGain * 255)));
+    const signedForce = Math.round(Math.max(-1, Math.min(1, constantForce)) * 127);
+    const lo = signedForce & 0xff;
+    const hi = (signedForce >> 8) & 0xff;
+    const springByte = Math.round(Math.max(0, Math.min(1, spring)) * 255);
+    const damperByte = Math.round(Math.max(0, Math.min(1, damper)) * 255);
+
+    this.hidWriteBusy = true;
+    try {
+      if (dev.vendorId === 0x044f && rid === 0x60) {
+        if (!this.hidInitialized) {
+          await dev.sendReport(rid, makeBuf([0x43, gainByte]));
+          await dev.sendReport(rid, makeBuf([0x01, 0x05]));
+          this.hidInitialized = true;
+        }
+        await dev.sendReport(rid, makeBuf([0x00, 0x01, lo, hi, springByte, damperByte]));
+      } else {
+        await dev.sendReport(rid, makeBuf([0x01, lo, hi, springByte, damperByte, 0x00, 0x00]));
+      }
+      this.hidWriteStatus = 'ok';
+      this.hidLastError = null;
+    } catch (err) {
+      this.hidWriteStatus = 'blocked';
+      this.hidLastError = err instanceof Error ? err.message : String(err);
+    } finally {
+      this.hidWriteBusy = false;
+    }
+  }
+
+  public stopForceFeedback(): void {
+    this.ffbTestHoldUntil = 0;
+    this.ffbTelemetry.constantForce = 0;
+    this.ffbTelemetry.spring = 0;
+    this.ffbTelemetry.damper = 0;
+    this.ffbTelemetry.vibration = 0;
+
+    if (this.bridgeWs && this.bridgeWs.readyState === WebSocket.OPEN) {
+      try {
+        this.bridgeWs.send(
+          JSON.stringify({
+            type: 'ffb',
+            gain: 0,
+            spring: 0,
+            damper: 0,
+            constantForce: 0,
+            vibration: 0,
+            maxAngleDeg: this.config.steerMaxAngleDeg,
+          }),
+        );
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!this.ffbActiveIdleSent && this.hidDevice?.opened) {
+      this.ffbActiveIdleSent = true;
+      void this.writeContinuousWebHidFfb(0, 0, 0);
+    }
+  }
+
+  public updateForceFeedback(dt: number, sim: FfbSimulationState): void {
+    const enabled = Boolean(this.config.ffbEnabled);
+    this.ffbTelemetry.enabled = enabled;
+    const bridgeOpen = this.bridgeWs?.readyState === WebSocket.OPEN;
+    this.ffbTelemetry.bridgeConnected = Boolean(bridgeOpen);
+    this.ffbTelemetry.hidWriteStatus = this.hidWriteStatus;
+    this.ffbTelemetry.lastError = this.hidLastError;
+
+    if (this.config.ffbBridgeEnabled) {
+      this.ensureBridgeConnection();
+    }
+
+    if (Date.now() < this.ffbTestHoldUntil) {
+      return;
+    }
+
+    if (!enabled || sim.paused) {
+      this.stopForceFeedback();
+      return;
+    }
+
+    const gain = Math.max(0.1, Math.min(1, this.config.ffbGain ?? 0.85));
+    const speedFactor = Math.min(1, Math.max(0, sim.speedKmh) / 95);
+
+    // Speed-sensitive centering spring + steering damper stiffness
+    const spring = Math.min(
+      1,
+      (0.24 + speedFactor * 0.76) * (this.config.ffbSpring ?? 0.8) * gain,
+    );
+    const damper = Math.min(
+      1,
+      (0.28 + (this.config.steerDamper ?? 0.45) * 0.55) * (this.config.ffbDamper ?? 0.75) * gain,
+    );
+
+    // Constant aligning torque + velocity damping resistance + drift countersteer pull
+    const springPull = -sim.steerInput * spring * 0.72;
+    const dampingTorque = -Math.max(-0.55, Math.min(0.55, this.steerAngularVel * 0.14)) * damper;
+    const lateralAlign = -sim.lateralLoad * (0.45 + speedFactor * 0.35) * gain;
+    const constantForce = Math.max(-1, Math.min(1, springPull * 0.65 + lateralAlign * 0.55 + dampingTorque));
+
+    const roughTerm = sim.onRoughSurface && sim.speedKmh > 6 ? 0.55 : 0;
+    const absTerm = sim.absActive && sim.speedKmh > 12 ? 0.65 : 0;
+    const driftTerm = sim.driftIntensity * 0.45;
+    const vibration = Math.min(
+      1,
+      Math.max(roughTerm, absTerm, driftTerm) * (this.config.ffbRoadEffects ?? 0.65) * gain,
+    );
+
+    this.ffbTelemetry.constantForce = constantForce;
+    this.ffbTelemetry.spring = spring;
+    this.ffbTelemetry.damper = damper;
+    this.ffbTelemetry.vibration = vibration;
+    this.ffbTelemetry.activeMethod = bridgeOpen
+      ? 'bridge'
+      : this.hidDevice && this.hidWriteStatus === 'ok'
+        ? 'webhid'
+        : 'driver_only';
+
+    const now = performance.now();
+    if (now - this.ffbLastDispatchAt >= 36) {
+      this.ffbLastDispatchAt = now;
+      this.ffbActiveIdleSent = false;
+
+      if (bridgeOpen && this.bridgeWs) {
+        try {
+          this.bridgeWs.send(
+            JSON.stringify({
+              type: 'ffb',
+              gain,
+              spring,
+              damper,
+              constantForce,
+              vibration,
+              maxAngleDeg: this.config.steerMaxAngleDeg,
+            }),
+          );
+        } catch {
+          // ignore
+        }
+      }
+
+      if (this.hidDevice?.opened && this.hidWriteStatus !== 'blocked') {
+        void this.writeContinuousWebHidFfb(constantForce, spring, damper);
+      }
+    }
+
+    if (
+      vibration > 0.2 &&
+      now - this.ffbLastRumbleAt >= 120 &&
+      typeof navigator.getGamepads === 'function'
+    ) {
+      this.ffbLastRumbleAt = now;
+      const gp = this.pickActiveGamepadRaw();
+      const actuator = (gp as unknown as {
+        vibrationActuator?: {
+          playEffect?: (
+            type: string,
+            params: {
+              startDelay?: number;
+              duration: number;
+              weakMagnitude: number;
+              strongMagnitude: number;
+            },
+          ) => Promise<string | void>;
+        };
+      } | null)?.vibrationActuator;
+      if (actuator?.playEffect) {
+        this.ffbTelemetry.activeMethod = bridgeOpen ? 'bridge' : 'gamepad';
+        void actuator
+          .playEffect('dual-rumble', {
+            startDelay: 0,
+            duration: 95,
+            weakMagnitude: Math.min(1, vibration),
+            strongMagnitude: Math.min(1, vibration * 0.78),
+          })
+          .catch(() => {});
+      }
+    }
+    void dt;
+  }
+
+  public async testForceFeedbackMode(
+    mode: 'left' | 'right' | 'spring' | 'impact' | 'stop',
+  ): Promise<ForceFeedbackResult> {
+    if (mode === 'stop') {
+      this.stopForceFeedback();
+      return {
+        ok: true,
+        method: this.bridgeWs?.readyState === WebSocket.OPEN ? 'bridge' : 'none',
+        message: 'Зусилля віддачі (FFB) скинуто в нуль.',
+      };
+    }
+
+    const gain = Math.max(0.25, this.config.ffbGain ?? 0.85);
+    const dir = mode === 'left' ? -1 : 1;
+    const cf = mode === 'spring' ? 0 : dir * gain * (mode === 'impact' ? 1 : 0.75);
+    const sp = mode === 'spring' ? gain : this.config.ffbSpring * gain;
+    const dm = mode === 'spring' ? gain : this.config.ffbDamper * gain;
+    const vib = mode === 'impact' ? gain : 0;
+
+    this.ffbTestHoldUntil = Date.now() + 750;
+    this.ffbTelemetry.constantForce = cf;
+    this.ffbTelemetry.spring = sp;
+    this.ffbTelemetry.damper = dm;
+    this.ffbTelemetry.vibration = vib;
+
+    if (this.bridgeWs && this.bridgeWs.readyState === WebSocket.OPEN) {
+      try {
+        this.bridgeWs.send(
+          JSON.stringify({
+            type: 'ffb',
+            gain,
+            spring: sp,
+            damper: dm,
+            constantForce: cf,
+            vibration: vib,
+            maxAngleDeg: this.config.steerMaxAngleDeg,
+          }),
+        );
+        return {
+          ok: true,
+          method: 'bridge',
+          message: `Тест «${mode}» надіслано через локальний DirectInput-міст!`,
+        };
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (mode === 'spring') {
+      const hidRes = await this.trySendWebHidPulse(gain * 0.85, 520, 1);
+      if (hidRes.sent && hidRes.hasFfbChannel) {
+        return {
+          ok: true,
+          method: 'webhid',
+          message: `Тест жорсткості/центру (${hidRes.summary}) надіслано. Щоб на Windows у Chrome завжди була фізична важкість керма, перемкніть у драйвері Thrustmaster пункт Auto-Center → «By the wheel (75%)».`,
+        };
+      }
+    }
+
+    return this.triggerForceFeedbackDetailed(
+      gain,
+      mode === 'impact' ? gain : gain * 0.7,
+      mode === 'impact' ? 380 : 500,
+      dir,
+    );
+  }
+
   public async triggerForceFeedbackDetailed(
     strong = 0.95,
     weak = 0.75,
@@ -943,21 +1341,46 @@ export class InputManager {
     const sVal = Math.min(1, Math.max(0.15, strong));
     const wVal = Math.min(1, Math.max(0.1, weak));
 
+    if (this.bridgeWs && this.bridgeWs.readyState === WebSocket.OPEN) {
+      try {
+        this.bridgeWs.send(
+          JSON.stringify({
+            type: 'ffb',
+            gain: this.config.ffbGain,
+            spring: this.config.ffbSpring,
+            damper: this.config.ffbDamper,
+            constantForce: dirSign * sVal,
+            vibration: wVal,
+            maxAngleDeg: this.config.steerMaxAngleDeg,
+          }),
+        );
+        return {
+          ok: true,
+          method: 'bridge',
+          message: 'Імпульс віддачі надіслано на руль через локальний DirectInput-міст!',
+        };
+      } catch {
+        // fallback to WebHID/Gamepad
+      }
+    }
+
     // 1. Try direct WebHID Force Feedback first (needed for Thrustmaster T248 / steering wheels)
     const hidRes = await this.trySendWebHidPulse(sVal, durationMs, dirSign);
     if (hidRes.sent) {
       const devLabel = this.getWebHidDeviceName() ?? 'B696';
       if (hidRes.hasFfbChannel) {
+        this.hidWriteStatus = 'ok';
         return {
           ok: true,
           method: 'webhid',
-          message: `Імпульс (${hidRes.summary}) надіслано на ${devLabel}. Якщо фізичний руль мовчить — Windows блокує мотори (DirectInput), адже в браузерах на Windows Thrustmaster FFB не передається без окремого ПК-драйвера/мосту.`,
+          message: `Імпульс (${hidRes.summary}) надіслано на ${devLabel}. Якщо фізичний руль крутиться занадто легко — у панелі Thrustmaster Windows виберіть Auto-Center: «By the wheel» (70–85%).`,
         };
       }
+      this.hidWriteStatus = 'blocked';
       return {
         ok: false,
         method: 'none',
-        message: `${devLabel} приймає лише загальний звіт (${hidRes.summary}) без FFB-каналу моторів. На Windows драйвер Thrustmaster блокує віддачу для браузера Chrome (на відміну від нативних ПК-ігор через DirectInput).`,
+        message: `${devLabel} приймає лише загальний звіт (${hidRes.summary}) без FFB-каналу моторів. Для фізичної важкості T248 у браузері увімкніть у драйвері Windows: Auto-Center → «By the wheel (75%)» + Damper 100%.`,
       };
     }
 
@@ -1028,11 +1451,12 @@ export class InputManager {
     }
 
     if (hidRes.reason && hidRes.reason !== 'no_hid') {
+      this.hidWriteStatus = 'blocked';
       return {
         ok: false,
         method: 'none',
         message:
-          'Драйвер Thrustmaster на Windows утримує ексклюзивний DirectInput-доступ до моторів FFB і блокує запис із браузера. У звичайних іграх віддача працює напряму через DirectInput, а в браузері працює візуальний і звуковий удар.',
+          'Windows блокує запис у мотори руля з браузера Chrome (драйвер Thrustmaster утримує DirectInput). Рішення без програм: у Панелі Thrustmaster Windows перемкніть Auto-Center на «By the wheel (75%)» і Damper 100% — тоді T248 одразу стане тугим як справжнє авто!',
       };
     }
 
@@ -1040,7 +1464,7 @@ export class InputManager {
       ok: false,
       method: 'none',
       message:
-        'Браузер Chrome не передає DirectInput-віддачу Thrustmaster T248 автоматично (на відміну від ПК-ігор). Спробуйте натиснути «Підключити руль через WebHID (T248)».',
+        'Chrome на Windows не передає DirectInput-віддачу автоматично. Натисніть «Підключити руль (WebHID / USB)» або виставте в Панелі Thrustmaster Windows: Auto-Center → «By the wheel (70–85%)» для реальної жорсткості руля.',
     };
   }
 
@@ -1162,7 +1586,13 @@ export class InputManager {
     if (Math.abs(v) <= dz) return 0;
     const sign = Math.sign(v);
     const scaled = (Math.abs(v) - dz) / Math.max(0.01, 1 - dz);
-    const curved = Math.pow(Math.min(1, scaled), this.config.steerLinearity);
+    const stiffness = Math.max(0.6, Math.min(2.4, this.config.steerStiffness ?? 1.35));
+    const angleWeight = Math.max(0, (this.config.steerMaxAngleDeg - 360) / 540) * 0.22;
+    const effectiveExp = Math.max(
+      0.85,
+      Math.min(2.85, this.config.steerLinearity + (stiffness - 1.0) * 0.48 + angleWeight),
+    );
+    const curved = Math.pow(Math.min(1, scaled), effectiveExp);
     return sign * curved;
   }
 
@@ -1315,9 +1745,21 @@ export class InputManager {
       usingWheel = true;
       const initRest = this.initialAxisRest.get(gp.index);
       const rawSteer = gp.axes[this.config.steerAxis] ?? 0;
-      const gpSteer = this.mapSteering(rawSteer);
-      if (Math.abs(gpSteer) > 0.001 || (!kLeft && !kRight && !this.config.mouseSteering)) {
-        steer = gpSteer;
+      const gpSteerTarget = this.mapSteering(rawSteer);
+      const damper = Math.max(0, Math.min(1, this.config.steerDamper ?? 0.45));
+      const stiffness = Math.max(0.6, Math.min(2.4, this.config.steerStiffness ?? 1.35));
+      const rackRate = Math.max(5.5, 22 - damper * 11 - Math.max(0, stiffness - 1) * 3.5);
+      this.wheelSteerSmoothed +=
+        (gpSteerTarget - this.wheelSteerSmoothed) * Math.min(1, Math.max(0.01, dt) * rackRate);
+      if (Math.abs(this.wheelSteerSmoothed) < 0.002 && gpSteerTarget === 0) {
+        this.wheelSteerSmoothed = 0;
+      }
+
+      if (
+        Math.abs(this.wheelSteerSmoothed) > 0.001 ||
+        (!kLeft && !kRight && !this.config.mouseSteering)
+      ) {
+        steer = this.wheelSteerSmoothed;
       }
 
       if (gp.axes.length > this.config.throttleAxis) {
@@ -1354,8 +1796,14 @@ export class InputManager {
       }
     }
 
+    const clampedSteer = Math.max(-1, Math.min(1, steer));
+    const safeDt = Math.max(0.004, dt);
+    const instantVel = (clampedSteer - this.prevSteerForFfb) / safeDt;
+    this.steerAngularVel += (instantVel - this.steerAngularVel) * Math.min(1, safeDt * 12);
+    this.prevSteerForFfb = clampedSteer;
+
     return {
-      steer: Math.max(-1, Math.min(1, steer)),
+      steer: clampedSteer,
       throttle: Math.max(0, Math.min(1, throttle)),
       brake: Math.max(0, Math.min(1, brake)),
       handbrake: kHandbrake || gpHandbrake,
@@ -1366,6 +1814,15 @@ export class InputManager {
   }
 
   public dispose(): void {
+    this.stopForceFeedback();
+    if (this.bridgeWs) {
+      try {
+        this.bridgeWs.close();
+      } catch {
+        // ignore
+      }
+      this.bridgeWs = null;
+    }
     window.removeEventListener('keydown', this.onKeyDownBound);
     window.removeEventListener('keyup', this.onKeyUpBound);
     window.removeEventListener('mousemove', this.onMouseMoveBound);

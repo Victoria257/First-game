@@ -27,6 +27,7 @@ import {
 import {
   inferPedalCalibration,
   WHEEL_COMMAND_OPTIONS,
+  type FfbTelemetrySnapshot,
   type GamepadDiagnostics,
   type InputManager,
 } from '../sim/inputManager';
@@ -90,6 +91,13 @@ function getStiffnessLabel(val: number): string {
   return 'Жорстка';
 }
 
+function getSteerWeightLabel(val: number): string {
+  if (val < 0.9) return 'Легкий';
+  if (val <= 1.25) return 'Стандарт';
+  if (val <= 1.65) return 'Важкий (як авто)';
+  return 'Спорт (дуже жорсткий)';
+}
+
 export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   open,
   initialTab = 'wheel',
@@ -133,6 +141,9 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   const [configNotice, setConfigNotice] = useState<string | null>(null);
   const [diagnostics, setDiagnostics] = useState<GamepadDiagnostics>(() =>
     inputManager.getGamepadDiagnostics(),
+  );
+  const [ffbTelemetry, setFfbTelemetry] = useState<FfbTelemetrySnapshot>(() =>
+    inputManager.getFfbTelemetry(),
   );
 
   const activityRef = useRef<Record<number, AxisActivityInfo>>({});
@@ -181,6 +192,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
         throttle: polled.throttle,
         brake: polled.brake,
       });
+      setFfbTelemetry(inputManager.getFfbTelemetry());
 
       const activeGp =
         (config.preferredGamepadIndex !== null
@@ -903,8 +915,13 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
               {/* Steering & Pedals Stiffness / Sensitivity Tuning */}
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                 {/* Steering */}
-                <div className="rounded-xl border border-white/10 bg-zinc-950/50 p-4 space-y-3">
-                  <div className="text-sm font-semibold text-white">Кермо</div>
+                <div className="rounded-xl border border-sky-500/25 bg-zinc-950/50 p-4 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-sm font-semibold text-white">Кермо (важкість і кут)</span>
+                    <span className="font-mono-num text-xs text-sky-300">
+                      {config.steerMaxAngleDeg}°
+                    </span>
+                  </div>
 
                   <label className="block text-xs text-zinc-400">
                     Вісь руля
@@ -921,8 +938,61 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                     </select>
                   </label>
 
+                  <div>
+                    <div className="text-xs text-zinc-400 mb-1.5">Кут повороту руля</div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[360, 540, 720, 900].map((deg) => (
+                        <button
+                          key={deg}
+                          type="button"
+                          onClick={() => updateCfg({ steerMaxAngleDeg: deg })}
+                          className={`rounded-lg py-1 font-mono-num text-xs font-medium transition-colors ${
+                            config.steerMaxAngleDeg === deg
+                              ? 'bg-sky-400 text-zinc-950 font-bold'
+                              : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                          }`}
+                        >
+                          {deg}°
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   <label className="block text-xs text-zinc-400">
-                    Мертва зона:{' '}
+                    Жорсткість керування:{' '}
+                    <span className="font-mono-num text-sky-300">
+                      {(config.steerStiffness ?? 1.35).toFixed(2)} ·{' '}
+                      {getSteerWeightLabel(config.steerStiffness ?? 1.35)}
+                    </span>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={2.4}
+                      step={0.05}
+                      value={config.steerStiffness ?? 1.35}
+                      onChange={(e) => updateCfg({ steerStiffness: Number(e.target.value) })}
+                      className="mt-1 w-full accent-sky-400"
+                    />
+                  </label>
+
+                  <label className="block text-xs text-zinc-400">
+                    Стійкість (демпфер у нулі):{' '}
+                    <span className="font-mono-num text-zinc-200">
+                      {Math.round((config.steerDamper ?? 0.45) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.0}
+                      step={0.05}
+                      value={config.steerDamper ?? 0.45}
+                      onChange={(e) => updateCfg({ steerDamper: Number(e.target.value) })}
+                      className="mt-1 w-full accent-sky-400"
+                    />
+                  </label>
+
+                  <label className="block text-xs text-zinc-400">
+                    Мертва зона центру:{' '}
                     <span className="font-mono-num text-zinc-200">
                       {Math.round(config.steerDeadzone * 100)}%
                     </span>
@@ -938,7 +1008,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   </label>
 
                   <label className="block text-xs text-zinc-400">
-                    Плавність центру:{' '}
+                    Плавність центру (для 900°):{' '}
                     <span className="font-mono-num text-zinc-200">
                       {config.steerLinearity.toFixed(2)}
                     </span>
@@ -1177,64 +1247,324 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                 </div>
               </div>
 
-              {/* Wheel rotation angle & Mouse Steering */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div className="rounded-xl border border-white/10 bg-zinc-950/50 p-4 space-y-2">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                    <Gauge className="h-4 w-4 text-amber-400" />
-                    Кут повороту візуального руля
+              {/* Force Feedback (Віддача руля + жорсткість моторів T248) */}
+              <div className="rounded-xl border border-amber-400/25 bg-zinc-950/70 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <Zap className="h-4 w-4 text-amber-400" />
+                    <div>
+                      <div className="text-sm font-semibold text-white">
+                        Віддача руля (Force Feedback) та фізичний опір
+                      </div>
+                      <div className="text-xs text-zinc-400">
+                        Пружина повернення в центр, важкість повороту на швидкості та відбій на ямах/бордюрах
+                      </div>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
-                    {[270, 540, 900].map((deg) => (
-                      <button
-                        key={deg}
-                        type="button"
-                        onClick={() => updateCfg({ steerMaxAngleDeg: deg })}
-                        className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                          config.steerMaxAngleDeg === deg
-                            ? 'bg-amber-400 text-zinc-950'
-                            : 'bg-white/10 text-zinc-300 hover:bg-white/15'
-                        }`}
-                      >
-                        {deg}°
-                      </button>
-                    ))}
+
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-semibold ${
+                        ffbTelemetry.activeMethod === 'bridge'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : ffbTelemetry.activeMethod === 'webhid'
+                            ? 'bg-sky-500/20 text-sky-300'
+                            : ffbTelemetry.activeMethod === 'gamepad'
+                              ? 'bg-amber-400/20 text-amber-300'
+                              : 'bg-zinc-800 text-zinc-300'
+                      }`}
+                    >
+                      Канал:{' '}
+                      {ffbTelemetry.activeMethod === 'bridge'
+                        ? 'DirectInput-міст'
+                        : ffbTelemetry.activeMethod === 'webhid'
+                          ? 'WebHID (USB)'
+                          : ffbTelemetry.activeMethod === 'gamepad'
+                            ? 'Gamepad Haptics'
+                            : 'Драйвер руля (By the wheel)'}
+                    </span>
+
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={config.ffbEnabled ?? true}
+                        onChange={(e) => {
+                          updateCfg({ ffbEnabled: e.target.checked });
+                          if (!e.target.checked) inputManager.stopForceFeedback();
+                        }}
+                        className="h-4 w-4 accent-amber-400"
+                      />
+                      <span>Увімкнено</span>
+                    </label>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-white/10 bg-zinc-950/50 p-4 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-white">
-                      Керування мишкою (якщо немає руля)
+                {/* Live FFB Output Bars */}
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 rounded-xl border border-white/10 bg-zinc-900/60 p-3">
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                      <span>Зусилля / Опір</span>
+                      <span className="font-mono-num text-amber-300">
+                        {Math.round(ffbTelemetry.constantForce * 100)}%
+                      </span>
+                    </div>
+                    <div className="relative h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className="absolute top-0 bottom-0 w-2.5 -ml-1.25 rounded-full bg-amber-400 transition-transform duration-75"
+                        style={{ left: `${(ffbTelemetry.constantForce * 0.5 + 0.5) * 100}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                      <span>Пружина центру</span>
+                      <span className="font-mono-num text-sky-300">
+                        {Math.round(ffbTelemetry.spring * 100)}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className="h-full bg-sky-400 transition-all duration-75"
+                        style={{ width: `${ffbTelemetry.spring * 100}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                      <span>Демпфер ваги</span>
+                      <span className="font-mono-num text-emerald-300">
+                        {Math.round(ffbTelemetry.damper * 100)}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className="h-full bg-emerald-400 transition-all duration-75"
+                        style={{ width: `${ffbTelemetry.damper * 100}%` }}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-[11px] text-zinc-400 mb-1">
+                      <span>Дорога / ABS</span>
+                      <span className="font-mono-num text-rose-300">
+                        {Math.round(ffbTelemetry.vibration * 100)}%
+                      </span>
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800">
+                      <div
+                        className="h-full bg-rose-400 transition-all duration-75"
+                        style={{ width: `${ffbTelemetry.vibration * 100}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* FFB Sliders */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <label className="block text-xs text-zinc-400">
+                    Загальна сила FFB:{' '}
+                    <span className="font-mono-num text-amber-300">
+                      {Math.round((config.ffbGain ?? 0.85) * 100)}%
                     </span>
                     <input
-                      type="checkbox"
-                      checked={config.mouseSteering}
-                      onChange={(e) => updateCfg({ mouseSteering: e.target.checked })}
-                      className="h-4 w-4 accent-amber-400 cursor-pointer"
+                      type="range"
+                      min={0.1}
+                      max={1.0}
+                      step={0.05}
+                      value={config.ffbGain ?? 0.85}
+                      onChange={(e) => updateCfg({ ffbGain: Number(e.target.value) })}
+                      className="mt-1 w-full accent-amber-400"
                     />
-                  </div>
-                  <p className="text-xs text-zinc-400">
-                    Дозволяє плавно повертати кермо рухом миші, а газ/гальма — клавішами W/S.
-                  </p>
-                  {config.mouseSteering && (
-                    <label className="block pt-1 text-xs text-zinc-400">
-                      Чутливість миші:{' '}
-                      <span className="font-mono-num text-zinc-200">
-                        {config.mouseSensitivity.toFixed(2)}x
-                      </span>
-                      <input
-                        type="range"
-                        min={0.4}
-                        max={2.2}
-                        step={0.05}
-                        value={config.mouseSensitivity}
-                        onChange={(e) => updateCfg({ mouseSensitivity: Number(e.target.value) })}
-                        className="mt-1 w-full accent-amber-400"
-                      />
-                    </label>
-                  )}
+                  </label>
+
+                  <label className="block text-xs text-zinc-400">
+                    Пружина повернення:{' '}
+                    <span className="font-mono-num text-sky-300">
+                      {Math.round((config.ffbSpring ?? 0.8) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.0}
+                      step={0.05}
+                      value={config.ffbSpring ?? 0.8}
+                      onChange={(e) => updateCfg({ ffbSpring: Number(e.target.value) })}
+                      className="mt-1 w-full accent-sky-400"
+                    />
+                  </label>
+
+                  <label className="block text-xs text-zinc-400">
+                    Важкість / Демпфер:{' '}
+                    <span className="font-mono-num text-emerald-300">
+                      {Math.round((config.ffbDamper ?? 0.75) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.0}
+                      step={0.05}
+                      value={config.ffbDamper ?? 0.75}
+                      onChange={(e) => updateCfg({ ffbDamper: Number(e.target.value) })}
+                      className="mt-1 w-full accent-emerald-400"
+                    />
+                  </label>
+
+                  <label className="block text-xs text-zinc-400">
+                    Удари / Бордюри / ABS:{' '}
+                    <span className="font-mono-num text-rose-300">
+                      {Math.round((config.ffbRoadEffects ?? 0.65) * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1.0}
+                      step={0.05}
+                      value={config.ffbRoadEffects ?? 0.65}
+                      onChange={(e) => updateCfg({ ffbRoadEffects: Number(e.target.value) })}
+                      className="mt-1 w-full accent-rose-400"
+                    />
+                  </label>
                 </div>
+
+                {/* Directional Force Feedback Tests */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-zinc-400 mr-1">Перевірка моторів:</span>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await inputManager.testForceFeedbackMode('left');
+                      setFfbStatus(res.message);
+                      setFfbTelemetry(inputManager.getFfbTelemetry());
+                    }}
+                    className="rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors"
+                  >
+                    ◀ Потягнути вліво
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await inputManager.testForceFeedbackMode('spring');
+                      setFfbStatus(res.message);
+                      setFfbTelemetry(inputManager.getFfbTelemetry());
+                    }}
+                    className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 transition-colors"
+                  >
+                    Тест жорсткості центру
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await inputManager.testForceFeedbackMode('right');
+                      setFfbStatus(res.message);
+                      setFfbTelemetry(inputManager.getFfbTelemetry());
+                    }}
+                    className="rounded-lg border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 transition-colors"
+                  >
+                    Потягнути вправо ▶
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await inputManager.testForceFeedbackMode('impact');
+                      setFfbStatus(res.message);
+                      setFfbTelemetry(inputManager.getFfbTelemetry());
+                    }}
+                    className="rounded-lg border border-amber-400/35 bg-amber-400/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-400/25 transition-colors"
+                  >
+                    Імітація удару
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const res = await inputManager.testForceFeedbackMode('stop');
+                      setFfbStatus(res.message);
+                      setFfbTelemetry(inputManager.getFfbTelemetry());
+                    }}
+                    className="rounded-lg border border-white/10 bg-zinc-900 px-2.5 py-1.5 text-xs text-zinc-400 hover:text-white transition-colors"
+                  >
+                    Скинути зусилля
+                  </button>
+                </div>
+
+                {/* Practical Hardware Guide for Thrustmaster T248 on Windows Chrome */}
+                <div className="rounded-xl border border-sky-400/25 bg-sky-500/10 px-3.5 py-3 text-xs leading-relaxed text-zinc-200 space-y-1.5">
+                  <div className="font-semibold text-sky-300">
+                    Як зробити реальну жорсткість і віддачу на Thrustmaster T248 у браузері Chrome (Windows 11):
+                  </div>
+                  <p>
+                    1. <span className="font-semibold text-white">Чому 900° гуляє легко без налаштування драйвера:</span>{' '}
+                    у Windows драйвер Thrustmaster блокує прямі команди моторів (DirectInput) із браузера, а{' '}
+                    <em>Auto-Center</em> за замовчуванням стоїть у режимі <em>«By the game»</em> — тому мотори взагалі вимкнені.
+                  </p>
+                  <p>
+                    2. <span className="font-semibold text-white">Рішення в драйвері за 10 секунд:</span>{' '}
+                    натисніть <span className="font-mono-num text-amber-300">Win + R</span> → введіть{' '}
+                    <span className="font-mono-num text-amber-300">joy.cpl</span> → оберіть{' '}
+                    <span className="font-semibold">Thrustmaster T248</span> →{' '}
+                    <span className="font-semibold">Properties → Gain Settings</span> → перемкніть{' '}
+                    <span className="font-semibold text-emerald-300">Auto-Center Settings: «By the wheel» (70–85%)</span>{' '}
+                    та поставте <span className="font-semibold text-emerald-300">Damper: 100%</span> і{' '}
+                    <span className="font-semibold text-emerald-300">Overall Strength: 100%</span>. Руль одразу стане тугим і сам повертатиметься в центр!
+                  </p>
+                  <p>
+                    3. <span className="font-semibold text-white">Екран на самому рулі (кнопка MODE):</span>{' '}
+                    перевірте <span className="font-mono-num text-amber-300">ROT = 900°</span>,{' '}
+                    <span className="font-mono-num text-amber-300">FFB = FFB2</span> (або FFB3 для сильнішої жорсткості) та{' '}
+                    <span className="font-mono-num text-amber-300">FORCE = 100%</span>.
+                  </p>
+                  <label className="flex items-center gap-2 pt-1 text-[11px] text-zinc-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config.ffbBridgeEnabled)}
+                      onChange={(e) => {
+                        updateCfg({ ffbBridgeEnabled: e.target.checked });
+                        inputManager.ensureBridgeConnection();
+                      }}
+                      className="rounded accent-sky-400"
+                    />
+                    <span>
+                      Опціонально: підключатися до локального DirectInput-моста (ws://127.0.0.1:24890)
+                    </span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Mouse Steering (fallback when no wheel connected) */}
+              <div className="rounded-xl border border-white/10 bg-zinc-950/50 p-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-sm font-semibold text-white">
+                    Керування мишкою (якщо немає руля)
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={config.mouseSteering}
+                    onChange={(e) => updateCfg({ mouseSteering: e.target.checked })}
+                    className="h-4 w-4 accent-amber-400 cursor-pointer"
+                  />
+                </div>
+                <p className="text-xs text-zinc-400">
+                  Дозволяє плавно повертати кермо рухом миші, а газ/гальма — клавішами W/S.
+                </p>
+                {config.mouseSteering && (
+                  <label className="block pt-1 text-xs text-zinc-400">
+                    Чутливість миші:{' '}
+                    <span className="font-mono-num text-zinc-200">
+                      {config.mouseSensitivity.toFixed(2)}x
+                    </span>
+                    <input
+                      type="range"
+                      min={0.4}
+                      max={2.2}
+                      step={0.05}
+                      value={config.mouseSensitivity}
+                      onChange={(e) => updateCfg({ mouseSensitivity: Number(e.target.value) })}
+                      className="mt-1 w-full accent-amber-400"
+                    />
+                  </label>
+                )}
               </div>
             </>
           )}

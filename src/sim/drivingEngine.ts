@@ -1682,8 +1682,23 @@ export class DrivingEngine {
         this.driftSlipIntensity,
         this.currentSpec.redlineRpm,
       );
+
+      const speedKmhNow = Math.abs(this.carSpeed) * 3.6;
+      const onCurbShoulder =
+        Math.abs(this.currentD) > ROAD_HALF_WIDTH - 0.12 &&
+        Math.abs(this.currentD) < ROAD_HALF_WIDTH + 0.55;
+      this.input.updateForceFeedback(dt, {
+        speedKmh: speedKmhNow,
+        steerInput: this.visualSteer,
+        driftIntensity: this.driftSlipIntensity,
+        lateralLoad: THREE.MathUtils.clamp((this.carSpeed / 26) * this.visualSteer, -1, 1),
+        onRoughSurface: onCurbShoulder || this.impactShake > 0.08,
+        absActive: this.absEnabled && inputState.brake > 0.72 && speedKmhNow > 18,
+        paused: false,
+      });
     } else {
       this.updateBlinkers(dt);
+      this.input.stopForceFeedback();
     }
 
     this.updateCamera(dt, inputState.steer);
@@ -1906,8 +1921,23 @@ export class DrivingEngine {
     }
     this.impactShake = Math.max(0, this.impactShake - dt * 2.4);
 
-    this.visualSteer = THREE.MathUtils.damp(this.visualSteer, steerInput, 12, dt);
-    const maxSteerAngle = THREE.MathUtils.lerp(0.54, 0.21, Math.min(1, speedKmh / 145));
+    const steerStiffness = THREE.MathUtils.clamp(this.input.config.steerStiffness ?? 1.35, 0.6, 2.4);
+    const steerDamper = THREE.MathUtils.clamp(this.input.config.steerDamper ?? 0.45, 0, 1);
+    const wheelMaxDeg = THREE.MathUtils.clamp(this.input.config.steerMaxAngleDeg ?? 540, 270, 900);
+    const steerDampLambda = THREE.MathUtils.clamp(
+      11.5 - steerDamper * 4.2 - Math.max(0, steerStiffness - 1) * 1.6,
+      4.5,
+      13,
+    );
+    this.visualSteer = THREE.MathUtils.damp(this.visualSteer, steerInput, steerDampLambda, dt);
+    const degRatio = THREE.MathUtils.clamp((wheelMaxDeg - 270) / 630, 0, 1);
+    const highSpeedWeight = THREE.MathUtils.lerp(
+      1.0,
+      Math.max(0.58, 0.84 - degRatio * 0.14 - Math.max(0, steerStiffness - 1) * 0.07),
+      Math.min(1, speedKmh / 115),
+    );
+    const maxSteerAngle =
+      THREE.MathUtils.lerp(0.54, 0.21, Math.min(1, speedKmh / 145)) * highSpeedWeight;
     const frontWheelAngle = -this.visualSteer * maxSteerAngle + this.steerKickOffset * 0.22;
 
     // Drift & Traction Control physics (AWD 30/70 rear bias / RWD allows controlled oversteer when TC OFF)

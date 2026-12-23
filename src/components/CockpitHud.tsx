@@ -105,7 +105,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   roadPath,
   secondaryPaths = [],
   roundaboutMap = null,
-  mapLandmarks = [],
+  mapLandmarks: _mapLandmarks = [],
   cameraMode,
   timeOfDay,
   transmission: _transmission,
@@ -174,7 +174,22 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       if (p.z < minZ) minZ = p.z;
       if (p.z > maxZ) maxZ = p.z;
     }
-    const pad = 18;
+    for (const poly of secondaryPaths) {
+      for (const p of poly) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.z < minZ) minZ = p.z;
+        if (p.z > maxZ) maxZ = p.z;
+      }
+    }
+    if (roundaboutMap) {
+      minX = Math.min(minX, roundaboutMap.x - roundaboutMap.outerRadius);
+      maxX = Math.max(maxX, roundaboutMap.x + roundaboutMap.outerRadius);
+      minZ = Math.min(minZ, roundaboutMap.z - roundaboutMap.outerRadius);
+      maxZ = Math.max(maxZ, roundaboutMap.z + roundaboutMap.outerRadius);
+    }
+
+    const pad = 20;
     const spanX = Math.max(100, maxX - minX);
     const spanZ = Math.max(100, maxZ - minZ);
     const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
@@ -186,10 +201,11 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       h * 0.5 + (wz - midZ) * scale,
     ];
 
-    // Draw secondary parallel street & cross-street connections
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    // Secondary streets & roundabout (clean road lines only, 1.5x thicker)
     if (secondaryPaths.length > 0) {
-      ctx.lineWidth = 4.2;
-      ctx.strokeStyle = '#38bdf8';
       for (const poly of secondaryPaths) {
         if (poly.length < 2) continue;
         ctx.beginPath();
@@ -199,31 +215,44 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           const [px, py] = toMap(poly[i].x, poly[i].z);
           ctx.lineTo(px, py);
         }
+        ctx.lineWidth = 9;
+        ctx.strokeStyle = '#09090b';
+        ctx.stroke();
+        ctx.lineWidth = 6;
+        ctx.strokeStyle = '#38bdf8';
         ctx.stroke();
       }
     }
 
-    // Draw roundabout ring + central island
     if (roundaboutMap) {
       const [rx, ry] = toMap(roundaboutMap.x, roundaboutMap.z);
-      const rRing = Math.max(5.5, ((roundaboutMap.innerRadius + roundaboutMap.outerRadius) * 0.5) * scale);
-      const rIsland = Math.max(2.6, roundaboutMap.innerRadius * scale * 0.85);
-      ctx.lineWidth = 4.2;
-      ctx.strokeStyle = '#38bdf8';
+      const rRing = Math.max(
+        8,
+        ((roundaboutMap.innerRadius + roundaboutMap.outerRadius) * 0.5) * scale,
+      );
       ctx.beginPath();
       ctx.arc(rx, ry, rRing, 0, Math.PI * 2);
+      ctx.lineWidth = 9;
+      ctx.strokeStyle = '#09090b';
       ctx.stroke();
-
-      ctx.fillStyle = '#22c55e';
-      ctx.beginPath();
-      ctx.arc(rx, ry, rIsland, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = '#38bdf8';
+      ctx.stroke();
     }
 
-    // Draw wider 4-lane road loop
-    ctx.lineWidth = 6.5;
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
+    // Main track loop (1.5x thicker dark casing + clean bright track)
+    ctx.lineWidth = 13;
+    ctx.strokeStyle = '#09090b';
+    ctx.beginPath();
+    for (let i = 0; i < roadPath.length; i++) {
+      const [ax, ay] = toMap(roadPath[i].x, roadPath[i].z);
+      if (i === 0) ctx.moveTo(ax, ay);
+      else ctx.lineTo(ax, ay);
+    }
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.lineWidth = 9.5;
     for (let i = 0; i < roadPath.length; i++) {
       const a = roadPath[i];
       const b = roadPath[(i + 1) % roadPath.length];
@@ -240,76 +269,45 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       ctx.stroke();
     }
 
-    // Special map landmarks (Garage, Courtyard, Street P, Dead-end, Roundabout, Mall, Railway)
-    ctx.font = 'bold 8.5px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    for (const lm of mapLandmarks) {
-      const [lx, ly] = toMap(lm.x, lm.z);
-      ctx.fillStyle =
-        lm.kind === 'rail'
-          ? '#ef4444'
-          : lm.kind === 'mall'
-            ? '#a855f7'
-            : lm.kind === 'garage'
-              ? '#10b981'
-              : lm.kind === 'courtyard'
-                ? '#14b8a6'
-                : lm.kind === 'deadend'
-                  ? '#f59e0b'
-                  : lm.kind === 'roundabout'
-                    ? '#0284c7'
-                    : '#3b82f6';
-      const boxW = Math.max(20, lm.label.length * 6 + 6);
-      ctx.fillRect(lx - boxW * 0.5, ly - 6, boxW, 12);
-      ctx.fillStyle = lm.kind === 'deadend' ? '#09090b' : '#ffffff';
-      ctx.fillText(lm.label, lx, ly + 0.5);
-    }
-
-    // Traffic lights
-    for (const tl of telemetry.trafficLights) {
-      const [tx, ty] = toMap(tl.x, tl.z);
-      ctx.fillStyle =
-        tl.state === 'red' ? '#ef4444' : tl.state === 'yellow' ? '#facc15' : '#22c55e';
-      ctx.beginPath();
-      ctx.arc(tx, ty, 4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Traffic & Rival Racers
-    for (const td of telemetry.trafficDots) {
-      const [tx, ty] = toMap(td.x, td.z);
-      if (td.isRival) {
-        ctx.fillStyle = td.color || '#ef4444';
-        ctx.strokeStyle = '#09090b';
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.arc(tx, ty, 4.4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = td.isStopped ? '#f97316' : '#f4f4f5';
-        ctx.beginPath();
-        ctx.arc(tx, ty, 2.7, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // Player heading arrow
+    // Only the player's car on the road (1.5x larger & unmistakable)
     const [px, py] = toMap(telemetry.playerX, telemetry.playerZ);
     ctx.save();
     ctx.translate(px, py);
     ctx.rotate(-telemetry.playerHeading);
-    ctx.fillStyle = '#f59e0b';
+
+    // Subtle visibility halo
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.26)';
     ctx.beginPath();
-    ctx.moveTo(0, -8);
-    ctx.lineTo(5.5, 6);
-    ctx.lineTo(0, 3.4);
-    ctx.lineTo(-5.5, 6);
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Car body + directional front nose
+    ctx.fillStyle = '#fbbf24';
+    ctx.strokeStyle = '#09090b';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.moveTo(0, -13.5);
+    ctx.lineTo(6.5, -5.5);
+    ctx.lineTo(6.5, 10.5);
+    ctx.lineTo(-6.5, 10.5);
+    ctx.lineTo(-6.5, -5.5);
     ctx.closePath();
     ctx.fill();
+    ctx.stroke();
+
+    // Windshield bar to make orientation crystal-clear
+    ctx.fillStyle = '#09090b';
+    ctx.fillRect(-3.8, -4.5, 7.6, 3.6);
     ctx.restore();
-  }, [telemetry, roadPath, secondaryPaths, roundaboutMap, mapLandmarks]);
+  }, [
+    telemetry.playerX,
+    telemetry.playerZ,
+    telemetry.playerHeading,
+    telemetry.unlimitedSpeed,
+    roadPath,
+    secondaryPaths,
+    roundaboutMap,
+  ]);
 
   const latestNotice = notices[notices.length - 1];
   // Ukrainian legal threshold: +20 km/h tolerance (city 50 -> >70 km/h triggers fine); disabled on speed_circuit
@@ -709,10 +707,15 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
             )}
         </div>
 
-        {/* Top-Right Column: Enlarged GPS Mini-Map + Track Stopwatch/Standings OR Табло штрафів ПДР */}
+        {/* Top-Right Column: Enlarged 1.5x Clean Road Map + Track Stopwatch/Standings OR Табло штрафів ПДР */}
         <div className="pointer-events-auto flex flex-col items-end gap-2">
-          <div className="hidden sm:flex flex-col items-end rounded-2xl border border-white/10 bg-zinc-950/90 p-2.5 shadow-xl">
-            <canvas ref={mapCanvasRef} width={256} height={184} className="rounded-lg bg-zinc-900/80" />
+          <div className="hidden sm:flex flex-col items-end rounded-2xl border border-white/10 bg-zinc-950/90 p-3 shadow-xl">
+            <canvas
+              ref={mapCanvasRef}
+              width={384}
+              height={276}
+              className="w-[300px] lg:w-[348px] xl:w-[384px] h-auto rounded-lg bg-zinc-900/85"
+            />
             <div className="mt-1.5 flex w-full items-center justify-between px-1 text-[11px] text-zinc-400">
               <span className="truncate max-w-[140px]">
                 {telemetry.wheelConnected ? 'Руль активний' : 'Клавіатура'}
