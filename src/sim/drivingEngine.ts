@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import type {
   CameraMode,
   CarCustomization,
+  DriveHistoryEntry,
   DrivingTelemetry,
   InstructorNotice,
   TimeOfDay,
+  TrackId,
   TrafficDot,
   TrafficFineRecord,
   TransmissionMode,
@@ -18,7 +20,7 @@ import {
   RoadNetwork,
   ROAD_HALF_WIDTH,
 } from './roadSystem';
-import { createRoadTextures } from './textures';
+import { createRoadTextures, type RoadTextures } from './textures';
 import {
   createPlayerVehicle,
   createTrafficVehicle,
@@ -80,6 +82,7 @@ export class DrivingEngine {
   private audio: AudioEngine;
   private onTelemetry: (t: DrivingTelemetry) => void;
   private onNotice: (n: InstructorNotice) => void;
+  private onArchiveSession?: (entry: DriveHistoryEntry) => void;
   private onContextLostChange?: (lost: boolean) => void;
   private onCameraChange?: (cam: CameraMode) => void;
   private onTimeOfDayChange?: (tod: TimeOfDay) => void;
@@ -92,8 +95,10 @@ export class DrivingEngine {
   private scene!: THREE.Scene;
   private camera!: THREE.PerspectiveCamera;
   private road!: RoadNetwork;
+  private textures!: RoadTextures;
   private world!: WorldEnvironment;
   private playerRig!: PlayerVehicleRig;
+  private initialTrackId: TrackId = 'city_highway';
   private carCustomization: CarCustomization = { ...DEFAULT_CAR_CUSTOMIZATION };
   private currentSpec: VehiclePhysicsSpec = getVehiclePhysicsSpec(DEFAULT_CAR_CUSTOMIZATION.model);
   private modelLoadSeq = 0;
@@ -194,6 +199,8 @@ export class DrivingEngine {
   // Driving training, score, parking & traffic fines state
   private distanceMeters = 0;
   private driveActiveSec = 0;
+  private sessionStartedAt = Date.now();
+  private sessionTopSpeedKmh = 0;
   private score = 100;
   private violationsCount = 0;
   private cleanStreakSec = 0;
@@ -231,9 +238,11 @@ export class DrivingEngine {
     container: HTMLElement;
     input: InputManager;
     audio: AudioEngine;
+    initialTrackId?: TrackId;
     initialCarCustomization?: CarCustomization;
     onTelemetry: (t: DrivingTelemetry) => void;
     onNotice: (n: InstructorNotice) => void;
+    onArchiveSession?: (entry: DriveHistoryEntry) => void;
     onContextLostChange?: (lost: boolean) => void;
     onCameraChange?: (cam: CameraMode) => void;
     onTimeOfDayChange?: (tod: TimeOfDay) => void;
@@ -245,12 +254,16 @@ export class DrivingEngine {
     this.container = opts.container;
     this.input = opts.input;
     this.audio = opts.audio;
+    if (opts.initialTrackId) {
+      this.initialTrackId = opts.initialTrackId;
+    }
     if (opts.initialCarCustomization) {
       this.carCustomization = { ...opts.initialCarCustomization };
       this.currentSpec = getVehiclePhysicsSpec(this.carCustomization.model);
     }
     this.onTelemetry = opts.onTelemetry;
     this.onNotice = opts.onNotice;
+    this.onArchiveSession = opts.onArchiveSession;
     this.onContextLostChange = opts.onContextLostChange;
     this.onCameraChange = opts.onCameraChange;
     this.onTimeOfDayChange = opts.onTimeOfDayChange;
@@ -378,18 +391,24 @@ export class DrivingEngine {
     this.mirrorBlitScene.add(new THREE.Mesh(blitQuadGeo, this.mirrorBlitMat));
     this.mirrorBlitCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-    this.road = new RoadNetwork();
+    this.road = new RoadNetwork(this.initialTrackId);
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const textures = createRoadTextures(maxAniso);
+    this.textures = createRoadTextures(maxAniso);
 
-    this.world = buildWorld(this.scene, this.renderer, this.road, textures, this.isSoftwareGl);
+    this.world = buildWorld(
+      this.scene,
+      this.renderer,
+      this.road,
+      this.textures,
+      this.isSoftwareGl,
+    );
 
     this.playerRig = createPlayerVehicle(this.carCustomization);
     this.scene.add(this.playerRig.root);
     this.initVfxPools();
 
     this.spawnTraffic();
-    this.resetPlayerCar();
+    this.resetPlayerCar(false);
     this.snapCameraImmediate();
 
     if (!this.isSoftwareGl) {
@@ -541,6 +560,27 @@ export class DrivingEngine {
   }
 
   private spawnTraffic(): void {
+    if (this.road.trackId === 'speed_circuit') {
+      const sportKinds: TrafficVehicleKind[] = [
+        'supercar',
+        'sedan',
+        'hatchback',
+        'suv',
+        'supercar',
+        'pickup',
+        'sedan',
+      ];
+      const totalLen = this.road.totalLength;
+      const laneOffsets = [-OUTER_LANE_OFFSET, -LANE_OFFSET, LANE_OFFSET, OUTER_LANE_OFFSET];
+      const trackCount = 16;
+      for (let i = 0; i < trackCount; i++) {
+        const s = this.road.wrapS(this.road.playerStartS + 140 + (i * (totalLen - 220)) / trackCount);
+        const laneD = laneOffsets[i % laneOffsets.length];
+        this.createTrafficAgent(i + 1, sportKinds[i % sportKinds.length], i, s, laneD, 1);
+      }
+      return;
+    }
+
     const kinds: TrafficVehicleKind[] = [
       'sedan',
       'supercar',
@@ -640,7 +680,93 @@ export class DrivingEngine {
     }
   }
 
-  public resetPlayerCar(): void {
+  private archiveCurrentSession(): void {
+    if (!this.road) return;
+    if (this.distanceMeters <= 4 && this.fines.length === 0 && this.driveActiveSec <= 4) {
+      return;
+    }
+    this.onArchiveSession?.({
+      id: `run_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      startedAt: this.sessionStartedAt,
+      endedAt: Date.now(),
+      trackId: this.road.trackId,
+      trackLabel: this.road.trackLabel,
+      durationSec: Math.max(1, Math.round(this.driveActiveSec)),
+      distanceKm: Number((this.distanceMeters / 1000).toFixed(2)),
+      topSpeedKmh: this.sessionTopSpeedKmh,
+      score: this.score,
+      violationsCount: this.violationsCount,
+      totalFinesUah: this.totalFinesUah,
+      fines: [...this.fines],
+    });
+  }
+
+  public getTrackId(): TrackId {
+    return this.road.trackId;
+  }
+
+  public setTrack(trackId: TrackId): void {
+    if (this.road.trackId === trackId) {
+      this.resetPlayerCar(true);
+      return;
+    }
+    this.archiveCurrentSession();
+
+    for (const a of this.trafficAgents) {
+      this.scene.remove(a.rig.root);
+      this.disposeRigTree(a.rig.root);
+    }
+    this.trafficAgents = [];
+
+    for (const m of this.skidPool) {
+      m.visible = false;
+    }
+
+    this.world.dispose();
+    this.road = new RoadNetwork(trackId);
+    this.world = buildWorld(
+      this.scene,
+      this.renderer,
+      this.road,
+      this.textures,
+      this.isSoftwareGl,
+    );
+    this.world.setTimeOfDay(this.timeOfDay);
+    this.spawnTraffic();
+    this.resetPlayerCar(false);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+    this.emitNotice(`Обрано трасу: ${this.road.trackLabel}`, 'good');
+  }
+
+  public resetPlayerCar(archivePrevious = true): void {
+    if (archivePrevious) {
+      this.archiveCurrentSession();
+    }
+
+    // Clear all current fines & session counters for a fresh start
+    this.fines = [];
+    this.totalFinesUah = 0;
+    this.violationsCount = 0;
+    this.score = 100;
+    this.cleanStreakSec = 0;
+    this.distanceMeters = 0;
+    this.driveActiveSec = 0;
+    this.sessionStartedAt = Date.now();
+    this.sessionTopSpeedKmh = 0;
+    this.speedViolationTimer = 0;
+    this.speedNoticeCooldown = 0;
+    this.oncomingNoticeCooldown = 0;
+    this.tailgateCooldown = 0;
+    this.collisionCooldown = 0;
+    this.passedStopLines.clear();
+    this.rewardedStops.clear();
+    this.prevRailStopDelta = undefined;
+    this.rewardedRailStop = false;
+    this.rewardedParkingZones.clear();
+
     const garageZone = this.road.parkingZones.find((z) => z.id === 'house_garage');
     const startS = garageZone ? this.road.wrapS(garageZone.centerS + 5.0) : this.road.playerStartS;
     const startD = garageZone ? 16.6 : OUTER_LANE_OFFSET;
@@ -688,6 +814,7 @@ export class DrivingEngine {
     this.playerRig.root.rotation.set(0, this.carHeading, 0);
     this.clearTrafficAroundPlayer(36, 52);
     this.snapCameraImmediate();
+    this.publishTelemetry(this.input.poll(0));
   }
 
   public setPaused(paused: boolean): void {
@@ -1207,8 +1334,13 @@ export class DrivingEngine {
         this.onToggleMute?.();
       }
       if (events.resetCar) {
-        this.resetPlayerCar();
-        this.emitNotice('Авто повернуто до виїзду з гаражу', 'info');
+        this.resetPlayerCar(true);
+        this.emitNotice(
+          this.road.trackId === 'speed_circuit'
+            ? 'Старт треку — табло штрафів очищено та збережено в історію'
+            : 'Авто на старті — штрафи очищено та збережено в історію',
+          'good',
+        );
       }
 
       // Automatic transmission with D (1..8) / R (0) selector
@@ -1236,6 +1368,10 @@ export class DrivingEngine {
         inputState.throttle,
         inputState.brake,
         inputState.handbrake,
+      );
+      this.sessionTopSpeedKmh = Math.max(
+        this.sessionTopSpeedKmh,
+        Math.round(Math.abs(this.carSpeed) * 3.6),
       );
       this.updateVfxPools(dt);
       this.updateBlinkers(dt);
@@ -1516,10 +1652,12 @@ export class DrivingEngine {
     this.collisionCooldown = Math.max(0, this.collisionCooldown - dt);
 
     const parkingZone = this.road.getParkingZoneAtS(sd.s);
+    const drivableBounds = this.road.getDrivableBoundsAt(sd.s, sd.d);
 
-    // Guardrails / city sidewalk curbs (allow open drive-in into parking/garage/mall on right side!)
-    if (sd.sample.zone === 'countryside') {
-      const guardrailLimit = ROAD_HALF_WIDTH - 0.15;
+    // Guardrails / city sidewalk curbs / intersections / courtyard / dead-end bounds
+    if (this.road.trackId === 'speed_circuit' || sd.sample.zone === 'countryside') {
+      const guardrailLimit =
+        this.road.trackId === 'speed_circuit' ? ROAD_HALF_WIDTH + 0.35 : ROAD_HALF_WIDTH - 0.15;
       if (Math.abs(sd.d) > guardrailLimit) {
         const sign = Math.sign(sd.d);
         const excess = Math.abs(sd.d) - guardrailLimit;
@@ -1528,22 +1666,33 @@ export class DrivingEngine {
         this.currentD = sign * guardrailLimit;
         const impactSpd = this.carSpeed;
         if (Math.abs(impactSpd) > 1.8) {
-          this.triggerImpactFeedback(
-            impactSpd,
-            -sign,
-            'countryside',
-            'Удар у дорожній відбійник',
-            'ст. 124 КУпАП',
-            255,
-            5,
-          );
+          if (this.road.unlimitedSpeed) {
+            this.carSpeed *= 0.45;
+            this.impactShake = Math.min(1.0, 0.35 + Math.abs(impactSpd) * 0.03);
+            this.lastImpactAt = Date.now();
+            this.audio.playBump(0.5);
+          } else {
+            this.triggerImpactFeedback(
+              impactSpd,
+              -sign,
+              'countryside',
+              'Удар у дорожній відбійник',
+              'ст. 124 КУпАП',
+              255,
+              5,
+            );
+          }
         } else {
           this.carSpeed = 0;
         }
       }
     } else {
-      const maxRight = parkingZone ? parkingZone.dMax : ROAD_HALF_WIDTH + 2.8;
-      const maxLeft = -(ROAD_HALF_WIDTH + 2.8);
+      const maxRight = drivableBounds ? drivableBounds.dMax : ROAD_HALF_WIDTH + 2.8;
+      const maxLeft =
+        drivableBounds && drivableBounds.isIntersection
+          ? drivableBounds.dMin
+          : -(ROAD_HALF_WIDTH + 2.8);
+
       if (sd.d > maxRight || sd.d < maxLeft) {
         const sign = sd.d > maxRight ? 1 : -1;
         const limit = sd.d > maxRight ? maxRight : maxLeft;
@@ -1556,13 +1705,56 @@ export class DrivingEngine {
             this.carSpeed,
             -sign,
             'city',
-            parkingZone ? 'Виїзд за межі парковки' : 'Наїзд на бордюр / тротуар',
+            drivableBounds ? `Межа: ${drivableBounds.label}` : 'Наїзд на бордюр / тротуар',
             'ст. 122 ч.1 КУпАП',
             255,
             4,
           );
         } else {
           this.carSpeed = 0;
+        }
+      }
+
+      // Side-curb clamping when already inside a side street, courtyard, dead-end, or parking apron
+      const insideRightArm = this.currentD > ROAD_HALF_WIDTH + 0.35;
+      const insideLeftArm = this.currentD < -(ROAD_HALF_WIDTH + 0.35);
+      if (drivableBounds && (insideRightArm || (drivableBounds.isIntersection && insideLeftArm))) {
+        const dMinS = this.road.signedDeltaS(drivableBounds.sMin, sd.s);
+        const dMaxS = this.road.signedDeltaS(drivableBounds.sMax, sd.s);
+        if (dMinS < 0) {
+          this.carX -= sd.sample.tangent.x * dMinS;
+          this.carZ -= sd.sample.tangent.z * dMinS;
+          this.currentS = drivableBounds.sMin;
+          if (Math.abs(this.carSpeed) > 2.4) {
+            this.triggerImpactFeedback(
+              this.carSpeed,
+              1,
+              'city',
+              `Бордюр (${drivableBounds.label})`,
+              'ст. 122 ч.1 КУпАП',
+              255,
+              3,
+            );
+          } else {
+            this.carSpeed *= 0.8;
+          }
+        } else if (dMaxS > 0) {
+          this.carX -= sd.sample.tangent.x * dMaxS;
+          this.carZ -= sd.sample.tangent.z * dMaxS;
+          this.currentS = drivableBounds.sMax;
+          if (Math.abs(this.carSpeed) > 2.4) {
+            this.triggerImpactFeedback(
+              this.carSpeed,
+              -1,
+              'city',
+              `Бордюр (${drivableBounds.label})`,
+              'ст. 122 ч.1 КУпАП',
+              255,
+              3,
+            );
+          } else {
+            this.carSpeed *= 0.8;
+          }
         }
       }
     }
@@ -1678,52 +1870,63 @@ export class DrivingEngine {
     }
 
     // Animated Railway Crossing Barrier & Train Collision
-    const rc = this.road.railCrossing;
-    const distFromRailS = this.road.signedDeltaS(this.currentS, rc.s);
-    if (
-      rc.barrierClosedRatio > 0.55 &&
-      Math.abs(distFromRailS) > 2.2 &&
-      Math.abs(distFromRailS) < 4.5 &&
-      Math.abs(this.currentD) < ROAD_HALF_WIDTH
-    ) {
-      const pushDir = distFromRailS >= 0 ? -1 : 1;
-      this.carX += rc.tangent.x * pushDir * 1.4;
-      this.carZ += rc.tangent.z * pushDir * 1.4;
-      this.triggerImpactFeedback(
-        this.carSpeed || 3.5,
-        pushDir,
-        'countryside',
-        'Удар у залізничний шлагбаум!',
-        'ст. 123 ч.2 КУпАП',
-        850,
-        12,
-      );
-    }
-
-    if (rc.trainVisible && Math.abs(distFromRailS) < 3.6) {
-      const dxT = this.carX - this.world.trainWorldPos.x;
-      const dzT = this.carZ - this.world.trainWorldPos.z;
-      if (dxT * dxT + dzT * dzT < 130) {
+    if (this.road.hasRailCrossing) {
+      const rc = this.road.railCrossing;
+      const distFromRailS = this.road.signedDeltaS(this.currentS, rc.s);
+      if (
+        rc.barrierClosedRatio > 0.55 &&
+        Math.abs(distFromRailS) > 2.2 &&
+        Math.abs(distFromRailS) < 4.5 &&
+        Math.abs(this.currentD) < ROAD_HALF_WIDTH
+      ) {
         const pushDir = distFromRailS >= 0 ? -1 : 1;
-        this.carX += rc.tangent.x * pushDir * 3.8;
-        this.carZ += rc.tangent.z * pushDir * 3.8;
+        this.carX += rc.tangent.x * pushDir * 1.4;
+        this.carZ += rc.tangent.z * pushDir * 1.4;
         this.triggerImpactFeedback(
-          Math.max(8, Math.abs(this.carSpeed)),
-          1,
+          this.carSpeed || 3.5,
+          pushDir,
           'countryside',
-          'Зіткнення з потягом на переїзді!',
+          'Удар у залізничний шлагбаум!',
           'ст. 123 ч.2 КУпАП',
-          1700,
-          20,
+          850,
+          12,
         );
+      }
+
+      if (rc.trainVisible && Math.abs(distFromRailS) < 3.6) {
+        const dxT = this.carX - this.world.trainWorldPos.x;
+        const dzT = this.carZ - this.world.trainWorldPos.z;
+        if (dxT * dxT + dzT * dzT < 130) {
+          const pushDir = distFromRailS >= 0 ? -1 : 1;
+          this.carX += rc.tangent.x * pushDir * 3.8;
+          this.carZ += rc.tangent.z * pushDir * 3.8;
+          this.triggerImpactFeedback(
+            Math.max(8, Math.abs(this.carSpeed)),
+            1,
+            'countryside',
+            'Зіткнення з потягом на переїзді!',
+            'ст. 123 ч.2 КУпАП',
+            1700,
+            20,
+          );
+        }
       }
     }
 
-    // Ground height alignment (asphalt/driveway top surface sits at sample.pos.y + 0.10m)
+    // Ground height alignment (asphalt/driveway/corridor top surface sits at sample.pos.y + 0.10m)
+    const inSideCorridor =
+      drivableBounds !== null &&
+      ((drivableBounds.isIntersection &&
+        this.currentD >= drivableBounds.dMin - 0.5 &&
+        this.currentD <= drivableBounds.dMax + 0.5) ||
+        (!drivableBounds.isIntersection &&
+          this.currentD > 0 &&
+          this.currentD <= drivableBounds.dMax + 0.5));
     const onRoadOrParking =
       Math.abs(this.currentD) <= ROAD_HALF_WIDTH + 0.6 ||
       (sd.sample.zone === 'city' && Math.abs(this.currentD) <= ROAD_HALF_WIDTH + 2.9) ||
-      (parkingZone !== null && this.currentD > 0 && this.currentD <= parkingZone.dMax + 0.5);
+      (parkingZone !== null && this.currentD > 0 && this.currentD <= parkingZone.dMax + 0.5) ||
+      inSideCorridor;
     const targetY = onRoadOrParking
       ? sd.sample.pos.y + 0.1
       : this.road.groundHeightAt(this.carX, this.carZ);
@@ -1913,7 +2116,8 @@ export class DrivingEngine {
       );
       a.d = THREE.MathUtils.damp(a.d, targetD, 5, dt);
 
-      const zoneMaxMs = (sample.speedLimitKmh / 3.6) * a.desiredSpeedFactor;
+      const effectiveLimitKmh = sample.speedLimitKmh > 0 ? sample.speedLimitKmh : 165;
+      const zoneMaxMs = (effectiveLimitKmh / 3.6) * a.desiredSpeedFactor;
       let targetSpeed = zoneMaxMs;
 
       // 1. Distance to vehicle ahead in same direction & overlapping lateral path
@@ -2028,6 +2232,10 @@ export class DrivingEngine {
   }
 
   private evaluateDrivingRules(dt: number): void {
+    if (this.road.unlimitedSpeed) {
+      return;
+    }
+
     const sample = this.road.getSampleAtS(this.currentS);
     const speedKmh = Math.abs(this.carSpeed) * 3.6;
     const limit = sample.speedLimitKmh;
@@ -2063,16 +2271,19 @@ export class DrivingEngine {
       this.speedViolationTimer = Math.max(0, this.speedViolationTimer - dt);
     }
 
-    // 2. Crossing or riding the double solid center line (d = 0)
+    // 2. Crossing or riding the double solid center line (d = 0) — exempt inside intersection boxes
+    const sideCorridorNow = this.road.getSideCorridorAtS(this.currentS);
+    const inIntersectionBox = sideCorridorNow?.kind === 'intersection';
     const continuousMove =
       this.prevTrackS !== null && Math.abs(this.road.signedDeltaS(this.currentS, this.prevTrackS)) < 25;
     const crossedDoubleSolid =
+      !inIntersectionBox &&
       this.prevTrackD !== null &&
       continuousMove &&
       speedKmh > 8 &&
       ((this.prevTrackD > 0.22 && this.currentD <= -0.22) ||
         (this.prevTrackD < -0.22 && this.currentD >= 0.22));
-    if (Math.abs(this.currentD) < 0.52 && speedKmh > 10) {
+    if (!inIntersectionBox && Math.abs(this.currentD) < 0.52 && speedKmh > 10) {
       hasActiveViolation = true;
       this.doubleLineStraddleTimer += dt;
     } else {
@@ -2097,8 +2308,8 @@ export class DrivingEngine {
     this.prevTrackD = this.currentD;
     this.prevTrackS = this.currentS;
 
-    // 2b. Sustained driving in oncoming lanes (d < -0.5)
-    if (this.currentD < -0.5 && speedKmh > 12) {
+    // 2b. Sustained driving in oncoming lanes (d < -0.5 inside main carriageway; not on left cross-street!)
+    if (this.currentD < -0.5 && this.currentD >= -ROAD_HALF_WIDTH - 0.5 && speedKmh > 12) {
       hasActiveViolation = true;
       this.oncomingViolationTimer += dt;
       if (this.oncomingViolationTimer > 1.1 && this.oncomingNoticeCooldown <= 0) {
@@ -2464,6 +2675,9 @@ export class DrivingEngine {
     const remainingMeters = Math.max(0, this.road.totalLength - lapMeters);
 
     this.onTelemetry({
+      trackId: this.road.trackId,
+      trackLabel: this.road.trackLabel,
+      unlimitedSpeed: this.road.unlimitedSpeed,
       speedKmh: Math.round(Math.abs(this.carSpeed) * 3.6),
       rpm: Math.round(this.rpm),
       maxRpm: this.currentSpec.redlineRpm,
@@ -2522,8 +2736,18 @@ export class DrivingEngine {
     return pts;
   }
 
-  public getMapLandmarks(): { x: number; z: number; label: string; kind: 'parking' | 'mall' | 'garage' | 'rail' }[] {
-    const list: { x: number; z: number; label: string; kind: 'parking' | 'mall' | 'garage' | 'rail' }[] = [];
+  public getMapLandmarks(): {
+    x: number;
+    z: number;
+    label: string;
+    kind: 'parking' | 'mall' | 'garage' | 'rail' | 'courtyard' | 'deadend' | 'intersection';
+  }[] {
+    const list: {
+      x: number;
+      z: number;
+      label: string;
+      kind: 'parking' | 'mall' | 'garage' | 'rail' | 'courtyard' | 'deadend' | 'intersection';
+    }[] = [];
     for (const pz of this.road.parkingZones) {
       list.push({
         x: pz.mapX,
@@ -2532,12 +2756,24 @@ export class DrivingEngine {
         kind: pz.id === 'mall_parking' ? 'mall' : pz.id === 'house_garage' ? 'garage' : 'parking',
       });
     }
-    list.push({
-      x: this.road.railCrossing.pos.x,
-      z: this.road.railCrossing.pos.z,
-      label: 'ЖД',
-      kind: 'rail',
-    });
+    for (const sc of this.road.sideCorridors) {
+      if (sc.kind === 'courtyard' || sc.kind === 'deadend') {
+        list.push({
+          x: sc.mapX,
+          z: sc.mapZ,
+          label: sc.shortTag,
+          kind: sc.kind,
+        });
+      }
+    }
+    if (this.road.hasRailCrossing) {
+      list.push({
+        x: this.road.railCrossing.pos.x,
+        z: this.road.railCrossing.pos.z,
+        label: 'ЖД',
+        kind: 'rail',
+      });
+    }
     return list;
   }
 
@@ -2577,6 +2813,18 @@ export class DrivingEngine {
     this.mirrorRightRT.dispose();
 
     this.world.dispose();
+    if (this.textures) {
+      this.textures.asphaltCity.dispose();
+      this.textures.asphaltHighway.dispose();
+      this.textures.asphaltTrack.dispose();
+      this.textures.sidewalk.dispose();
+      this.textures.grass.dispose();
+      this.textures.crosswalk.dispose();
+      this.textures.mallSign.dispose();
+      this.textures.gantrySign.dispose();
+      this.textures.buildingFacades.forEach((t) => t.dispose());
+      Object.values(this.textures.signs).forEach((t) => t.dispose());
+    }
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

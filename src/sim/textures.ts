@@ -3,15 +3,18 @@ import * as THREE from 'three';
 export interface RoadTextures {
   asphaltCity: THREE.CanvasTexture;
   asphaltHighway: THREE.CanvasTexture;
+  asphaltTrack: THREE.CanvasTexture;
   sidewalk: THREE.CanvasTexture;
   grass: THREE.CanvasTexture;
   crosswalk: THREE.CanvasTexture;
   mallSign: THREE.CanvasTexture;
+  gantrySign: THREE.CanvasTexture;
   buildingFacades: THREE.CanvasTexture[];
   signs: {
     limit50: THREE.CanvasTexture;
     limit90: THREE.CanvasTexture;
     limit70: THREE.CanvasTexture;
+    unlimited: THREE.CanvasTexture;
     crosswalk: THREE.CanvasTexture;
     trafficLight: THREE.CanvasTexture;
     cityEnter: THREE.CanvasTexture;
@@ -20,6 +23,8 @@ export interface RoadTextures {
     narrowRight: THREE.CanvasTexture;
     roadworks: THREE.CanvasTexture;
     parking: THREE.CanvasTexture;
+    deadend: THREE.CanvasTexture;
+    courtyard: THREE.CanvasTexture;
   };
 }
 
@@ -90,6 +95,47 @@ function createAsphaltTexture(isCity: boolean, anisotropy: number): THREE.Canvas
   for (const divX of [131, 375]) {
     ctx.fillRect(divX, 24, 6, 184);
     ctx.fillRect(divX, 280, 6, 184);
+  }
+
+  const tex = finalizeTexture(canvas, anisotropy, 1, 1);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createTrackAsphaltTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 512);
+  ctx.fillStyle = '#21252b';
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle racing-line rubber wear
+  const laneCenters = [78, 194, 318, 434];
+  for (const lx of laneCenters) {
+    const grad = ctx.createLinearGradient(lx - 52, 0, lx + 52, 0);
+    grad.addColorStop(0, 'rgba(0,0,0,0)');
+    grad.addColorStop(0.5, 'rgba(10,12,15,0.28)');
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(lx - 52, 0, 104, 512);
+  }
+
+  for (let i = 0; i < 9500; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const shade = 30 + Math.floor(Math.random() * 30);
+    ctx.fillStyle = `rgb(${shade},${shade + 1},${shade + 4})`;
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Crisp racing edge lines + subtle dashed lane guides (all 4 lanes forward!)
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(10, 0, 12, 512);
+  ctx.fillRect(490, 0, 12, 512);
+
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.72)';
+  for (const divX of [131, 253, 375]) {
+    ctx.fillRect(divX, 28, 5, 160);
+    ctx.fillRect(divX, 284, 5, 160);
   }
 
   const tex = finalizeTexture(canvas, anisotropy, 1, 1);
@@ -170,6 +216,32 @@ function createMallSignTexture(anisotropy: number): THREE.CanvasTexture {
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('ТРЦ АВТОМОЛ', 256, 66);
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createGantrySignTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(512, 128);
+  ctx.fillStyle = '#090d16';
+  ctx.fillRect(0, 0, 512, 128);
+  // Checkered racing trim left/right
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 3; c++) {
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#f8fafc' : '#18181b';
+      ctx.fillRect(c * 16, r * 32, 16, 32);
+      ctx.fillRect(512 - 48 + c * 16, r * 32, 16, 32);
+    }
+  }
+  ctx.strokeStyle = '#f59e0b';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(52, 6, 408, 116);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('ШВИДКІСНИЙ ТРЕК', 256, 44);
+  ctx.fillStyle = '#fbbf24';
+  ctx.font = 'bold 26px sans-serif';
+  ctx.fillText('БЕЗ ОБМЕЖЕНЬ ШВИДКОСТІ · ∞', 256, 88);
   return finalizeTexture(canvas, anisotropy);
 }
 
@@ -415,14 +487,95 @@ function createCitySignTexture(isExit: boolean, anisotropy: number): THREE.Canva
   return finalizeTexture(canvas, anisotropy);
 }
 
+function createUnlimitedSignTexture(anisotropy: number): THREE.CanvasTexture {
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.arc(128, 128, 122, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#18181b';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(128, 128, 114, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Diagonal cancellation bars (Sign 3.42 Кінець усіх заборон і обмежень)
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(128, 128, 110, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.strokeStyle = '#18181b';
+  ctx.lineWidth = 11;
+  for (let off = -24; off <= 24; off += 16) {
+    ctx.beginPath();
+    ctx.moveTo(28 + off, 212 + off * 0.45);
+    ctx.lineTo(212 + off, 28 + off * 0.45);
+    ctx.stroke();
+  }
+  ctx.restore();
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createDeadEndSignTexture(anisotropy: number): THREE.CanvasTexture {
+  // Ukrainian ПДР 5.29 «Тупик»
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 14;
+  ctx.strokeRect(10, 10, 236, 236);
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.fillRect(106, 78, 44, 146);
+  ctx.fillStyle = '#dc2626';
+  ctx.fillRect(72, 40, 112, 38);
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(72, 40, 112, 38);
+  return finalizeTexture(canvas, anisotropy);
+}
+
+function createCourtyardSignTexture(anisotropy: number): THREE.CanvasTexture {
+  // Ukrainian ПДР 5.34 «Житлова зона»
+  const [canvas, ctx] = makeCanvas(256, 256);
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 12;
+  ctx.strokeRect(10, 10, 236, 236);
+
+  // House silhouette
+  ctx.fillStyle = '#f8fafc';
+  ctx.beginPath();
+  ctx.moveTo(36, 102);
+  ctx.lineTo(82, 54);
+  ctx.lineTo(128, 102);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillRect(46, 102, 72, 70);
+
+  // Pedestrian + child
+  ctx.beginPath();
+  ctx.arc(176, 86, 14, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillRect(166, 104, 20, 46);
+
+  // Car icon below
+  ctx.fillRect(58, 190, 140, 26);
+  ctx.fillRect(82, 172, 92, 20);
+  return finalizeTexture(canvas, anisotropy);
+}
+
 export function createRoadTextures(anisotropy: number): RoadTextures {
   return {
     asphaltCity: createAsphaltTexture(true, anisotropy),
     asphaltHighway: createAsphaltTexture(false, anisotropy),
+    asphaltTrack: createTrackAsphaltTexture(anisotropy),
     sidewalk: createSidewalkTexture(anisotropy),
     grass: createGrassTexture(anisotropy),
     crosswalk: createCrosswalkTexture(anisotropy),
     mallSign: createMallSignTexture(anisotropy),
+    gantrySign: createGantrySignTexture(anisotropy),
     buildingFacades: [
       createBuildingFacade('#cfd6df', '#fef08a', anisotropy, 1),
       createBuildingFacade('#b89b82', '#fde68a', anisotropy, 2),
@@ -433,6 +586,7 @@ export function createRoadTextures(anisotropy: number): RoadTextures {
       limit50: createSpeedSignTexture('50', anisotropy),
       limit90: createSpeedSignTexture('90', anisotropy),
       limit70: createSpeedSignTexture('70', anisotropy),
+      unlimited: createUnlimitedSignTexture(anisotropy),
       crosswalk: createWarningTriangleTexture('crosswalk', anisotropy),
       trafficLight: createWarningTriangleTexture('trafficLight', anisotropy),
       cityEnter: createCitySignTexture(false, anisotropy),
@@ -441,6 +595,8 @@ export function createRoadTextures(anisotropy: number): RoadTextures {
       narrowRight: createWarningTriangleTexture('narrowRight', anisotropy),
       roadworks: createWarningTriangleTexture('roadworks', anisotropy),
       parking: createParkingSignTexture(anisotropy),
+      deadend: createDeadEndSignTexture(anisotropy),
+      courtyard: createCourtyardSignTexture(anisotropy),
     },
   };
 }

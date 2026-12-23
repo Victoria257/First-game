@@ -6,6 +6,8 @@ import {
   ChevronUp,
   Eye,
   EyeOff,
+  Flag,
+  History,
   Lightbulb,
   Maximize2,
   Minimize2,
@@ -27,6 +29,7 @@ import type {
   DrivingTelemetry,
   InstructorNotice,
   TimeOfDay,
+  TrackId,
   TransmissionMode,
 } from '../types/sim';
 
@@ -34,7 +37,7 @@ export interface MapLandmark {
   x: number;
   z: number;
   label: string;
-  kind: 'parking' | 'mall' | 'garage' | 'rail';
+  kind: 'parking' | 'mall' | 'garage' | 'rail' | 'courtyard' | 'deadend' | 'intersection';
 }
 
 interface CockpitHudProps {
@@ -49,6 +52,7 @@ interface CockpitHudProps {
   isFullscreen: boolean;
   muted: boolean;
   hasCustomModel?: boolean;
+  historyCount?: number;
   onCameraChange: (cam: CameraMode) => void;
   onTimeChange: (tod: TimeOfDay) => void;
   onTransmissionChange: (t: TransmissionMode) => void;
@@ -61,6 +65,8 @@ interface CockpitHudProps {
   onToggleTractionControl: () => void;
   onToggleAbs: () => void;
   onOpenWheelSetup: (tab?: 'wheel' | 'buttons' | 'car') => void;
+  onOpenHistory?: () => void;
+  onSwitchTrack?: (trackId: TrackId) => void;
   onFlipCustomModel?: () => void;
   onOrbitPreset?: (preset: 'front34' | 'front' | 'side' | 'rear' | 'top') => void;
   onZoomOrbit?: (delta: number) => void;
@@ -80,6 +86,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   isFullscreen,
   muted,
   hasCustomModel = false,
+  historyCount = 0,
   onCameraChange,
   onTimeChange,
   onTransmissionChange: _onTransmissionChange,
@@ -92,6 +99,8 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onToggleTractionControl,
   onToggleAbs,
   onOpenWheelSetup,
+  onOpenHistory,
+  onSwitchTrack,
   onFlipCustomModel,
   onOrbitPreset,
   onZoomOrbit,
@@ -120,13 +129,26 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    const scale = 0.202;
-    const cx = w * 0.5;
-    const cy = h * 0.5 + 14;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const p of roadPath) {
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    }
+    const pad = 18;
+    const spanX = Math.max(100, maxX - minX);
+    const spanZ = Math.max(100, maxZ - minZ);
+    const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
+    const midX = (minX + maxX) * 0.5;
+    const midZ = (minZ + maxZ) * 0.5;
 
     const toMap = (wx: number, wz: number): [number, number] => [
-      cx + wx * scale,
-      cy + wz * scale,
+      w * 0.5 + (wx - midX) * scale,
+      h * 0.5 + (wz - midZ) * scale,
     ];
 
     // Draw wider 4-lane road loop
@@ -138,15 +160,19 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       const b = roadPath[(i + 1) % roadPath.length];
       const [ax, ay] = toMap(a.x, a.z);
       const [bx, by] = toMap(b.x, b.z);
-      ctx.strokeStyle = a.zone === 'city' ? '#60a5fa' : '#94a3b8';
+      ctx.strokeStyle = telemetry.unlimitedSpeed
+        ? '#38bdf8'
+        : a.zone === 'city'
+          ? '#60a5fa'
+          : '#94a3b8';
       ctx.beginPath();
       ctx.moveTo(ax, ay);
       ctx.lineTo(bx, by);
       ctx.stroke();
     }
 
-    // Special map landmarks (Garage, Street P, Mall, Railway)
-    ctx.font = 'bold 9px sans-serif';
+    // Special map landmarks (Garage, Courtyard, Street P, Dead-end, Mall, Railway)
+    ctx.font = 'bold 8.5px sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const lm of mapLandmarks) {
@@ -158,9 +184,14 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
             ? '#a855f7'
             : lm.kind === 'garage'
               ? '#10b981'
-              : '#3b82f6';
-      ctx.fillRect(lx - 11, ly - 6, 22, 12);
-      ctx.fillStyle = '#ffffff';
+              : lm.kind === 'courtyard'
+                ? '#14b8a6'
+                : lm.kind === 'deadend'
+                  ? '#f59e0b'
+                  : '#3b82f6';
+      const boxW = Math.max(20, lm.label.length * 6 + 6);
+      ctx.fillRect(lx - boxW * 0.5, ly - 6, boxW, 12);
+      ctx.fillStyle = lm.kind === 'deadend' ? '#09090b' : '#ffffff';
       ctx.fillText(lm.label, lx, ly + 0.5);
     }
 
@@ -200,8 +231,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   }, [telemetry, roadPath, mapLandmarks]);
 
   const latestNotice = notices[notices.length - 1];
-  // Ukrainian legal threshold: +20 km/h tolerance (city 50 -> >70 km/h triggers fine)
-  const isSpeeding = telemetry.speedKmh > telemetry.speedLimitKmh + 20;
+  // Ukrainian legal threshold: +20 km/h tolerance (city 50 -> >70 km/h triggers fine); disabled on speed_circuit
+  const isSpeeding =
+    !telemetry.unlimitedSpeed && telemetry.speedKmh > telemetry.speedLimitKmh + 20;
   const maxRpm = Math.max(3000, telemetry.maxRpm || 6500);
   const rpmRatio = Math.min(1, telemetry.rpm / maxRpm);
 
@@ -243,12 +275,21 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
         {/* Top-Left Automotive Speed, Distance & Rule Cluster */}
         <div className="pointer-events-auto rounded-2xl border border-white/10 bg-zinc-950/90 px-4 py-3 shadow-xl">
           <div className="flex items-center gap-4">
-            <div
-              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-4 border-red-600 bg-white font-display text-lg font-bold text-zinc-950"
-              title={`Знак ${telemetry.speedLimitKmh} (штраф понад ${telemetry.speedLimitKmh + 20} км/год)`}
-            >
-              {telemetry.speedLimitKmh}
-            </div>
+            {telemetry.unlimitedSpeed ? (
+              <div
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-4 border-zinc-500 bg-white font-display text-xl font-bold text-zinc-950"
+                title="Швидкісний трек — без обмежень швидкості"
+              >
+                ∞
+              </div>
+            ) : (
+              <div
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-4 border-red-600 bg-white font-display text-lg font-bold text-zinc-950"
+                title={`Знак ${telemetry.speedLimitKmh} (штраф понад ${telemetry.speedLimitKmh + 20} км/год)`}
+              >
+                {telemetry.speedLimitKmh}
+              </div>
+            )}
 
             <div className="flex items-baseline gap-2.5">
               <span
@@ -261,7 +302,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               <span className="text-xs font-medium text-zinc-400">
                 км/год
                 <span className="block font-mono-num text-[10px] text-zinc-500">
-                  макс {telemetry.maxSpeedKmh}
+                  {telemetry.unlimitedSpeed ? '∞ безліміт' : `макс ${telemetry.maxSpeedKmh}`}
                 </span>
               </span>
             </div>
@@ -301,7 +342,11 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           <div className="mt-2 flex items-center justify-between gap-3 text-xs text-zinc-400">
             <div className="flex items-center gap-1.5 whitespace-nowrap">
               <span className="font-medium text-zinc-200">
-                {telemetry.zone === 'city' ? 'Місто' : 'За містом'}
+                {telemetry.unlimitedSpeed
+                  ? 'Трек · Безліміт'
+                  : telemetry.zone === 'city'
+                    ? 'Місто'
+                    : 'За містом'}
               </span>
               <span aria-hidden="true">·</span>
               <span>
@@ -699,10 +744,50 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 <span>Налаштування руля</span>
               </button>
 
+              {onSwitchTrack && (
+                <div className="flex items-center gap-1 rounded-xl bg-zinc-900 p-1">
+                  <Flag className="ml-1.5 mr-0.5 h-3.5 w-3.5 text-amber-400" />
+                  <button
+                    type="button"
+                    onClick={() => onSwitchTrack('city_highway')}
+                    className={`rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      telemetry.trackId === 'city_highway'
+                        ? 'bg-amber-400 text-zinc-950 font-semibold'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Місто і Траса
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSwitchTrack('speed_circuit')}
+                    className={`rounded-lg px-2 py-1 text-xs font-medium whitespace-nowrap transition-colors ${
+                      telemetry.trackId === 'speed_circuit'
+                        ? 'bg-sky-400 text-zinc-950 font-semibold'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    Трек ∞
+                  </button>
+                </div>
+              )}
+
+              {onOpenHistory && (
+                <button
+                  type="button"
+                  onClick={onOpenHistory}
+                  title="Історія заїздів та штрафів"
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800 whitespace-nowrap transition-colors"
+                >
+                  <History className="h-3.5 w-3.5 text-amber-400" />
+                  <span>Історія{historyCount > 0 ? ` (${historyCount})` : ''}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onResetCar}
-                title="Повернути авто на старт (R)"
+                title="Повернути авто на старт, стерти поточні штрафи та записати заїзд в історію (R)"
                 className="inline-flex items-center gap-1 rounded-xl bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 hover:text-white whitespace-nowrap transition-colors"
               >
                 <RotateCcw className="h-3.5 w-3.5" />

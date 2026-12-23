@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   CarFront,
   Eye,
+  Flag,
+  History,
   Pause,
   Play,
   RotateCw,
@@ -13,6 +15,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { CockpitHud, type MapLandmark } from './components/CockpitHud';
+import { DriveHistoryModal } from './components/DriveHistoryModal';
 import { SteeringWheelModal, type ModalTab } from './components/SteeringWheelModal';
 import { VehicleAssetSheetModal } from './components/VehicleAssetSheetModal';
 import { AudioEngine } from './sim/audioEngine';
@@ -30,15 +33,48 @@ import {
   type CameraMode,
   type CarCustomization,
   type CarModelType,
+  type DriveHistoryEntry,
   type DrivingTelemetry,
   type GarageCarSlot,
   type InstructorNotice,
   type TimeOfDay,
+  type TrackId,
   type TransmissionMode,
 } from './types/sim';
 
 const CAR_STORAGE_KEY = 'avtotrenazher_car_custom_v2';
 const GARAGE_SLOTS_STORAGE_KEY = 'avtotrenazher_garage_slots_v1';
+const TRACK_STORAGE_KEY = 'avtotrenazher_track_v1';
+const DRIVE_HISTORY_STORAGE_KEY = 'avtotrenazher_drive_history_v1';
+
+function loadSavedTrackId(): TrackId {
+  try {
+    const raw = localStorage.getItem(TRACK_STORAGE_KEY);
+    return raw === 'speed_circuit' ? 'speed_circuit' : 'city_highway';
+  } catch {
+    return 'city_highway';
+  }
+}
+
+function loadDriveHistory(): DriveHistoryEntry[] {
+  try {
+    const raw = localStorage.getItem(DRIVE_HISTORY_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.slice(0, 50).filter((e): e is DriveHistoryEntry => Boolean(e && e.id));
+  } catch {
+    return [];
+  }
+}
+
+function saveDriveHistory(entries: DriveHistoryEntry[]): void {
+  try {
+    localStorage.setItem(DRIVE_HISTORY_STORAGE_KEY, JSON.stringify(entries.slice(0, 50)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadCarCustomization(): CarCustomization {
   try {
@@ -79,6 +115,9 @@ function saveGarageSlotsToStorage(slots: GarageCarSlot[]): void {
 }
 
 const INITIAL_TELEMETRY: DrivingTelemetry = {
+  trackId: 'city_highway',
+  trackLabel: 'Місто і Траса (ПДР)',
+  unlimitedSpeed: false,
   speedKmh: 0,
   rpm: 850,
   maxRpm: 6400,
@@ -133,10 +172,13 @@ export default function App() {
   const [showcaseOpen, setShowcaseOpen] = useState(false);
   const [showcaseAutoRotate, setShowcaseAutoRotate] = useState(true);
   const [garageOpen, setGarageOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [wheelModalOpen, setWheelModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<ModalTab>('wheel');
   const [contextLost, setContextLost] = useState(false);
 
+  const [selectedTrack, setSelectedTrack] = useState<TrackId>(loadSavedTrackId);
+  const [driveHistory, setDriveHistory] = useState<DriveHistoryEntry[]>(loadDriveHistory);
   const [telemetry, setTelemetry] = useState<DrivingTelemetry>(INITIAL_TELEMETRY);
   const [notices, setNotices] = useState<InstructorNotice[]>([]);
   const [roadPath, setRoadPath] = useState<
@@ -186,15 +228,24 @@ export default function App() {
     audioRef.current = audio;
 
     const initialCar = loadCarCustomization();
+    const initialTrack = loadSavedTrackId();
 
     const engine = new DrivingEngine({
       container,
       input,
       audio,
+      initialTrackId: initialTrack,
       initialCarCustomization: initialCar,
       onTelemetry: (t) => setTelemetry(t),
       onNotice: (n) => {
         setNotices((prev) => [...prev.slice(-3), n]);
+      },
+      onArchiveSession: (entry) => {
+        setDriveHistory((prev) => {
+          const next = [entry, ...prev].slice(0, 50);
+          saveDriveHistory(next);
+          return next;
+        });
       },
       onContextLostChange: (lost) => setContextLost(lost),
       onCameraChange: (cam) => setCameraMode(cam),
@@ -301,9 +352,48 @@ export default function App() {
   }, [notices.length]);
 
   useEffect(() => {
-    engineRef.current?.setPaused(!started || wheelModalOpen || showcaseOpen || garageOpen);
-    engineRef.current?.setHudActive(started && !wheelModalOpen && !showcaseOpen && !garageOpen);
-  }, [started, wheelModalOpen, showcaseOpen, garageOpen]);
+    engineRef.current?.setPaused(
+      !started || wheelModalOpen || showcaseOpen || garageOpen || historyOpen,
+    );
+    engineRef.current?.setHudActive(
+      started && !wheelModalOpen && !showcaseOpen && !garageOpen && !historyOpen,
+    );
+  }, [started, wheelModalOpen, showcaseOpen, garageOpen, historyOpen]);
+
+  const handleTrackChange = (nextTrackId: TrackId) => {
+    setSelectedTrack(nextTrackId);
+    try {
+      localStorage.setItem(TRACK_STORAGE_KEY, nextTrackId);
+    } catch {
+      // Ignore storage error
+    }
+    const engine = engineRef.current;
+    if (engine) {
+      engine.setTrack(nextTrackId);
+      setRoadPath(engine.getRoadPathPoints());
+      setMapLandmarks(engine.getMapLandmarks());
+    }
+  };
+
+  const handleResetToStart = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    engine.resetPlayerCar(true);
+    setNotices((prev) => [
+      ...prev.slice(-3),
+      {
+        id: Date.now(),
+        message: 'Штрафи очищено, заїзд збережено в історію',
+        severity: 'good',
+        timestamp: Date.now(),
+      },
+    ]);
+  };
+
+  const handleClearHistory = () => {
+    setDriveHistory([]);
+    saveDriveHistory([]);
+  };
 
   const enterShowcase360 = () => {
     savedCameraRef.current = cameraMode === 'orbit' ? 'cockpit' : cameraMode;
@@ -608,7 +698,7 @@ export default function App() {
     <div className="relative h-screen w-screen overflow-hidden bg-zinc-950">
       <div ref={mountRef} className="absolute inset-0 h-full w-full" />
 
-      {started && !wheelModalOpen && !showcaseOpen && !garageOpen && (
+      {started && !wheelModalOpen && !showcaseOpen && !garageOpen && !historyOpen && (
         <CockpitHud
           telemetry={telemetry}
           notices={notices}
@@ -621,6 +711,7 @@ export default function App() {
           isFullscreen={isFullscreen}
           muted={muted}
           hasCustomModel={Boolean(carCustomization.customModelUrl)}
+          historyCount={driveHistory.length}
           onCameraChange={handleCameraChange}
           onTimeChange={handleTimeChange}
           onTransmissionChange={handleTransmissionChange}
@@ -637,10 +728,12 @@ export default function App() {
           }
           onToggleAbs={() => engineRef.current?.setAbsEnabled(!telemetry.absEnabled)}
           onOpenWheelSetup={(tab) => (tab === 'car' ? openGarage() : openModal(tab ?? 'wheel'))}
+          onOpenHistory={() => setHistoryOpen(true)}
+          onSwitchTrack={handleTrackChange}
           onFlipCustomModel={handleFlipCustomModel}
           onOrbitPreset={(preset) => engineRef.current?.setOrbitViewPreset(preset)}
           onZoomOrbit={(delta) => engineRef.current?.zoomOrbit(delta)}
-          onResetCar={() => engineRef.current?.resetPlayerCar()}
+          onResetCar={handleResetToStart}
           onClearFines={() => engineRef.current?.clearFines()}
         />
       )}
@@ -887,9 +980,9 @@ export default function App() {
         }}
       />
 
-      {!started && !wheelModalOpen && !showcaseOpen && !garageOpen && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-6">
-          <div className="w-full max-w-xl rounded-3xl border border-white/15 bg-zinc-950/94 p-8 shadow-2xl">
+      {!started && !wheelModalOpen && !showcaseOpen && !garageOpen && !historyOpen && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-black/55 p-4 sm:p-6 overflow-y-auto">
+          <div className="w-full max-w-2xl rounded-3xl border border-white/15 bg-zinc-950/94 p-6 sm:p-8 shadow-2xl">
             <div className="flex items-center gap-3 text-amber-400">
               <CarFront className="h-6 w-6" />
               <span className="text-xs font-semibold tracking-wider uppercase text-amber-400">
@@ -901,17 +994,82 @@ export default function App() {
               АвтоТренажер: Місто і Траса
             </h1>
 
-            <p className="mt-3 text-sm leading-relaxed text-zinc-300">
-              Кільцева 4-смугова траса завдовжки{' '}
-              <strong className="text-amber-300">
-                {telemetry.trackLengthKm.toFixed(2)} км
-              </strong>{' '}
-              (~1 хв 22 с на 120 км/год): міська вулиця (будинок із гаражем, парковки, ТРЦ
-              «АВТОМОЛ», світлофори) та заміська ділянка (дорожні роботи зі звуженням з 2 смуг в 1
-              і залізничний переїзд зі шлагбаумом).
+            <p className="mt-2.5 text-sm leading-relaxed text-zinc-300">
+              {selectedTrack === 'speed_circuit' ? (
+                <>
+                  Швидкісний кільцевий трек завдовжки{' '}
+                  <strong className="text-sky-300">{telemetry.trackLengthKm.toFixed(2)} км</strong>{' '}
+                  без жодних обмежень швидкості та штрафів ПДР — широкі віражі, поребрики та
+                  вільний обгін.
+                </>
+              ) : (
+                <>
+                  Кільцева 4-смугова траса завдовжки{' '}
+                  <strong className="text-amber-300">
+                    {telemetry.trackLengthKm.toFixed(2)} км
+                  </strong>
+                  : місто з перехрестями (поворот ліворуч/праворуч), заїзд у двір, тупик, парковки,
+                  ТРЦ «АВТОМОЛ» та заміська траса із залізничним переїздом.
+                </>
+              )}
             </p>
 
-            <div className="mt-5 rounded-xl border border-white/10 bg-zinc-900/90 px-4 py-3 text-xs text-zinc-300">
+            {/* Track Selector */}
+            <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => handleTrackChange('city_highway')}
+                className={`flex flex-col items-start rounded-2xl border p-3.5 text-left transition-colors cursor-pointer ${
+                  selectedTrack === 'city_highway'
+                    ? 'border-amber-400 bg-amber-400/12'
+                    : 'border-white/10 bg-zinc-900/75 hover:border-white/25'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                    <Flag className="h-3.5 w-3.5 text-amber-400" />
+                    Місто і Траса (ПДР)
+                  </span>
+                  {selectedTrack === 'city_highway' && (
+                    <span className="rounded bg-amber-400 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950">
+                      Обрано
+                    </span>
+                  )}
+                </div>
+                <span className="mt-1 text-[11px] text-zinc-400">
+                  Перехрестя, двір, тупик, світлофори, парковки, ЖД переїзд та контроль штрафів
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleTrackChange('speed_circuit')}
+                className={`flex flex-col items-start rounded-2xl border p-3.5 text-left transition-colors cursor-pointer ${
+                  selectedTrack === 'speed_circuit'
+                    ? 'border-sky-400 bg-sky-400/12'
+                    : 'border-white/10 bg-zinc-900/75 hover:border-white/25'
+                }`}
+              >
+                <div className="flex w-full items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-white">
+                    <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-white text-[11px] font-bold text-zinc-950">
+                      ∞
+                    </span>
+                    Швидкісний трек (Безліміт)
+                  </span>
+                  {selectedTrack === 'speed_circuit' && (
+                    <span className="rounded bg-sky-400 px-1.5 py-0.5 text-[10px] font-bold text-zinc-950">
+                      Обрано
+                    </span>
+                  )}
+                </div>
+                <span className="mt-1 text-[11px] text-zinc-400">
+                  Вільна швидкість без лімітів, арка Старт/Фініш, поребрики та односторонній потік
+                </span>
+              </button>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-white/10 bg-zinc-900/90 px-4 py-3 text-xs text-zinc-300">
               {telemetry.wheelConnected && telemetry.wheelName ? (
                 <span>
                   Підключено пристрій:{' '}
@@ -968,7 +1126,7 @@ export default function App() {
               </div>
             )}
 
-            <div className="mt-6 flex flex-wrap items-center gap-3">
+            <div className="mt-5 flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={handleStartDrive}
@@ -984,7 +1142,7 @@ export default function App() {
                 className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
               >
                 <Sliders className="h-4 w-4 text-amber-400" />
-                <span>Налаштувати руль і педалі</span>
+                <span>Руль і педалі</span>
               </button>
 
               <button
@@ -993,7 +1151,16 @@ export default function App() {
                 className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
               >
                 <CarFront className="h-4 w-4 text-amber-400" />
-                <span>Гараж і вибір авто ({garageSlots.length}/{MAX_GARAGE_CARS})</span>
+                <span>Гараж ({garageSlots.length}/{MAX_GARAGE_CARS})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="inline-flex items-center gap-2 rounded-xl border border-white/15 bg-zinc-900 px-4 py-3 text-sm font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <History className="h-4 w-4 text-amber-400" />
+                <span>Історія заїздів ({driveHistory.length})</span>
               </button>
 
               <button
@@ -1017,6 +1184,13 @@ export default function App() {
           </div>
         </div>
       )}
+
+      <DriveHistoryModal
+        open={historyOpen}
+        entries={driveHistory}
+        onClearHistory={handleClearHistory}
+        onClose={() => setHistoryOpen(false)}
+      />
 
       <VehicleAssetSheetModal
         open={garageOpen}

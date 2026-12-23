@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { ZoneType } from '../types/sim';
+import type { TrackId, ZoneType } from '../types/sim';
 
 export interface RoadSample {
   s: number;
@@ -31,6 +31,7 @@ export interface RoadSignPlacement {
     | 'limit50'
     | 'limit90'
     | 'limit70'
+    | 'unlimited'
     | 'crosswalk'
     | 'trafficLight'
     | 'cityEnter'
@@ -38,7 +39,9 @@ export interface RoadSignPlacement {
     | 'railway'
     | 'narrowRight'
     | 'roadworks'
-    | 'parking';
+    | 'parking'
+    | 'deadend'
+    | 'courtyard';
   facingOpposite?: boolean;
 }
 
@@ -53,6 +56,20 @@ export interface ParkingZoneSpec {
   parkCheckSMax: number;
   parkCheckDMin: number;
   parkCheckDMax: number;
+  mapX: number;
+  mapZ: number;
+  shortTag: string;
+}
+
+export interface SideCorridorSpec {
+  id: string;
+  label: string;
+  kind: 'intersection' | 'courtyard' | 'deadend';
+  centerS: number;
+  sMin: number;
+  sMax: number;
+  dMin: number;
+  dMax: number;
   mapX: number;
   mapZ: number;
   shortTag: string;
@@ -85,6 +102,11 @@ export const LANE_OFFSET = 2.1; // Inner lane center (+2.1 fwd, -2.1 opp)
 export const OUTER_LANE_OFFSET = 5.9; // Outer lane center (+5.9 fwd, -5.9 opp)
 
 export class RoadNetwork {
+  public readonly trackId: TrackId;
+  public readonly trackLabel: string;
+  public readonly unlimitedSpeed: boolean;
+  public readonly hasNarrowingZone: boolean;
+  public readonly hasRailCrossing: boolean;
   public readonly curve: THREE.CatmullRomCurve3;
   public readonly samples: RoadSample[] = [];
   public readonly totalLength: number;
@@ -95,41 +117,66 @@ export class RoadNetwork {
   public readonly signPlacements: RoadSignPlacement[] = [];
   public readonly crosswalkPositionsS: number[] = [];
   public readonly parkingZones: ParkingZoneSpec[] = [];
+  public readonly sideCorridors: SideCorridorSpec[] = [];
   public readonly narrowingZone: NarrowingZoneSpec;
   public readonly railCrossing: RailwayCrossingNode;
 
   private readonly sampleCount = 960;
 
-  constructor() {
-    // Closed loop (~2.68 km):
-    // Bottom section (z = +220): flat 4-lane Urban Avenue (City Zone) with intersections,
-    // house + drive-in garage, street parking pockets, and Shopping Mall ("ТРЦ АвтоМол") parking lot.
-    // East -> North -> West: 4-lane Countryside Highway with narrowing zone (2->1->2) and railway crossing.
-    const controlPoints = [
-      // City straight (West -> East)
-      new THREE.Vector3(-280, 0, 220),
-      new THREE.Vector3(-140, 0, 220),
-      new THREE.Vector3(0, 0, 220),
-      new THREE.Vector3(140, 0, 220),
-      new THREE.Vector3(280, 0, 220),
-      // Leaving city East bend
-      new THREE.Vector3(410, 1.5, 195),
-      new THREE.Vector3(485, 5.0, 95),
-      // East highway climb & scenic curve
-      new THREE.Vector3(500, 9.5, -55),
-      new THREE.Vector3(445, 12.0, -215),
-      new THREE.Vector3(310, 8.5, -330),
-      // Northern countryside straight + gentle S-curve
-      new THREE.Vector3(130, 4.0, -370),
-      new THREE.Vector3(-45, 2.5, -320),
-      new THREE.Vector3(-220, 6.5, -365),
-      new THREE.Vector3(-395, 11.0, -315),
-      // West bend flattened around y=5.0 for level Railway Crossing
-      new THREE.Vector3(-490, 5.0, -180),
-      new THREE.Vector3(-495, 5.0, -25),
-      new THREE.Vector3(-435, 1.0, 125),
-      new THREE.Vector3(-365, 0, 200),
-    ];
+  constructor(trackId: TrackId = 'city_highway') {
+    this.trackId = trackId;
+    this.unlimitedSpeed = trackId === 'speed_circuit';
+    this.trackLabel =
+      trackId === 'speed_circuit'
+        ? 'Швидкісний трек (Безліміт)'
+        : 'Місто і Траса (ПДР)';
+    this.hasNarrowingZone = trackId === 'city_highway';
+    this.hasRailCrossing = trackId === 'city_highway';
+
+    const controlPoints =
+      trackId === 'speed_circuit'
+        ? [
+            new THREE.Vector3(-420, 0, 240),
+            new THREE.Vector3(-180, 0, 240),
+            new THREE.Vector3(60, 0, 240),
+            new THREE.Vector3(300, 0, 240),
+            new THREE.Vector3(490, 2.0, 200),
+            new THREE.Vector3(560, 6.0, 60),
+            new THREE.Vector3(520, 10.0, -130),
+            new THREE.Vector3(360, 12.0, -290),
+            new THREE.Vector3(160, 8.0, -390),
+            new THREE.Vector3(-40, 5.0, -340),
+            new THREE.Vector3(-230, 8.5, -410),
+            new THREE.Vector3(-440, 11.0, -340),
+            new THREE.Vector3(-560, 6.0, -160),
+            new THREE.Vector3(-545, 2.0, 55),
+            new THREE.Vector3(-495, 0, 195),
+          ]
+        : [
+            // City straight (West -> East)
+            new THREE.Vector3(-280, 0, 220),
+            new THREE.Vector3(-140, 0, 220),
+            new THREE.Vector3(0, 0, 220),
+            new THREE.Vector3(140, 0, 220),
+            new THREE.Vector3(280, 0, 220),
+            // Leaving city East bend
+            new THREE.Vector3(410, 1.5, 195),
+            new THREE.Vector3(485, 5.0, 95),
+            // East highway climb & scenic curve
+            new THREE.Vector3(500, 9.5, -55),
+            new THREE.Vector3(445, 12.0, -215),
+            new THREE.Vector3(310, 8.5, -330),
+            // Northern countryside straight + gentle S-curve
+            new THREE.Vector3(130, 4.0, -370),
+            new THREE.Vector3(-45, 2.5, -320),
+            new THREE.Vector3(-220, 6.5, -365),
+            new THREE.Vector3(-395, 11.0, -315),
+            // West bend flattened around y=5.0 for level Railway Crossing
+            new THREE.Vector3(-490, 5.0, -180),
+            new THREE.Vector3(-495, 5.0, -25),
+            new THREE.Vector3(-435, 1.0, 125),
+            new THREE.Vector3(-365, 0, 200),
+          ];
 
     this.curve = new THREE.CatmullRomCurve3(controlPoints, true, 'centripetal', 0.5);
     this.totalLength = this.curve.getLength();
@@ -141,15 +188,46 @@ export class RoadNetwork {
       const right = new THREE.Vector3(-tangent.z, 0, tangent.x).normalize();
       const s = u * this.totalLength;
 
-      const inCity = pos.z > 135 && Math.abs(pos.x) < 355;
+      const inCity = trackId === 'city_highway' && pos.z > 135 && Math.abs(pos.x) < 355;
       this.samples.push({
         s,
         pos,
         tangent,
         right,
         zone: inCity ? 'city' : 'countryside',
-        speedLimitKmh: inCity ? 50 : 90,
+        speedLimitKmh: trackId === 'speed_circuit' ? 0 : inCity ? 50 : 90,
       });
+    }
+
+    if (trackId === 'speed_circuit') {
+      this.cityStartS = 0;
+      this.cityEndS = 0;
+      this.playerStartS = this.findNearestS(-340, 240);
+      this.narrowingZone = { startS: 0, coreStartS: 0, coreEndS: 0, endS: 0 };
+      const dummySample = this.samples[0];
+      this.railCrossing = {
+        s: -9999,
+        stopLineS: -9999,
+        oppStopLineS: -9999,
+        pos: dummySample.pos.clone(),
+        tangent: dummySample.tangent.clone(),
+        right: dummySample.right.clone(),
+        cycleDuration: 42,
+        state: 'open',
+        barrierClosedRatio: 0,
+        trainProgress: -1,
+        trainVisible: false,
+        flashOn: false,
+      };
+      const signDist = ROAD_HALF_WIDTH + 1.2;
+      for (let i = 0; i < 6; i++) {
+        this.signPlacements.push({
+          s: this.wrapS(this.playerStartS + 80 + i * (this.totalLength / 6)),
+          d: signDist,
+          type: 'unlimited',
+        });
+      }
+      return;
     }
 
     let cStart = 0;
@@ -171,7 +249,7 @@ export class RoadNetwork {
     this.cityStartS = cStart;
     this.cityEndS = cEnd;
 
-    // Two signalized intersections along city straightaway
+    // Two signalized intersections along city straightaway (both drivable left & right!)
     const inter1S = this.findNearestS(-90, 220);
     const inter2S = this.findNearestS(165, 220);
 
@@ -199,17 +277,25 @@ export class RoadNetwork {
     const midCrossS = this.findNearestS(40, 220);
     this.crosswalkPositionsS.push(midCrossS);
 
-    // City Drive-In Landmarks (all safely positioned on right side d > ROAD_HALF_WIDTH)
+    // City Drive-In Landmarks (House+Garage, Courtyard, Street Parking, Dead-End, Mall)
     const houseS = this.findNearestS(-215, 220);
     this.playerStartS = this.wrapS(houseS + 5.0);
     const houseSample = this.getSampleAtS(houseS);
     const houseMapPos = houseSample.pos.clone().addScaledVector(houseSample.right, 22);
+
+    const courtyardS = this.findNearestS(-152, 220);
+    const courtyardSample = this.getSampleAtS(courtyardS);
+    const courtyardMapPos = courtyardSample.pos.clone().addScaledVector(courtyardSample.right, 24);
 
     const streetParkS = this.findNearestS(-25, 220);
     const streetParkSample = this.getSampleAtS(streetParkS);
     const streetParkMapPos = streetParkSample.pos
       .clone()
       .addScaledVector(streetParkSample.right, 12);
+
+    const deadendS = this.findNearestS(102, 220);
+    const deadendSample = this.getSampleAtS(deadendS);
+    const deadendMapPos = deadendSample.pos.clone().addScaledVector(deadendSample.right, 30);
 
     const mallS = this.findNearestS(260, 220);
     const mallSample = this.getSampleAtS(mallS);
@@ -263,6 +349,63 @@ export class RoadNetwork {
       },
     );
 
+    const i1Sample = this.getSampleAtS(inter1S);
+    const i2Sample = this.getSampleAtS(inter2S);
+    this.sideCorridors.push(
+      {
+        id: 'inter_1',
+        label: 'Перехрестя 1 (бокові вулиці)',
+        kind: 'intersection',
+        centerS: inter1S,
+        sMin: this.wrapS(inter1S - 7.8),
+        sMax: this.wrapS(inter1S + 7.8),
+        dMin: -54,
+        dMax: 54,
+        mapX: i1Sample.pos.x,
+        mapZ: i1Sample.pos.z,
+        shortTag: 'П1',
+      },
+      {
+        id: 'inter_2',
+        label: 'Перехрестя 2 (бокові вулиці)',
+        kind: 'intersection',
+        centerS: inter2S,
+        sMin: this.wrapS(inter2S - 7.8),
+        sMax: this.wrapS(inter2S + 7.8),
+        dMin: -54,
+        dMax: 54,
+        mapX: i2Sample.pos.x,
+        mapZ: i2Sample.pos.z,
+        shortTag: 'П2',
+      },
+      {
+        id: 'courtyard',
+        label: 'Заїзд у житловий двір',
+        kind: 'courtyard',
+        centerS: courtyardS,
+        sMin: this.wrapS(courtyardS - 13.5),
+        sMax: this.wrapS(courtyardS + 13.5),
+        dMin: 0,
+        dMax: 36.5,
+        mapX: courtyardMapPos.x,
+        mapZ: courtyardMapPos.z,
+        shortTag: 'Двір',
+      },
+      {
+        id: 'deadend',
+        label: 'Провулок (Тупик)',
+        kind: 'deadend',
+        centerS: deadendS,
+        sMin: this.wrapS(deadendS - 7.2),
+        sMax: this.wrapS(deadendS + 7.2),
+        dMin: 0,
+        dMax: 47.5,
+        mapX: deadendMapPos.x,
+        mapZ: deadendMapPos.z,
+        shortTag: 'Тупик',
+      },
+    );
+
     // Road Narrowing Zone (2 -> 1 -> 2 lanes per direction) on eastern countryside highway
     const nStart = this.wrapS(this.cityEndS + 310);
     this.narrowingZone = {
@@ -299,6 +442,9 @@ export class RoadNetwork {
       // City exit & speed 90
       { s: this.wrapS(this.cityEndS - 6), d: signDist, type: 'cityExit' },
       { s: this.wrapS(this.cityEndS + 14), d: signDist, type: 'limit90' },
+      // Residential courtyard & dead-end signs
+      { s: this.wrapS(courtyardS - 15), d: signDist, type: 'courtyard' },
+      { s: this.wrapS(deadendS - 15), d: signDist, type: 'deadend' },
       // Parking signs
       { s: this.wrapS(streetParkS - 19), d: signDist, type: 'parking' },
       { s: this.wrapS(mallS - 39), d: signDist, type: 'parking' },
@@ -349,6 +495,7 @@ export class RoadNetwork {
   }
 
   public getNarrowingFactorAtS(s: number): number {
+    if (!this.hasNarrowingZone) return 0;
     // Returns 0 (full 4 lanes) .. 1 (narrowed to 1 lane per direction)
     const dFromStart = this.wrapS(s - this.narrowingZone.startS);
     const totalSpan = this.wrapS(this.narrowingZone.endS - this.narrowingZone.startS);
@@ -371,6 +518,75 @@ export class RoadNetwork {
     for (const pz of this.parkingZones) {
       if (this.isSWithinSpan(s, pz.sMin, pz.sMax)) {
         return pz;
+      }
+    }
+    return null;
+  }
+
+  public getSideCorridorAtS(s: number): SideCorridorSpec | null {
+    for (const sc of this.sideCorridors) {
+      if (this.isSWithinSpan(s, sc.sMin, sc.sMax)) {
+        return sc;
+      }
+    }
+    return null;
+  }
+
+  public getDrivableBoundsAt(
+    s: number,
+    d: number,
+  ): {
+    sMin: number;
+    sMax: number;
+    dMin: number;
+    dMax: number;
+    label: string;
+    isIntersection: boolean;
+  } | null {
+    for (const sc of this.sideCorridors) {
+      if (this.isSWithinSpan(s, sc.sMin, sc.sMax)) {
+        // For courtyard entrance (between curb 8.4 and yard interior 13.0), keep gate opening narrower
+        if (sc.kind === 'courtyard' && d >= ROAD_HALF_WIDTH && d < 12.8) {
+          return {
+            sMin: this.wrapS(sc.centerS - 5.4),
+            sMax: this.wrapS(sc.centerS + 5.4),
+            dMin: sc.dMin,
+            dMax: sc.dMax,
+            label: sc.label,
+            isIntersection: false,
+          };
+        }
+        // For deadend street, narrow stem (8.4..35) vs turnaround loop (35..47.5)
+        if (sc.kind === 'deadend' && d >= ROAD_HALF_WIDTH && d < 35.0) {
+          return {
+            sMin: this.wrapS(sc.centerS - 4.8),
+            sMax: this.wrapS(sc.centerS + 4.8),
+            dMin: sc.dMin,
+            dMax: sc.dMax,
+            label: sc.label,
+            isIntersection: false,
+          };
+        }
+        return {
+          sMin: sc.sMin,
+          sMax: sc.sMax,
+          dMin: sc.dMin,
+          dMax: sc.dMax,
+          label: sc.label,
+          isIntersection: sc.kind === 'intersection',
+        };
+      }
+    }
+    for (const pz of this.parkingZones) {
+      if (this.isSWithinSpan(s, pz.sMin, pz.sMax)) {
+        return {
+          sMin: pz.sMin,
+          sMax: pz.sMax,
+          dMin: 0,
+          dMax: pz.dMax,
+          label: pz.label,
+          isIntersection: false,
+        };
       }
     }
     return null;

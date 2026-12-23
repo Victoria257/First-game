@@ -2,6 +2,7 @@ export type CameraMode = 'cockpit' | 'bumper' | 'hood' | 'chase' | 'orbit' | 'to
 export type TimeOfDay = 'day' | 'sunset' | 'night';
 export type TransmissionMode = 'auto' | 'manual';
 export type ZoneType = 'city' | 'countryside';
+export type TrackId = 'city_highway' | 'speed_circuit';
 
 export type CarModelType =
   | 'supercar'
@@ -148,7 +149,25 @@ export interface TrafficFineRecord {
   timeLabel: string;
 }
 
+export interface DriveHistoryEntry {
+  id: string;
+  startedAt: number;
+  endedAt: number;
+  trackId: TrackId;
+  trackLabel: string;
+  durationSec: number;
+  distanceKm: number;
+  topSpeedKmh: number;
+  score: number;
+  violationsCount: number;
+  totalFinesUah: number;
+  fines: TrafficFineRecord[];
+}
+
 export interface DrivingTelemetry {
+  trackId: TrackId;
+  trackLabel: string;
+  unlimitedSpeed: boolean;
   speedKmh: number;
   rpm: number;
   maxRpm: number;

@@ -153,7 +153,7 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
   geo.addGroup(cityIndices.length, highwayIndices.length, 1);
 
   const cityMat = new THREE.MeshStandardMaterial({
-    map: textures.asphaltCity,
+    map: road.trackId === 'speed_circuit' ? textures.asphaltTrack : textures.asphaltCity,
     roughness: 0.84,
     metalness: 0.05,
     side: THREE.DoubleSide,
@@ -162,8 +162,8 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     polygonOffsetUnits: -1,
   });
   const highwayMat = new THREE.MeshStandardMaterial({
-    map: textures.asphaltHighway,
-    roughness: 0.86,
+    map: road.trackId === 'speed_circuit' ? textures.asphaltTrack : textures.asphaltHighway,
+    roughness: road.trackId === 'speed_circuit' ? 0.8 : 0.86,
     metalness: 0.04,
     side: THREE.DoubleSide,
     polygonOffset: true,
@@ -263,9 +263,21 @@ function buildSidewalks(road: RoadNetwork, textures: RoadTextures): THREE.Mesh {
       }
       if (nearIntersection) continue;
 
-      // Leave sidewalk open at parking zones / garage driveway on right side
+      // Leave sidewalk open at parking zones / garage / courtyard / dead-end on right side
       if (sideSign === 1 && road.getParkingZoneAtS(road.samples[i].s) !== null) {
         continue;
+      }
+      if (sideSign === 1) {
+        const sc = road.getSideCorridorAtS(road.samples[i].s);
+        if (sc !== null) {
+          if (sc.kind === 'courtyard') {
+            if (Math.abs(road.signedDeltaS(road.samples[i].s, sc.centerS)) < 6.0) {
+              continue;
+            }
+          } else {
+            continue;
+          }
+        }
       }
 
       const a = baseVertex + i * 2;
@@ -497,6 +509,9 @@ function createRoadSign(
     case 'limit70':
       tex = textures.signs.limit70;
       break;
+    case 'unlimited':
+      tex = textures.signs.unlimited;
+      break;
     case 'crosswalk':
       tex = textures.signs.crosswalk;
       isCircle = false;
@@ -521,6 +536,18 @@ function createRoadSign(
       tex = textures.signs.parking;
       w = 1.24;
       h = 1.24;
+      isCircle = false;
+      break;
+    case 'deadend':
+      tex = textures.signs.deadend;
+      w = 1.24;
+      h = 1.24;
+      isCircle = false;
+      break;
+    case 'courtyard':
+      tex = textures.signs.courtyard;
+      w = 1.4;
+      h = 1.4;
       isCircle = false;
       break;
     case 'cityEnter':
@@ -1100,6 +1127,352 @@ function buildShoppingMallAndParking(
   );
 }
 
+function buildCourtyardDriveIn(
+  parent: THREE.Object3D,
+  road: RoadNetwork,
+  textures: RoadTextures,
+  obstacles: WorldObstacle[],
+): void {
+  const sc = road.sideCorridors.find((c) => c.id === 'courtyard');
+  if (!sc) return;
+
+  const sample = road.getSampleAtS(sc.centerS);
+  const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+  const group = new THREE.Group();
+  group.position.set(sample.pos.x, sample.pos.y, sample.pos.z);
+  group.rotation.y = rotY;
+  parent.add(group);
+
+  // Entry driveway throat connecting main road (x=8.4) into inner courtyard (x=13.0)
+  const yardMat = new THREE.MeshStandardMaterial({ color: 0x373c44, roughness: 0.88 });
+  const tileMat = new THREE.MeshStandardMaterial({ color: 0x525866, roughness: 0.84 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.82 });
+
+  const throat = new THREE.Mesh(new THREE.BoxGeometry(5.0, 0.08, 11.4), yardMat);
+  throat.position.set(10.8, 0.056, 0);
+  throat.receiveShadow = true;
+  group.add(throat);
+
+  // Wide paved residential courtyard (x = 13.0 .. 38.0, z = -14.2 .. +14.2)
+  const yardPad = new THREE.Mesh(new THREE.BoxGeometry(25.4, 0.08, 28.4), yardMat);
+  yardPad.position.set(25.5, 0.056, 0);
+  yardPad.receiveShadow = true;
+  group.add(yardPad);
+
+  // Subtle decorative inner paving perimeter
+  const walkRing = new THREE.Mesh(new THREE.BoxGeometry(24.0, 0.015, 2.2), tileMat);
+  walkRing.position.set(25.5, 0.1, -13.1);
+  const walkRingOpp = new THREE.Mesh(new THREE.BoxGeometry(24.0, 0.015, 2.2), tileMat);
+  walkRingOpp.position.set(25.5, 0.1, 13.1);
+  group.add(walkRing, walkRingOpp);
+
+  // Entrance stone archway posts flanking the gate (local x = 11.2, z = ±6.3)
+  const archPostMat = new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.72 });
+  const archCapMat = new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.45 });
+  for (const pz of [-6.4, 6.4]) {
+    const post = new THREE.Mesh(new THREE.BoxGeometry(0.9, 2.6, 0.9), archPostMat);
+    post.position.set(11.4, 1.3, pz);
+    post.castShadow = true;
+    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.25, 1.06), archCapMat);
+    cap.position.set(11.4, 2.7, pz);
+    group.add(post, cap);
+    addOrientedBoxObstacle(obstacles, sample.pos, rotY, 11.4, pz, 0.55, 0.55, 'ворота двору');
+  }
+
+  // Front courtyard perimeter curb walls beside entrance
+  for (const wz of [-10.8, 10.8]) {
+    const frontWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.05, 8.2), curbMat);
+    frontWall.position.set(12.2, 0.55, wz);
+    group.add(frontWall);
+    addOrientedBoxObstacle(obstacles, sample.pos, rotY, 12.2, wz, 0.45, 4.2, 'огорожа двору');
+  }
+
+  // U-shaped residential apartment buildings framing the courtyard
+  const sideWingA = createBuilding(24, 9.2, 16, textures.buildingFacades[0]);
+  sideWingA.position.set(26.5, -0.05, -19.2);
+  group.add(sideWingA);
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, 26.5, -19.2, 12.2, 4.8, 'житловий будинок двору');
+
+  const sideWingB = createBuilding(24, 9.2, 18, textures.buildingFacades[2 % textures.buildingFacades.length]);
+  sideWingB.position.set(26.5, -0.05, 19.2);
+  group.add(sideWingB);
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, 26.5, 19.2, 12.2, 4.8, 'житловий будинок двору');
+
+  const backWing = createBuilding(11.5, 36, 21, textures.buildingFacades[1 % textures.buildingFacades.length]);
+  backWing.position.set(44.2, -0.05, 0);
+  group.add(backWing);
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, 44.2, 0, 5.9, 18.2, 'будинок у дворі');
+
+  // Courtyard green planter island + benches near far end (still leaving generous loop room!)
+  const grassMat = new THREE.MeshStandardMaterial({ color: 0x3f7d32, roughness: 0.9 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.7 });
+  const planter = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.35, 6.2), curbMat);
+  planter.position.set(35.8, 0.18, 0);
+  const planterSoil = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.38, 5.7), grassMat);
+  planterSoil.position.set(35.8, 0.2, 0);
+  const bench = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 2.2), woodMat);
+  bench.position.set(33.4, 0.3, 0);
+  group.add(planter, planterSoil, bench);
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, 35.4, 0, 2.3, 3.2, 'клумба у дворі');
+
+  // 2 parked cars on opposite edges of courtyard (central area completely open to turn around!)
+  const yardCars: { kind: TrafficVehicleKind; cIdx: number; x: number; z: number }[] = [
+    { kind: 'sedan', cIdx: 0, x: 24.5, z: -10.4 },
+    { kind: 'suv', cIdx: 5, x: 28.0, z: 10.4 },
+  ];
+  for (const yc of yardCars) {
+    const rig = createTrafficVehicle(yc.kind, yc.cIdx);
+    rig.root.position.set(yc.x, 0.1, yc.z);
+    rig.root.rotation.y = Math.PI / 2;
+    group.add(rig.root);
+    addOrientedBoxObstacle(
+      obstacles,
+      sample.pos,
+      rotY,
+      yc.x,
+      yc.z,
+      rig.length * 0.5 + 0.12,
+      rig.width * 0.5 + 0.1,
+      'авто у дворі',
+    );
+  }
+}
+
+function buildDeadEndStreet(
+  parent: THREE.Object3D,
+  road: RoadNetwork,
+  textures: RoadTextures,
+  obstacles: WorldObstacle[],
+): void {
+  const sc = road.sideCorridors.find((c) => c.id === 'deadend');
+  if (!sc) return;
+
+  const sample = road.getSampleAtS(sc.centerS);
+  const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+  const group = new THREE.Group();
+  group.position.set(sample.pos.x, sample.pos.y, sample.pos.z);
+  group.rotation.y = rotY;
+  parent.add(group);
+
+  const asphaltMat = new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.88 });
+  const curbMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.84 });
+  const dashMat = new THREE.MeshStandardMaterial({
+    color: 0xf1f5f9,
+    roughness: 0.6,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
+
+  // 10.2m wide alley stem from x = 8.4 .. 39.0
+  const stem = new THREE.Mesh(new THREE.BoxGeometry(31.2, 0.08, 10.2), asphaltMat);
+  stem.position.set(23.8, 0.056, 0);
+  stem.receiveShadow = true;
+  group.add(stem);
+
+  // Cul-de-sac circular turnaround pad at x = 41.5, radius = 9.2m
+  const culGeo = new THREE.CylinderGeometry(9.2, 9.2, 0.08, 28);
+  const culPad = new THREE.Mesh(culGeo, asphaltMat);
+  culPad.position.set(41.5, 0.056, 0);
+  culPad.receiveShadow = true;
+  group.add(culPad);
+
+  // Side curbs & sidewalk edges along stem
+  for (const cz of [-5.5, 5.5]) {
+    const curb = new THREE.Mesh(new THREE.BoxGeometry(27.0, 0.18, 0.85), curbMat);
+    curb.position.set(22.2, 0.12, cz);
+    group.add(curb);
+  }
+
+  // Subtle dashed center guidance line
+  for (let dx = 12; dx < 33; dx += 4.5) {
+    const dash = new THREE.Mesh(new THREE.PlaneGeometry(2.2, 0.14), dashMat);
+    dash.rotation.x = -Math.PI / 2;
+    dash.position.set(dx, 0.105, 0);
+    group.add(dash);
+  }
+
+  // Flanking buildings/fences on both sides of the dead-end alley
+  const leftBldg = createBuilding(22, 8.2, 13, textures.buildingFacades[1 % textures.buildingFacades.length]);
+  leftBldg.position.set(23.5, -0.05, -10.8);
+  const rightBldg = createBuilding(22, 8.2, 15, textures.buildingFacades[3 % textures.buildingFacades.length]);
+  rightBldg.position.set(23.5, -0.05, 10.8);
+  group.add(leftBldg, rightBldg);
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, 23.5, -10.8, 11.2, 4.3, 'будівля провулку');
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, 23.5, 10.8, 11.2, 4.3, 'будівля провулку');
+
+  // Red & white Dead-End Concrete Barricade + Chevrons at end of cul-de-sac (x = 49.6)
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+  const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+  const darkMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 });
+
+  const barrierWall = new THREE.Mesh(new THREE.BoxGeometry(0.65, 1.15, 10.4), curbMat);
+  barrierWall.position.set(49.6, 0.58, 0);
+  barrierWall.castShadow = true;
+  group.add(barrierWall);
+
+  for (let b = 0; b < 8; b++) {
+    const seg = new THREE.Mesh(
+      new THREE.BoxGeometry(0.72, 0.36, 1.25),
+      b % 2 === 0 ? redMat : whiteMat,
+    );
+    seg.position.set(49.55, 1.32, -4.375 + b * 1.25);
+    group.add(seg);
+  }
+  const deadEndSignBoard = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.6, 1.6),
+    new THREE.MeshBasicMaterial({ map: textures.signs.deadend }),
+  );
+  deadEndSignBoard.rotation.y = -Math.PI / 2;
+  deadEndSignBoard.position.set(49.15, 2.55, 0);
+  const signPost = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.8, 8), darkMat);
+  signPost.position.set(49.3, 1.4, 0);
+  group.add(signPost, deadEndSignBoard);
+
+  addOrientedBoxObstacle(obstacles, sample.pos, rotY, 49.8, 0, 0.85, 6.2, 'огорожа тупика');
+}
+
+function buildSpeedCircuitFeatures(
+  parent: THREE.Object3D,
+  road: RoadNetwork,
+  textures: RoadTextures,
+  obstacles: WorldObstacle[],
+): void {
+  // 1. Checkered Start/Finish Line + Overhead Gantry right at playerStartS
+  const startSample = road.getSampleAtS(road.playerStartS);
+  const rotY = Math.atan2(-startSample.tangent.x, -startSample.tangent.z);
+
+  const gantryGroup = new THREE.Group();
+  gantryGroup.position.set(startSample.pos.x, startSample.pos.y, startSample.pos.z);
+  gantryGroup.rotation.y = rotY;
+  parent.add(gantryGroup);
+
+  const checkerCanvas = document.createElement('canvas');
+  checkerCanvas.width = 512;
+  checkerCanvas.height = 128;
+  const cCtx = checkerCanvas.getContext('2d')!;
+  const sq = 32;
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 16; x++) {
+      cCtx.fillStyle = (x + y) % 2 === 0 ? '#f8fafc' : '#18181b';
+      cCtx.fillRect(x * sq, y * sq, sq, sq);
+    }
+  }
+  const checkerTex = new THREE.CanvasTexture(checkerCanvas);
+  checkerTex.colorSpace = THREE.SRGBColorSpace;
+  checkerTex.userData.localWorldTex = true;
+
+  const startLine = new THREE.Mesh(
+    new THREE.PlaneGeometry(16.6, 2.6),
+    new THREE.MeshBasicMaterial({ map: checkerTex, polygonOffset: true, polygonOffsetFactor: -2 }),
+  );
+  startLine.rotation.x = -Math.PI / 2;
+  startLine.position.set(0, 0.125, -4.8);
+  gantryGroup.add(startLine);
+
+  const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.35 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
+  for (const gx of [-(ROAD_HALF_WIDTH + 1.35), ROAD_HALF_WIDTH + 1.35]) {
+    const tower = new THREE.Mesh(new THREE.BoxGeometry(0.9, 7.6, 0.9), steelMat);
+    tower.position.set(gx, 3.8, -4.8);
+    tower.castShadow = true;
+    gantryGroup.add(tower);
+    addOrientedBoxObstacle(obstacles, startSample.pos, rotY, gx, -4.8, 0.6, 0.6, 'арка старт-фініш');
+  }
+
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(ROAD_HALF_WIDTH * 2 + 3.6, 2.35, 1.15), steelMat);
+  bridge.position.set(0, 6.95, -4.8);
+  bridge.castShadow = true;
+  gantryGroup.add(bridge);
+
+  const trimStrip = new THREE.Mesh(new THREE.BoxGeometry(ROAD_HALF_WIDTH * 2 + 3.7, 0.18, 1.2), accentMat);
+  trimStrip.position.set(0, 5.75, -4.8);
+  gantryGroup.add(trimStrip);
+
+  const bannerMat = new THREE.MeshBasicMaterial({ map: textures.gantrySign });
+  const bannerFront = new THREE.Mesh(new THREE.PlaneGeometry(15.6, 2.0), bannerMat);
+  bannerFront.position.set(0, 6.95, -4.21);
+  const bannerBack = new THREE.Mesh(new THREE.PlaneGeometry(15.6, 2.0), bannerMat);
+  bannerBack.rotation.y = Math.PI;
+  bannerBack.position.set(0, 6.95, -5.39);
+  gantryGroup.add(bannerFront, bannerBack);
+
+  // 2. Spectator Grandstand overlooking main straight (+46m ahead on right side)
+  const standSample = road.getSampleAtS(road.wrapS(road.playerStartS + 48));
+  const standRotY = Math.atan2(-standSample.tangent.x, -standSample.tangent.z);
+  const standGroup = new THREE.Group();
+  standGroup.position.set(standSample.pos.x, standSample.pos.y, standSample.pos.z);
+  standGroup.rotation.y = standRotY;
+  parent.add(standGroup);
+
+  const concreteMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.85 });
+  const seatMats = [
+    new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.5 }),
+    new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 }),
+    new THREE.MeshStandardMaterial({ color: 0x3b82f6, roughness: 0.5 }),
+  ];
+  const standBase = new THREE.Mesh(new THREE.BoxGeometry(11, 2.2, 54), concreteMat);
+  standBase.position.set(20.5, 1.0, 0);
+  standBase.castShadow = true;
+  standGroup.add(standBase);
+
+  for (let tier = 0; tier < 4; tier++) {
+    const step = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.75, 52), seatMats[tier % seatMats.length]);
+    step.position.set(16.6 + tier * 1.9, 2.35 + tier * 0.75, 0);
+    step.castShadow = true;
+    standGroup.add(step);
+  }
+  const canopyRoof = new THREE.Mesh(new THREE.BoxGeometry(10.5, 0.3, 55), steelMat);
+  canopyRoof.position.set(19.8, 7.6, 0);
+  canopyRoof.rotation.z = -0.14;
+  standGroup.add(canopyRoof);
+  addOrientedBoxObstacle(obstacles, standSample.pos, standRotY, 20.5, 0, 5.8, 27.5, 'трибуна треку');
+
+  // 3. Instanced Red/White Racing Kerbs along curved corners + Armco barriers all around
+  const kerbItems: { pos: THREE.Vector3; rotY: number; isRed: boolean }[] = [];
+  const N = road.samples.length;
+  for (let i = 0; i < N; i += 2) {
+    const sPrev = road.samples[(i - 2 + N) % N];
+    const sCurr = road.samples[i];
+    const sNext = road.samples[(i + 2) % N];
+    const cross =
+      sPrev.tangent.x * sNext.tangent.z - sPrev.tangent.z * sNext.tangent.x;
+    if (Math.abs(cross) > 0.014) {
+      const kRotY = Math.atan2(-sCurr.tangent.x, -sCurr.tangent.z);
+      for (const side of [-1, 1]) {
+        const p = sCurr.pos.clone().addScaledVector(sCurr.right, side * (ROAD_HALF_WIDTH + 0.42));
+        kerbItems.push({ pos: p, rotY: kRotY, isRed: Math.floor(i / 2) % 2 === 0 });
+      }
+    }
+  }
+
+  if (kerbItems.length > 0) {
+    const kerbGeo = new THREE.BoxGeometry(0.95, 0.14, 3.8);
+    const redKerbItems = kerbItems.filter((k) => k.isRed);
+    const whiteKerbItems = kerbItems.filter((k) => !k.isRed);
+    const dummy = new THREE.Object3D();
+
+    const makeKerbInst = (items: typeof kerbItems, color: number) => {
+      if (items.length === 0) return;
+      const inst = new THREE.InstancedMesh(
+        kerbGeo,
+        new THREE.MeshStandardMaterial({ color, roughness: 0.6 }),
+        items.length,
+      );
+      items.forEach((k, idx) => {
+        dummy.position.set(k.pos.x, k.pos.y + 0.08, k.pos.z);
+        dummy.rotation.set(0, k.rotY, 0);
+        dummy.updateMatrix();
+        inst.setMatrixAt(idx, dummy.matrix);
+      });
+      inst.computeBoundingSphere();
+      parent.add(inst);
+    };
+    makeKerbInst(redKerbItems, 0xdc2626);
+    makeKerbInst(whiteKerbItems, 0xf8fafc);
+  }
+}
+
 function buildNarrowingZone(
   scene: THREE.Scene,
   road: RoadNetwork,
@@ -1374,8 +1747,11 @@ export function buildWorld(
   let envTex = createSkyReflectionEnv(renderer, 'day');
   scene.environment = envTex;
 
+  const worldGroup = new THREE.Group();
+  scene.add(worldGroup);
+
   const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3f4d36, 0.72);
-  scene.add(hemiLight);
+  worldGroup.add(hemiLight);
 
   const sunLight = new THREE.DirectionalLight(0xfff1d6, 1.85);
   sunLight.position.set(160, 220, 140);
@@ -1392,8 +1768,8 @@ export function buildWorld(
     sunLight.shadow.bias = -0.0004;
     sunLight.shadow.normalBias = 0.03;
   }
-  scene.add(sunLight);
-  scene.add(sunLight.target);
+  worldGroup.add(sunLight);
+  worldGroup.add(sunLight.target);
 
   const skyColor = new THREE.Color(0x9ec5e8);
   scene.background = skyColor;
@@ -1402,71 +1778,116 @@ export function buildWorld(
   const obstacles: WorldObstacle[] = [];
 
   // 1. Terrain, 4-lane Road, Shoulders & Sidewalks
-  scene.add(buildTerrain(road, textures));
-  scene.add(buildRoadRibbon(road, textures));
-  scene.add(buildHighwayShoulders(road));
-  scene.add(buildSidewalks(road, textures));
+  worldGroup.add(buildTerrain(road, textures));
+  worldGroup.add(buildRoadRibbon(road, textures));
+  if (road.trackId === 'city_highway') {
+    worldGroup.add(buildHighwayShoulders(road));
+    worldGroup.add(buildSidewalks(road, textures));
+  }
 
-  // 2. Widened Cross-streets at signalized intersections
-  const crossStreetMat = new THREE.MeshStandardMaterial({
-    map: textures.asphaltCity,
-    roughness: 0.86,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-  for (const tl of road.trafficLights) {
-    const crossGeo = new THREE.PlaneGeometry(16.8, 190);
-    crossGeo.rotateX(-Math.PI / 2);
-    const crossMesh = new THREE.Mesh(crossGeo, crossStreetMat);
-    crossMesh.position.set(tl.pos.x, tl.pos.y + 0.092, tl.pos.z);
-    crossMesh.rotation.y = Math.atan2(-tl.tangent.x, -tl.tangent.z);
-    crossMesh.receiveShadow = true;
-    scene.add(crossMesh);
+  // 2. Drivable Cross-streets at signalized intersections (left & right turnable, ±54m)
+  if (road.trafficLights.length > 0) {
+    const crossStreetMat = new THREE.MeshStandardMaterial({
+      map: textures.asphaltCity,
+      roughness: 0.86,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const crossCurbMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 });
+    const endBarrierRed = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+    const endBarrierWhite = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.45 });
+
+    for (const tl of road.trafficLights) {
+      const cGroup = new THREE.Group();
+      cGroup.position.set(tl.pos.x, tl.pos.y, tl.pos.z);
+      const rotY = Math.atan2(-tl.tangent.x, -tl.tangent.z);
+      cGroup.rotation.y = rotY;
+      worldGroup.add(cGroup);
+
+      // Note: cross-street runs along local X (right/left), length 116m (-58..+58), width 15.6m
+      const crossMesh = new THREE.Mesh(new THREE.BoxGeometry(116, 0.08, 15.6), crossStreetMat);
+      crossMesh.position.set(0, 0.056, 0);
+      crossMesh.receiveShadow = true;
+      cGroup.add(crossMesh);
+
+      // Curbs along both arms beyond main road width (±10.5 .. ±58)
+      for (const armSign of [-1, 1]) {
+        for (const edgeZ of [-8.2, 8.2]) {
+          const curb = new THREE.Mesh(new THREE.BoxGeometry(47.5, 0.18, 0.85), crossCurbMat);
+          curb.position.set(armSign * 34.2, 0.12, edgeZ);
+          cGroup.add(curb);
+        }
+        // Turnaround barrier at end of cross-street (±56.8m)
+        const endWall = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.05, 16.0), crossCurbMat);
+        endWall.position.set(armSign * 56.8, 0.52, 0);
+        cGroup.add(endWall);
+        for (let b = 0; b < 10; b++) {
+          const seg = new THREE.Mesh(
+            new THREE.BoxGeometry(0.68, 0.34, 1.56),
+            b % 2 === 0 ? endBarrierRed : endBarrierWhite,
+          );
+          seg.position.set(armSign * 56.75, 1.2, -7.02 + b * 1.56);
+          cGroup.add(seg);
+        }
+        addOrientedBoxObstacle(
+          obstacles,
+          tl.pos,
+          rotY,
+          armSign * 57.0,
+          0,
+          0.7,
+          8.2,
+          'кінець бічної вулиці',
+        );
+      }
+    }
   }
 
   // 3. Widened Crosswalk markings & 2-lane stop lines
-  const crossMat = new THREE.MeshStandardMaterial({
-    map: textures.crosswalk,
-    transparent: true,
-    roughness: 0.8,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-  const stopLineMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f4f5,
-    roughness: 0.7,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
+  if (road.crosswalkPositionsS.length > 0 || road.trafficLights.length > 0) {
+    const crossMat = new THREE.MeshStandardMaterial({
+      map: textures.crosswalk,
+      transparent: true,
+      roughness: 0.8,
+      polygonOffset: true,
+      polygonOffsetFactor: -1,
+      polygonOffsetUnits: -1,
+    });
+    const stopLineMat = new THREE.MeshStandardMaterial({
+      color: 0xf4f4f5,
+      roughness: 0.7,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
 
-  for (const sPos of road.crosswalkPositionsS) {
-    const sample = road.getSampleAtS(sPos);
-    const cw = new THREE.Mesh(new THREE.PlaneGeometry(15.8, 3.8), crossMat);
-    cw.rotation.x = -Math.PI / 2;
-    cw.rotation.z = -Math.atan2(sample.tangent.x, sample.tangent.z);
-    cw.position.copy(sample.pos).setY(sample.pos.y + 0.118);
-    scene.add(cw);
-  }
+    for (const sPos of road.crosswalkPositionsS) {
+      const sample = road.getSampleAtS(sPos);
+      const cw = new THREE.Mesh(new THREE.PlaneGeometry(15.8, 3.8), crossMat);
+      cw.rotation.x = -Math.PI / 2;
+      cw.rotation.z = -Math.atan2(sample.tangent.x, sample.tangent.z);
+      cw.position.copy(sample.pos).setY(sample.pos.y + 0.118);
+      worldGroup.add(cw);
+    }
 
-  for (const tl of road.trafficLights) {
-    const sFwd = road.getSampleAtS(tl.stopLineS);
-    const lineFwd = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 0.5), stopLineMat);
-    lineFwd.rotation.x = -Math.PI / 2;
-    lineFwd.rotation.z = -Math.atan2(sFwd.tangent.x, sFwd.tangent.z);
-    lineFwd.position.copy(sFwd.pos).addScaledVector(sFwd.right, 4.1);
-    lineFwd.position.y += 0.122;
-    scene.add(lineFwd);
+    for (const tl of road.trafficLights) {
+      const sFwd = road.getSampleAtS(tl.stopLineS);
+      const lineFwd = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 0.5), stopLineMat);
+      lineFwd.rotation.x = -Math.PI / 2;
+      lineFwd.rotation.z = -Math.atan2(sFwd.tangent.x, sFwd.tangent.z);
+      lineFwd.position.copy(sFwd.pos).addScaledVector(sFwd.right, 4.1);
+      lineFwd.position.y += 0.122;
+      worldGroup.add(lineFwd);
 
-    const sOpp = road.getSampleAtS(tl.oppStopLineS);
-    const lineOpp = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 0.5), stopLineMat);
-    lineOpp.rotation.x = -Math.PI / 2;
-    lineOpp.rotation.z = -Math.atan2(sOpp.tangent.x, sOpp.tangent.z);
-    lineOpp.position.copy(sOpp.pos).addScaledVector(sOpp.right, -4.1);
-    lineOpp.position.y += 0.122;
-    scene.add(lineOpp);
+      const sOpp = road.getSampleAtS(tl.oppStopLineS);
+      const lineOpp = new THREE.Mesh(new THREE.PlaneGeometry(7.6, 0.5), stopLineMat);
+      lineOpp.rotation.x = -Math.PI / 2;
+      lineOpp.rotation.z = -Math.atan2(sOpp.tangent.x, sOpp.tangent.z);
+      lineOpp.position.copy(sOpp.pos).addScaledVector(sOpp.right, -4.1);
+      lineOpp.position.y += 0.122;
+      worldGroup.add(lineOpp);
+    }
   }
 
   // 4. Traffic Light Poles
@@ -1474,7 +1895,7 @@ export function buildWorld(
   for (const tl of road.trafficLights) {
     const fwdSample = road.getSampleAtS(road.wrapS(tl.s + 10.5));
     const fwdRig = createTrafficLightPole(tl.id, fwdSample.pos, fwdSample.tangent, fwdSample.right);
-    scene.add(fwdRig.group);
+    worldGroup.add(fwdRig.group);
     trafficLightVisuals.push(fwdRig.visual);
     obstacles.push({
       kind: 'circle',
@@ -1491,7 +1912,7 @@ export function buildWorld(
       oppSample.tangent.clone().negate(),
       oppSample.right.clone().negate(),
     );
-    scene.add(oppRig.group);
+    worldGroup.add(oppRig.group);
     trafficLightVisuals.push(oppRig.visual);
     obstacles.push({
       kind: 'circle',
@@ -1505,7 +1926,7 @@ export function buildWorld(
   // 5. Road Signs
   for (const sp of road.signPlacements) {
     const signGroup = createRoadSign(road, sp, textures);
-    scene.add(signGroup);
+    worldGroup.add(signGroup);
     obstacles.push({
       kind: 'circle',
       x: signGroup.position.x,
@@ -1515,66 +1936,81 @@ export function buildWorld(
     });
   }
 
-  // 6. City Buildings (skipping intersections AND right-side drive-in zones!)
-  for (let i = 0; i < road.samples.length; i += 9) {
-    const sample = road.samples[i];
-    if (sample.zone !== 'city') continue;
+  // 6. City Buildings (skipping intersections AND right-side drive-in zones & side corridors!)
+  if (road.trackId === 'city_highway') {
+    for (let i = 0; i < road.samples.length; i += 9) {
+      const sample = road.samples[i];
+      if (sample.zone !== 'city') continue;
 
-    let nearCross = false;
-    for (const tl of road.trafficLights) {
-      if (Math.abs(road.signedDeltaS(sample.s, tl.s)) < 28) {
-        nearCross = true;
-        break;
+      let nearCross = false;
+      for (const tl of road.trafficLights) {
+        if (Math.abs(road.signedDeltaS(sample.s, tl.s)) < 28) {
+          nearCross = true;
+          break;
+        }
+      }
+      if (nearCross) continue;
+
+      for (const side of [-1, 1]) {
+        if (side === 1) {
+          const hasRightFeature =
+            road.getParkingZoneAtS(sample.s) !== null ||
+            road.getParkingZoneAtS(road.wrapS(sample.s - 14)) !== null ||
+            road.getParkingZoneAtS(road.wrapS(sample.s + 14)) !== null ||
+            road.getSideCorridorAtS(sample.s) !== null ||
+            road.getSideCorridorAtS(road.wrapS(sample.s - 14)) !== null ||
+            road.getSideCorridorAtS(road.wrapS(sample.s + 14)) !== null;
+          if (hasRightFeature) continue;
+        }
+
+        const seed = i * 3 + side;
+        const bw = 14 + ((seed * 17) % 10);
+        const bd = 13 + ((seed * 23) % 8);
+        const bh = 11 + ((seed * 31) % 24);
+        const tex = textures.buildingFacades[Math.abs(seed) % textures.buildingFacades.length];
+        const bldg = createBuilding(bw, bd, bh, tex);
+        const offsetDist = ROAD_HALF_WIDTH + 9.8 + bd * 0.5;
+        const bPos = sample.pos.clone().addScaledVector(sample.right, side * offsetDist);
+        const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
+        bldg.position.set(bPos.x, sample.pos.y - 0.1, bPos.z);
+        bldg.rotation.y = rotY;
+        worldGroup.add(bldg);
+        obstacles.push({
+          kind: 'box',
+          x: bPos.x,
+          z: bPos.z,
+          halfW: bw * 0.5 + 0.3,
+          halfD: bd * 0.5 + 0.3,
+          cos: Math.cos(rotY),
+          sin: Math.sin(rotY),
+          label: 'будівля',
+        });
       }
     }
-    if (nearCross) continue;
 
-    for (const side of [-1, 1]) {
-      // Never place generic city blocks over House+Garage, Roadside Parking, or Mall+Parking on right side
-      if (side === 1 && road.getParkingZoneAtS(sample.s) !== null) continue;
-      if (
-        side === 1 &&
-        (road.getParkingZoneAtS(road.wrapS(sample.s - 14)) !== null ||
-          road.getParkingZoneAtS(road.wrapS(sample.s + 14)) !== null)
-      ) {
-        continue;
-      }
-
-      const seed = i * 3 + side;
-      const bw = 14 + ((seed * 17) % 10);
-      const bd = 13 + ((seed * 23) % 8);
-      const bh = 11 + ((seed * 31) % 24);
-      const tex = textures.buildingFacades[Math.abs(seed) % textures.buildingFacades.length];
-      const bldg = createBuilding(bw, bd, bh, tex);
-      const offsetDist = ROAD_HALF_WIDTH + 9.8 + bd * 0.5;
-      const bPos = sample.pos.clone().addScaledVector(sample.right, side * offsetDist);
-      const rotY = Math.atan2(-sample.tangent.x, -sample.tangent.z);
-      bldg.position.set(bPos.x, sample.pos.y - 0.1, bPos.z);
-      bldg.rotation.y = rotY;
-      scene.add(bldg);
-      obstacles.push({
-        kind: 'box',
-        x: bPos.x,
-        z: bPos.z,
-        halfW: bw * 0.5 + 0.3,
-        halfD: bd * 0.5 + 0.3,
-        cos: Math.cos(rotY),
-        sin: Math.sin(rotY),
-        label: 'будівля',
-      });
-    }
+    // 6b. Special Drive-In Landmarks: House+Garage, Courtyard, Street Parking, Dead-End, Shopping Mall
+    buildHouseAndGarage(worldGroup as unknown as THREE.Scene, road, obstacles);
+    buildCourtyardDriveIn(worldGroup, road, textures, obstacles);
+    buildStreetParkingPocket(worldGroup as unknown as THREE.Scene, road, obstacles);
+    buildDeadEndStreet(worldGroup, road, textures, obstacles);
+    buildShoppingMallAndParking(worldGroup as unknown as THREE.Scene, road, textures, obstacles);
+  } else {
+    buildSpeedCircuitFeatures(worldGroup, road, textures, obstacles);
   }
 
-  // 6b. Special Drive-In Landmarks: House+Garage, Roadside Parking, Shopping Mall ("ТРЦ АВТОМОЛ")
-  buildHouseAndGarage(scene, road, obstacles);
-  buildStreetParkingPocket(scene, road, obstacles);
-  buildShoppingMallAndParking(scene, road, textures, obstacles);
-
   // 6c. Countryside Road Narrowing Zone (2 -> 1 -> 2) & Animated Railway Crossing
-  buildNarrowingZone(scene, road, obstacles);
-  const { updateRailwayMeshes, trainWorldPos } = buildRailwayCrossing(scene, road, obstacles);
+  if (road.hasNarrowingZone) {
+    buildNarrowingZone(worldGroup as unknown as THREE.Scene, road, obstacles);
+  }
+  let updateRailwayMeshes = () => {};
+  const trainWorldPos = new THREE.Vector3(0, -100, 0);
+  if (road.hasRailCrossing) {
+    const railRes = buildRailwayCrossing(worldGroup as unknown as THREE.Scene, road, obstacles);
+    updateRailwayMeshes = railRes.updateRailwayMeshes;
+    trainWorldPos.copy(railRes.trainWorldPos);
+  }
 
-  // 7. Street Lamps (skipping right-side parking/garage entrances)
+  // 7. Street Lamps (skipping intersections & right-side drive-ins)
   const lampBulbsMat = new THREE.MeshStandardMaterial({
     color: 0xfef3c7,
     emissive: 0xfde68a,
@@ -1590,8 +2026,22 @@ export function buildWorld(
   for (let i = 0; i < road.samples.length; i += 14) {
     const s = road.samples[i];
     if (s.zone !== 'city') continue;
+    let nearTl = false;
+    for (const tl of road.trafficLights) {
+      if (Math.abs(road.signedDeltaS(s.s, tl.s)) < 12.5) {
+        nearTl = true;
+        break;
+      }
+    }
+    if (nearTl) continue;
+
     for (const side of [-1, 1]) {
-      if (side === 1 && road.getParkingZoneAtS(s.s) !== null) continue;
+      if (
+        side === 1 &&
+        (road.getParkingZoneAtS(s.s) !== null || road.getSideCorridorAtS(s.s) !== null)
+      ) {
+        continue;
+      }
 
       const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 1.15));
       lampPositions.push({
@@ -1628,18 +2078,19 @@ export function buildWorld(
     });
     poleInst.computeBoundingSphere();
     bulbInst.computeBoundingSphere();
-    scene.add(poleInst, bulbInst);
+    worldGroup.add(poleInst, bulbInst);
   }
 
-  // 8. Instanced Guardrail Posts along Countryside Curves (keep open at Railway Crossing)
+  // 8. Instanced Guardrail Posts along Countryside Curves / Speed Circuit (keep open at Railway Crossing)
   const guardrailPosts: { pos: THREE.Vector3; rotY: number }[] = [];
   for (let i = 0; i < road.samples.length; i += 4) {
     const s = road.samples[i];
-    if (s.zone !== 'countryside') continue;
-    if (Math.abs(road.signedDeltaS(s.s, road.railCrossing.s)) < 12) continue;
+    if (road.trackId === 'city_highway' && s.zone !== 'countryside') continue;
+    if (road.hasRailCrossing && Math.abs(road.signedDeltaS(s.s, road.railCrossing.s)) < 12) continue;
 
     for (const side of [-1, 1]) {
-      const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 0.65));
+      const dist = road.trackId === 'speed_circuit' ? ROAD_HALF_WIDTH + 1.05 : ROAD_HALF_WIDTH + 0.65;
+      const p = s.pos.clone().addScaledVector(s.right, side * dist);
       guardrailPosts.push({
         pos: p,
         rotY: Math.atan2(-s.tangent.x, -s.tangent.z),
@@ -1670,15 +2121,15 @@ export function buildWorld(
     });
     postInst.computeBoundingSphere();
     railInst.computeBoundingSphere();
-    scene.add(postInst, railInst);
+    worldGroup.add(postInst, railInst);
   }
 
   // 8b. Highway Reflective Delineator Posts
   const delineators: { pos: THREE.Vector3; rotY: number }[] = [];
   for (let i = 0; i < road.samples.length; i += 10) {
     const s = road.samples[i];
-    if (s.zone !== 'countryside') continue;
-    if (Math.abs(road.signedDeltaS(s.s, road.railCrossing.s)) < 14) continue;
+    if (road.trackId !== 'city_highway' || s.zone !== 'countryside') continue;
+    if (road.hasRailCrossing && Math.abs(road.signedDeltaS(s.s, road.railCrossing.s)) < 14) continue;
     for (const side of [-1, 1]) {
       const p = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 0.48));
       delineators.push({
@@ -1712,22 +2163,32 @@ export function buildWorld(
     });
     delInst.computeBoundingSphere();
     refInst.computeBoundingSphere();
-    scene.add(delInst, refInst);
+    worldGroup.add(delInst, refInst);
   }
 
-  // 9. Instanced Trees (clear of widened road, Mall lot, House, and Railway tracks)
+  // 9. Instanced Trees (clear of widened road, Mall lot, Courtyard, Dead-End, Grandstand & Railway)
   const treeCoords: { x: number; y: number; z: number; scale: number; tint: THREE.Color }[] = [];
   for (let i = 0; i < 480; i++) {
     const rx = (Math.sin(i * 12.9898) * 43758.5453) % 1;
     const rz = (Math.sin(i * 78.233) * 43758.5453) % 1;
-    const x = (Math.abs(rx) - 0.5) * 1350;
-    const z = (Math.abs(rz) - 0.5) * 1050 - 70;
+    const x = (Math.abs(rx) - 0.5) * 1400;
+    const z = (Math.abs(rz) - 0.5) * 1100 - 70;
 
     const sd = road.worldToTrackSD(x, z);
-    const minMargin = sd.sample.zone === 'city' ? 62 : 17.5;
+    const minMargin =
+      road.trackId === 'speed_circuit' ? 28 : sd.sample.zone === 'city' ? 64 : 18.0;
     if (Math.abs(sd.d) < minMargin) continue;
-    if (sd.sample.zone === 'city' && (Math.abs(x + 90) < 20 || Math.abs(x - 165) < 20)) continue;
-    if (Math.abs(road.signedDeltaS(sd.s, road.railCrossing.s)) < 18) continue;
+    if (
+      road.trackId === 'city_highway' &&
+      sd.sample.zone === 'city' &&
+      (Math.abs(x + 90) < 22 ||
+        Math.abs(x - 165) < 22 ||
+        Math.abs(x + 152) < 24 ||
+        Math.abs(x - 102) < 20)
+    ) {
+      continue;
+    }
+    if (road.hasRailCrossing && Math.abs(road.signedDeltaS(sd.s, road.railCrossing.s)) < 18) continue;
 
     const y = road.groundHeightAt(x, z);
     const scale = 0.8 + Math.abs(Math.sin(i * 3.1)) * 0.65;
@@ -1771,7 +2232,7 @@ export function buildWorld(
     trunks.computeBoundingSphere();
     crowns.computeBoundingSphere();
     if (crowns.instanceColor) crowns.instanceColor.needsUpdate = true;
-    scene.add(trunks, crowns);
+    worldGroup.add(trunks, crowns);
   }
 
   let currentTod: TimeOfDay = 'day';
@@ -1831,6 +2292,25 @@ export function buildWorld(
   };
 
   const dispose = () => {
+    scene.remove(worldGroup);
+    worldGroup.traverse((obj) => {
+      if (obj instanceof THREE.Mesh || obj instanceof THREE.InstancedMesh) {
+        obj.geometry.dispose();
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (!m) continue;
+          for (const val of Object.values(m)) {
+            if (val instanceof THREE.Texture && val.userData?.localWorldTex) {
+              val.dispose();
+            }
+          }
+          m.dispose();
+        }
+      }
+    });
+    if (scene.environment === envTex) {
+      scene.environment = null;
+    }
     envTex.dispose();
   };
 
