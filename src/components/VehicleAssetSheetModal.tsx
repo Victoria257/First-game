@@ -157,7 +157,7 @@ export const VehicleAssetSheetModal: React.FC<VehicleAssetSheetModalProps> = ({
             <input
               ref={multiUploadInputRef}
               type="file"
-              accept=".glb,.gltf"
+              accept=".glb,.gltf,.zip,.bin,.png,.jpg,.jpeg,.webp"
               multiple
               className="hidden"
               onChange={(e) => {
@@ -183,7 +183,7 @@ export const VehicleAssetSheetModal: React.FC<VehicleAssetSheetModalProps> = ({
               <span>
                 {remainingSlots === 0
                   ? `Ліміт (${MAX_GARAGE_CARS}/${MAX_GARAGE_CARS})`
-                  : `Додати авто (.glb) · вільно ${remainingSlots}`}
+                  : `Додати авто (.glb / .zip) · вільно ${remainingSlots}`}
               </span>
             </button>
 
@@ -241,7 +241,7 @@ export const VehicleAssetSheetModal: React.FC<VehicleAssetSheetModalProps> = ({
 
               <div className="text-xs text-slate-400">
                 {libraryTab === 'custom'
-                  ? 'Оберіть слот гаража або додайте власні файли .glb / .gltf (до 10 авто).'
+                  ? 'Оберіть слот або додайте .glb, .zip архів (зі Sketchfab) чи .gltf + .bin разом.'
                   : 'Вбудовані 3D-моделі з підтримкою зміни кольору та дисків.'}
               </div>
             </div>
@@ -294,7 +294,7 @@ export const VehicleAssetSheetModal: React.FC<VehicleAssetSheetModalProps> = ({
                           {selected && <Check className="h-3 w-3 text-amber-400 shrink-0" />}
                         </div>
                         <span className="truncate text-[11px] font-semibold">
-                          {slot.name.replace(/\.(glb|gltf)$/i, '')}
+                          {slot.name.replace(/\.(glb|gltf|zip)$/i, '')}
                         </span>
                       </button>
                       <button
@@ -529,6 +529,50 @@ export const VehicleAssetSheetModal: React.FC<VehicleAssetSheetModalProps> = ({
                       <RotateCw className="h-3 w-3" />
                       <span>Розвернути 180°</span>
                     </button>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-sky-300">Кабіна Z:</span>
+                      <input
+                        type="range"
+                        min={-0.6}
+                        max={0.6}
+                        step={0.02}
+                        value={carCustomization.customCockpitFwdOffset ?? 0}
+                        onChange={(e) =>
+                          onChangeCarCustomization({
+                            ...carCustomization,
+                            customCockpitFwdOffset: Number(e.target.value),
+                          })
+                        }
+                        className="w-20 accent-sky-400"
+                      />
+                      <span className="w-11 font-mono-num text-white">
+                        {(carCustomization.customCockpitFwdOffset ?? 0) >= 0 ? '+' : ''}
+                        {(carCustomization.customCockpitFwdOffset ?? 0).toFixed(2)}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-semibold text-sky-300">Кабіна Y:</span>
+                      <input
+                        type="range"
+                        min={-0.35}
+                        max={0.45}
+                        step={0.02}
+                        value={carCustomization.customCockpitYOffset ?? 0}
+                        onChange={(e) =>
+                          onChangeCarCustomization({
+                            ...carCustomization,
+                            customCockpitYOffset: Number(e.target.value),
+                          })
+                        }
+                        className="w-20 accent-sky-400"
+                      />
+                      <span className="w-11 font-mono-num text-white">
+                        {(carCustomization.customCockpitYOffset ?? 0) >= 0 ? '+' : ''}
+                        {(carCustomization.customCockpitYOffset ?? 0).toFixed(2)}
+                      </span>
+                    </div>
+
                     <button
                       type="button"
                       onClick={() =>
@@ -537,6 +581,8 @@ export const VehicleAssetSheetModal: React.FC<VehicleAssetSheetModalProps> = ({
                           customModelOffsetY: 0,
                           customModelScale: 1,
                           customModelRotateY: 0,
+                          customCockpitFwdOffset: 0,
+                          customCockpitYOffset: 0,
                         })
                       }
                       className="rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs text-slate-300 hover:bg-slate-800 cursor-pointer"
@@ -633,26 +679,64 @@ export const VehicleAssetSheetModal: React.FC<VehicleAssetSheetModalProps> = ({
                       </div>
                     </div>
 
-                    {!isCustomActive && (
-                      <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800 pt-1.5">
-                        <div className="flex items-center gap-1">
-                          {CAR_COLOR_PRESETS.slice(0, 6).map((c) => (
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800 pt-1.5">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {isCustomActive && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChangeCarCustomization({
+                                ...carCustomization,
+                                customUseOriginalColor: true,
+                              })
+                            }
+                            className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer ${
+                              carCustomization.customUseOriginalColor !== false
+                                ? 'border-amber-400 bg-amber-400/20 text-amber-300'
+                                : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                            }`}
+                          >
+                            Заводський
+                          </button>
+                        )}
+                        {CAR_COLOR_PRESETS.slice(0, 6).map((c) => {
+                          const isColorActive =
+                            (!isCustomActive || carCustomization.customUseOriginalColor === false) &&
+                            carCustomization.color.toLowerCase() === c.hex.toLowerCase();
+                          return (
                             <button
                               key={c.hex}
                               type="button"
                               title={c.name}
                               onClick={() =>
-                                onChangeCarCustomization({ ...carCustomization, color: c.hex })
+                                onChangeCarCustomization({
+                                  ...carCustomization,
+                                  color: c.hex,
+                                  customUseOriginalColor: false,
+                                })
                               }
                               className={`h-4 w-4 rounded-full border cursor-pointer ${
-                                carCustomization.color.toLowerCase() === c.hex.toLowerCase()
-                                  ? 'border-amber-400 scale-110'
-                                  : 'border-white/30'
+                                isColorActive ? 'border-amber-400 scale-110' : 'border-white/30'
                               }`}
                               style={{ backgroundColor: c.hex }}
                             />
-                          ))}
-                        </div>
+                          );
+                        })}
+                        <input
+                          type="color"
+                          title="Свій колір"
+                          value={carCustomization.color}
+                          onChange={(e) =>
+                            onChangeCarCustomization({
+                              ...carCustomization,
+                              color: e.target.value,
+                              customUseOriginalColor: false,
+                            })
+                          }
+                          className="h-4 w-6 cursor-pointer rounded border border-slate-600 bg-transparent"
+                        />
+                      </div>
+                      {!isCustomActive && (
                         <select
                           aria-label="Стиль дисків"
                           value={carCustomization.wheelStyle}
@@ -670,8 +754,8 @@ export const VehicleAssetSheetModal: React.FC<VehicleAssetSheetModalProps> = ({
                             </option>
                           ))}
                         </select>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 </div>
 

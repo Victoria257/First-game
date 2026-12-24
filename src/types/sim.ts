@@ -66,6 +66,10 @@ export interface GarageCarSlot {
   offsetY: number;
   scale: number;
   addedAt: number;
+  customColor?: string;
+  useOriginalColor?: boolean;
+  cockpitFwdOffset?: number;
+  cockpitYOffset?: number;
 }
 
 export interface CarCustomization {
@@ -78,6 +82,9 @@ export interface CarCustomization {
   customModelRotateY?: number;
   customModelOffsetY?: number;
   customModelScale?: number;
+  customUseOriginalColor?: boolean;
+  customCockpitFwdOffset?: number;
+  customCockpitYOffset?: number;
 }
 
 export type PedalMappingMode =

@@ -6,6 +6,7 @@ export interface RoadTextures {
   asphaltCityOpen: THREE.CanvasTexture;
   asphaltSecondary: THREE.CanvasTexture;
   asphaltHighway: THREE.CanvasTexture;
+  asphaltHighwayBreak: THREE.CanvasTexture;
   asphaltTrack: THREE.CanvasTexture;
   sidewalk: THREE.CanvasTexture;
   grass: THREE.CanvasTexture;
@@ -693,6 +694,7 @@ export function createRoadTextures(anisotropy: number): RoadTextures {
     asphaltCityOpen: createAsphaltTexture(true, anisotropy, 'open_intersection'),
     asphaltSecondary: createSecondaryRoadTexture(anisotropy),
     asphaltHighway: createAsphaltTexture(false, anisotropy, 'double_solid'),
+    asphaltHighwayBreak: createAsphaltTexture(false, anisotropy, 'dashed_break'),
     asphaltTrack: createTrackAsphaltTexture(anisotropy),
     sidewalk: createSidewalkTexture(anisotropy),
     grass: createGrassTexture(anisotropy),

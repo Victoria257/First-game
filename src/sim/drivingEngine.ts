@@ -240,6 +240,7 @@ export class DrivingEngine {
   private absEnabled = true;
   private doorsOpen = false;
   private doorAnimRatio = 0;
+  private lastCockpitModeActive = false;
   private activeWingRatio = 0;
   private airbrakeActive = false;
   private aeroFlapsRatio = 0;
@@ -1602,6 +1603,13 @@ export class DrivingEngine {
     this.playerRig.root.rotation.set(0, this.carHeading, 0);
     this.scene.add(this.playerRig.root);
     this.setHeadlights(this.headlights);
+    this.playerRig.setCockpitViewMode?.(this.lastCockpitModeActive);
+    if (this.playerRig.setDoorsRatio) {
+      this.playerRig.setDoorsRatio(this.doorAnimRatio);
+    } else {
+      this.playerRig.doorLeftPivot.rotation.y = -this.doorAnimRatio * 1.02;
+      this.playerRig.doorRightPivot.rotation.y = this.doorAnimRatio * 1.02;
+    }
   }
 
   public setCarCustomization(custom: CarCustomization): void {
@@ -1617,6 +1625,8 @@ export class DrivingEngine {
       this.playerRig.updateCustomTransform
     ) {
       this.playerRig.updateCustomTransform(custom);
+      this.playerRig.setCockpitViewMode?.(this.lastCockpitModeActive);
+      this.playerRig.setDoorsRatio?.(this.doorAnimRatio);
       if (prevRot !== (custom.customModelRotateY ?? 0)) {
         const deg = Math.round(((custom.customModelRotateY ?? 0) * 180) / Math.PI) % 360;
         this.emitNotice(`Модель повернуто на ${deg}°`, 'good');
@@ -1719,6 +1729,10 @@ export class DrivingEngine {
   }
 
   public toggleDoors(): void {
+    if (this.playerRig?.hasDoors === false) {
+      this.emitNotice('У цій 3D-моделі немає окремих дверей або анімації відкривання', 'warning');
+      return;
+    }
     if (!this.doorsOpen && Math.abs(this.carSpeed) * 3.6 > 8) {
       this.emitNotice('Зупиніться, щоб відчинити двері', 'warning');
       return;
@@ -2255,6 +2269,14 @@ export class DrivingEngine {
       this.input.stopForceFeedback();
     }
 
+    this.doorAnimRatio = THREE.MathUtils.damp(this.doorAnimRatio, this.doorsOpen ? 1 : 0, 7.5, dt);
+    if (this.playerRig.setDoorsRatio) {
+      this.playerRig.setDoorsRatio(this.doorAnimRatio);
+    } else {
+      this.playerRig.doorLeftPivot.rotation.y = -this.doorAnimRatio * 1.02;
+      this.playerRig.doorRightPivot.rotation.y = this.doorAnimRatio * 1.02;
+    }
+
     this.updateCamera(dt, inputState.steer);
     this.syncSunShadowToPlayer();
 
@@ -2545,13 +2567,20 @@ export class DrivingEngine {
     const parkingZone = this.road.getParkingZoneAtS(sd.s);
     const drivableBounds = this.road.getDrivableBoundsAt(sd.s, sd.d);
     const extraRect = this.road.getExtraDrivableRectAt(this.carX, this.carZ);
+    const secInfo = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
+    const onSecondaryOrExtra =
+      this.road.trackId === 'city_highway' &&
+      (extraRect !== null || secInfo.signedDist <= 14.0);
 
     const ugInfo = this.road.getUndergroundSurfaceAt(this.carX, this.carZ);
     const inUndergroundRampOrHall =
       ugInfo.inRamp || ugInfo.inBasement || (ugInfo.inZone && this.carY < -0.4);
 
     // Guardrails / city sidewalk curbs / intersections / airport / ferry / impound / train station
-    if (this.road.trackId === 'speed_circuit' || sd.sample.zone === 'countryside') {
+    if (
+      this.road.trackId === 'speed_circuit' ||
+      (sd.sample.zone === 'countryside' && !onSecondaryOrExtra)
+    ) {
       const guardrailLimit =
         this.road.trackId === 'speed_circuit' ? ROAD_HALF_WIDTH + 0.35 : ROAD_HALF_WIDTH - 0.15;
       const maxLeftC = -guardrailLimit;
@@ -2605,9 +2634,9 @@ export class DrivingEngine {
         }
       }
     } else if (!inUndergroundRampOrHall) {
-      const secInfo = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
       const onSecondaryNetwork = secInfo.signedDist <= 2.35 || extraRect !== null;
-      const farFromMainCorridor = Math.abs(sd.d) > ROAD_HALF_WIDTH + 10.0;
+      const farFromMainCorridor =
+        onSecondaryOrExtra || Math.abs(sd.d) > ROAD_HALF_WIDTH + 10.0;
 
       if (!farFromMainCorridor) {
         const maxRight = onSecondaryNetwork
@@ -2641,6 +2670,22 @@ export class DrivingEngine {
           } else {
             this.carSpeed = 0;
           }
+        }
+      }
+
+      // Soft apron perimeter containment inside Ferry Pier / Airport / Impound Lot (leaving road mouths open)
+      if (extraRect && secInfo.signedDist > 2.2) {
+        const padMargin = 1.15;
+        let clampedX = this.carX;
+        let clampedZ = this.carZ;
+        if (clampedX < extraRect.xMin + padMargin) clampedX = extraRect.xMin + padMargin;
+        if (clampedX > extraRect.xMax - padMargin) clampedX = extraRect.xMax - padMargin;
+        if (clampedZ < extraRect.zMin + padMargin) clampedZ = extraRect.zMin + padMargin;
+        if (clampedZ > extraRect.zMax - padMargin) clampedZ = extraRect.zMax - padMargin;
+        if (clampedX !== this.carX || clampedZ !== this.carZ) {
+          this.carX = clampedX;
+          this.carZ = clampedZ;
+          this.carSpeed *= 0.65;
         }
       }
 
@@ -3076,9 +3121,6 @@ export class DrivingEngine {
       this.doorsOpen = false;
       this.emitNotice('Двері автоматично зачинено на швидкості', 'info');
     }
-    this.doorAnimRatio = THREE.MathUtils.damp(this.doorAnimRatio, this.doorsOpen ? 1 : 0, 7.5, dt);
-    this.playerRig.doorLeftPivot.rotation.y = -this.doorAnimRatio * 1.02;
-    this.playerRig.doorRightPivot.rotation.y = this.doorAnimRatio * 1.02;
 
     // Continuous Rear LED Lightbar: 5x emissive jump under braking (0.45 -> 2.35)
     const isBrakingNow = effectiveBrake > 0.08 || handbrake;
@@ -3859,6 +3901,12 @@ export class DrivingEngine {
   }
 
   private updateCamera(dt: number, steerInput: number): void {
+    const cockpitNow = !this.isJailed && !this.isOnFoot && this.cameraMode === 'cockpit';
+    if (cockpitNow !== this.lastCockpitModeActive) {
+      this.lastCockpitModeActive = cockpitNow;
+      this.playerRig.setCockpitViewMode?.(cockpitNow);
+    }
+
     if (this.isJailed) {
       const cx = PRISON_CELL_CENTER.x;
       const cz = PRISON_CELL_CENTER.z;
@@ -3920,7 +3968,8 @@ export class DrivingEngine {
 
     const eyeY = this.playerRig.cockpitEyeY ?? 1.18;
     const eyeFwdZ = this.playerRig.cockpitFwdZ ?? -0.05;
-    const driverXOffset = this.carCustomization.model === 'bus' ? 0.52 : 0.36;
+    const driverXOffset =
+      this.playerRig.cockpitDriverX ?? (this.carCustomization.model === 'bus' ? 0.52 : 0.36);
     const ugCam = this.road.getUndergroundSurfaceAt(this.carX, this.carZ);
     const inUndergroundCeilingZone = ugCam.inBasement || this.carY < -0.6;
 
@@ -3945,15 +3994,17 @@ export class DrivingEngine {
       this.camera.updateProjectionMatrix();
     } else if (this.cameraMode === 'bumper') {
       // Cam_Bumper: low front splitter perspective for high-speed GT sensation
-      const bumperFwd = Math.max(1.8, (this.playerRig.chassisLength || 4.52) * 0.51);
+      const bumperFwd =
+        this.playerRig.bumperCamFwdZ ?? Math.max(1.8, (this.playerRig.chassisLength || 4.52) * 0.51);
+      const bumperY = this.playerRig.bumperCamY ?? 0.48;
       _camPosTarget.set(
         this.carX + fwdX * bumperFwd + joltX,
-        this.carY + 0.48 + joltY,
+        this.carY + bumperY + joltY,
         this.carZ + fwdZ * bumperFwd,
       );
       _camLookTarget.set(
         this.carX + fwdX * 36,
-        this.carY + 0.44 + this.bodyPitch * 2.5,
+        this.carY + Math.max(0.32, bumperY - 0.04) + this.bodyPitch * 2.5,
         this.carZ + fwdZ * 36,
       );
       this.camera.position.copy(_camPosTarget);
@@ -3962,15 +4013,17 @@ export class DrivingEngine {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6, dt);
       this.camera.updateProjectionMatrix();
     } else if (this.cameraMode === 'hood') {
-      const hoodFwd = Math.max(0.95, (this.playerRig.chassisLength || 4.4) * 0.38);
+      const hoodFwd =
+        this.playerRig.hoodCamFwdZ ?? Math.max(0.95, (this.playerRig.chassisLength || 4.4) * 0.38);
+      const hoodY = this.playerRig.hoodCamY ?? eyeY + 0.06;
       _camPosTarget.set(
         this.carX + fwdX * hoodFwd + joltX,
-        this.carY + eyeY + 0.06 + joltY,
+        this.carY + hoodY + joltY,
         this.carZ + fwdZ * hoodFwd,
       );
       _camLookTarget.set(
         this.carX + fwdX * 32,
-        this.carY + eyeY - 0.22,
+        this.carY + hoodY - 0.24,
         this.carZ + fwdZ * 32,
       );
       this.camera.position.copy(_camPosTarget);
@@ -4293,7 +4346,21 @@ export class DrivingEngine {
   }
 
   public getSecondaryMapPaths(): { x: number; z: number }[][] {
-    return this.road.secondaryPolylines.map((p) => p.points);
+    const paths = this.road.secondaryPolylines.map((p) => p.points);
+    if (this.road.trackId === 'city_highway') {
+      // South intersection connector legs linking main avenue (z=220) cleanly to Southern Avenue & Airport Road (z=305)
+      paths.push(
+        [
+          { x: -90, z: 220 },
+          { x: -90, z: 305 },
+        ],
+        [
+          { x: 165, z: 220 },
+          { x: 165, z: 305 },
+        ],
+      );
+    }
+    return paths;
   }
 
   public getRoundaboutMapSpec(): {
@@ -4413,6 +4480,7 @@ export class DrivingEngine {
       this.textures.asphaltCityOpen.dispose();
       this.textures.asphaltSecondary.dispose();
       this.textures.asphaltHighway.dispose();
+      this.textures.asphaltHighwayBreak.dispose();
       this.textures.asphaltTrack.dispose();
       this.textures.sidewalk.dispose();
       this.textures.grass.dispose();

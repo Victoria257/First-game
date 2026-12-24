@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  DoorOpen,
   Eye,
   EyeOff,
   Flag,
@@ -113,6 +114,7 @@ interface CockpitHudProps {
   onOrbitPreset?: (preset: 'front34' | 'front' | 'side' | 'rear' | 'top') => void;
   onZoomOrbit?: (delta: number) => void;
   onToggleExitCar?: () => void;
+  onToggleDoors?: () => void;
   onToggleTaxiMode?: () => void;
   onAcceptTaxiOrder?: () => void;
   onDeclineTaxiOrder?: () => void;
@@ -156,6 +158,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onOrbitPreset,
   onZoomOrbit,
   onToggleExitCar,
+  onToggleDoors,
   onToggleTaxiMode,
   onAcceptTaxiOrder,
   onDeclineTaxiOrder,
@@ -223,10 +226,11 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
         if (spot.z < minZ) minZ = spot.z;
         if (spot.z > maxZ) maxZ = spot.z;
       }
-      minX = Math.min(minX, telemetry.impoundX);
+      // Include Airport terminal/runway, Ferry pier, and Impound footprints so nothing clips
+      minX = Math.min(minX, telemetry.impoundX, -230);
       maxX = Math.max(maxX, telemetry.impoundX);
-      minZ = Math.min(minZ, telemetry.impoundZ);
-      maxZ = Math.max(maxZ, telemetry.impoundZ);
+      minZ = Math.min(minZ, telemetry.impoundZ, -108);
+      maxZ = Math.max(maxZ, telemetry.impoundZ, 456);
     }
 
     const pad = 26;
@@ -240,6 +244,41 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       w * 0.5 + (wx - midX) * scale,
       h * 0.5 + (wz - midZ) * scale,
     ];
+
+    const fillWorldRect = (xMin: number, xMax: number, zMin: number, zMax: number, fill: string, stroke?: string) => {
+      const [x1, y1] = toMap(xMin, zMin);
+      const [x2, y2] = toMap(xMax, zMax);
+      ctx.fillStyle = fill;
+      ctx.fillRect(x1, y1, x2 - x1, y2 - y1);
+      if (stroke) {
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = 1.2;
+        ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
+      }
+    };
+
+    if (telemetry.trackId === 'city_highway') {
+      // Ferry harbor water basin + pier pad
+      fillWorldRect(-155, -25, -138, -91, 'rgba(14, 116, 144, 0.38)', 'rgba(45, 212, 191, 0.32)');
+      fillWorldRect(-116, -64, -90, -48, 'rgba(51, 65, 85, 0.85)', 'rgba(45, 212, 191, 0.5)');
+      // Impound lot pad
+      fillWorldRect(105, 137, 258, 305, 'rgba(51, 65, 85, 0.82)', 'rgba(251, 191, 36, 0.45)');
+      // Airport terminal drop-off apron + terminal footprint + runway strip
+      fillWorldRect(-212, -82, 345, 400, 'rgba(51, 65, 85, 0.88)', 'rgba(56, 189, 248, 0.55)');
+      fillWorldRect(-192, -124, 402, 416, 'rgba(30, 58, 138, 0.72)', 'rgba(125, 211, 252, 0.45)');
+      fillWorldRect(-265, -75, 428, 454, 'rgba(24, 24, 27, 0.92)', 'rgba(148, 163, 184, 0.45)');
+      const [rw1x, rw1y] = toMap(-255, 441);
+      const [rw2x, rw2y] = toMap(-85, 441);
+      ctx.save();
+      ctx.setLineDash([5, 5]);
+      ctx.strokeStyle = 'rgba(248, 250, 252, 0.65)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(rw1x, rw1y);
+      ctx.lineTo(rw2x, rw2y);
+      ctx.stroke();
+      ctx.restore();
+    }
 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -1775,6 +1814,23 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                 >
                   <Footprints className="h-3.5 w-3.5" />
                   <span>{telemetry.isOnFoot ? 'Сісти в авто (V)' : 'Вийти (V)'}</span>
+                </button>
+              )}
+
+              {onToggleDoors && (
+                <button
+                  type="button"
+                  onClick={onToggleDoors}
+                  disabled={telemetry.isOnFoot || telemetry.isJailed}
+                  title="Відчинити або зачинити двері авто (G, при зупинці)"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
+                    telemetry.doorsOpen
+                      ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300'
+                      : 'bg-zinc-900 border border-white/10 text-zinc-200 hover:bg-zinc-800'
+                  }`}
+                >
+                  <DoorOpen className="h-3.5 w-3.5" />
+                  <span>Двері (G)</span>
                 </button>
               )}
 

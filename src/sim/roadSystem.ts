@@ -197,6 +197,7 @@ export class RoadNetwork {
   public readonly playerStartS: number;
   public readonly parallelMergeS: number;
   public readonly westBoulevardS: number;
+  public readonly trainStationS: number;
   public readonly trafficLights: TrafficLightNode[] = [];
   public readonly signPlacements: RoadSignPlacement[] = [];
   public readonly crosswalkPositionsS: number[] = [];
@@ -296,6 +297,7 @@ export class RoadNetwork {
       this.playerStartS = this.findNearestS(-340, 240);
       this.parallelMergeS = 0;
       this.westBoulevardS = -9999;
+      this.trainStationS = -9999;
       this.narrowingZone = { startS: 0, coreStartS: 0, coreEndS: 0, endS: 0 };
       const dummySample = this.samples[0];
       this.railCrossing = {
@@ -797,6 +799,7 @@ export class RoadNetwork {
 
     // Train Station corridor right next to the railway tracks (western flat highway y=5.0)
     const railStationS = this.wrapS(railS + 46);
+    this.trainStationS = railStationS;
     const railStationSample = this.getSampleAtS(railStationS);
     const railStationMapPos = railStationSample.pos
       .clone()
@@ -1205,6 +1208,9 @@ export class RoadNetwork {
       }
     }
     if (Math.abs(this.signedDeltaS(s, this.westBoulevardS)) <= 22) {
+      return true;
+    }
+    if (this.trainStationS >= 0 && Math.abs(this.signedDeltaS(s, this.trainStationS)) <= 26) {
       return true;
     }
     return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) <= 18;

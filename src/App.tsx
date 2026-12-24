@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { zipSync } from 'fflate';
 import {
   ArrowLeft,
   CarFront,
@@ -102,6 +103,12 @@ function loadCarCustomization(): CarCustomization {
       customModelRotateY: typeof parsed.customModelRotateY === 'number' ? parsed.customModelRotateY : 0,
       customModelOffsetY: typeof parsed.customModelOffsetY === 'number' ? parsed.customModelOffsetY : 0,
       customModelScale: typeof parsed.customModelScale === 'number' ? parsed.customModelScale : 1,
+      customUseOriginalColor:
+        typeof parsed.customUseOriginalColor === 'boolean' ? parsed.customUseOriginalColor : true,
+      customCockpitFwdOffset:
+        typeof parsed.customCockpitFwdOffset === 'number' ? parsed.customCockpitFwdOffset : 0,
+      customCockpitYOffset:
+        typeof parsed.customCockpitYOffset === 'number' ? parsed.customCockpitYOffset : 0,
     };
   } catch {
     return { ...DEFAULT_CAR_CUSTOMIZATION };
@@ -346,6 +353,10 @@ export default function App() {
           offsetY: savedPrefs.customModelOffsetY ?? 0,
           scale: savedPrefs.customModelScale ?? 1,
           addedAt: migrated.updatedAt,
+          customColor: savedPrefs.color,
+          useOriginalColor: savedPrefs.customUseOriginalColor ?? true,
+          cockpitFwdOffset: savedPrefs.customCockpitFwdOffset ?? 0,
+          cockpitYOffset: savedPrefs.customCockpitYOffset ?? 0,
         };
         slots = [newSlot, ...slots].slice(0, MAX_GARAGE_CARS);
         saveGarageSlotsToStorage(slots);
@@ -361,6 +372,9 @@ export default function App() {
           customModelRotateY: newSlot.rotateY,
           customModelOffsetY: newSlot.offsetY,
           customModelScale: newSlot.scale,
+          customUseOriginalColor: newSlot.useOriginalColor ?? true,
+          customCockpitFwdOffset: newSlot.cockpitFwdOffset ?? 0,
+          customCockpitYOffset: newSlot.cockpitYOffset ?? 0,
         };
         setCarCustomization(restored);
         engine.setCarCustomization(restored);
@@ -378,12 +392,16 @@ export default function App() {
       slotBlobUrlsRef.current.set(targetSlot.id, url);
       const restored: CarCustomization = {
         ...savedPrefs,
+        color: targetSlot.customColor ?? savedPrefs.color,
         customModelId: targetSlot.id,
         customModelUrl: url,
         customModelName: targetSlot.name,
         customModelRotateY: targetSlot.rotateY,
         customModelOffsetY: targetSlot.offsetY,
         customModelScale: targetSlot.scale,
+        customUseOriginalColor: targetSlot.useOriginalColor ?? savedPrefs.customUseOriginalColor ?? true,
+        customCockpitFwdOffset: targetSlot.cockpitFwdOffset ?? savedPrefs.customCockpitFwdOffset ?? 0,
+        customCockpitYOffset: targetSlot.cockpitYOffset ?? savedPrefs.customCockpitYOffset ?? 0,
       };
       setCarCustomization(restored);
       engine.setCarCustomization(restored);
@@ -571,6 +589,10 @@ export default function App() {
           rotateY: next.customModelRotateY ?? 0,
           offsetY: next.customModelOffsetY ?? 0,
           scale: next.customModelScale ?? 1,
+          customColor: next.color,
+          useOriginalColor: next.customUseOriginalColor ?? true,
+          cockpitFwdOffset: next.customCockpitFwdOffset ?? 0,
+          cockpitYOffset: next.customCockpitYOffset ?? 0,
         };
         saveGarageSlotsToStorage(updated);
         return updated;
@@ -587,6 +609,9 @@ export default function App() {
         customModelRotateY: next.customModelUrl ? (next.customModelRotateY ?? 0) : 0,
         customModelOffsetY: next.customModelUrl ? (next.customModelOffsetY ?? 0) : 0,
         customModelScale: next.customModelUrl ? (next.customModelScale ?? 1) : 1,
+        customUseOriginalColor: next.customModelUrl ? (next.customUseOriginalColor ?? true) : true,
+        customCockpitFwdOffset: next.customModelUrl ? (next.customCockpitFwdOffset ?? 0) : 0,
+        customCockpitYOffset: next.customModelUrl ? (next.customCockpitYOffset ?? 0) : 0,
       };
       localStorage.setItem(CAR_STORAGE_KEY, JSON.stringify(toPersist));
     } catch {
@@ -605,6 +630,9 @@ export default function App() {
       customModelRotateY: 0,
       customModelOffsetY: 0,
       customModelScale: 1,
+      customUseOriginalColor: true,
+      customCockpitFwdOffset: 0,
+      customCockpitYOffset: 0,
     });
   };
 
@@ -633,18 +661,109 @@ export default function App() {
 
     handleCarCustomizationChange({
       ...carCustomization,
+      color: slot.customColor ?? carCustomization.color,
       customModelId: slot.id,
       customModelUrl: url,
       customModelName: slot.name,
       customModelRotateY: slot.rotateY,
       customModelOffsetY: slot.offsetY,
       customModelScale: slot.scale,
+      customUseOriginalColor: slot.useOriginalColor ?? true,
+      customCockpitFwdOffset: slot.cockpitFwdOffset ?? 0,
+      customCockpitYOffset: slot.cockpitYOffset ?? 0,
     });
   };
 
-  const handleUploadGarageFiles = (files: FileList | File[]) => {
-    const fileArr = Array.from(files).filter((f) => /\.(glb|gltf)$/i.test(f.name));
-    if (fileArr.length === 0) return;
+  const handleUploadGarageFiles = async (files: FileList | File[]) => {
+    const allFiles = Array.from(files);
+    const standalone = allFiles.filter((f) => /\.(glb|zip)$/i.test(f.name));
+    const gltfFiles = allFiles.filter((f) => /\.gltf$/i.test(f.name));
+    const companionFiles = allFiles.filter((f) =>
+      /\.(bin|png|jpe?g|webp|ktx2|tga)$/i.test(f.name),
+    );
+    const txtFiles = allFiles.filter((f) => /\.txt$/i.test(f.name));
+
+    const prepared: Array<{ name: string; blob: Blob }> = standalone.map((f) => ({
+      name: f.name,
+      blob: f,
+    }));
+
+    if (gltfFiles.length > 0) {
+      let niceName = gltfFiles[0].name;
+      if (/^scene\.gltf$/i.test(niceName) && txtFiles.length > 0) {
+        try {
+          const txt = await txtFiles[0].text();
+          const m = txt.match(/title:\s*(.+)/i);
+          if (m && m[1]?.trim()) {
+            niceName = `${m[1].trim()}.zip`;
+          }
+        } catch {
+          // Ignore license read failure
+        }
+      }
+
+      if (companionFiles.length > 0) {
+        const archiveEntries: Record<string, Uint8Array> = {};
+        for (const f of [...gltfFiles, ...companionFiles]) {
+          const relKey = (f.webkitRelativePath || f.name).replace(/\\/g, '/');
+          archiveEntries[relKey] = new Uint8Array(await f.arrayBuffer());
+        }
+        const zipped = zipSync(archiveEntries, { level: 0 });
+        const zipCopy = new Uint8Array(zipped.byteLength);
+        zipCopy.set(zipped);
+        prepared.push({
+          name: niceName.replace(/\.gltf$/i, '.zip'),
+          blob: new Blob([zipCopy.buffer], { type: 'application/zip' }),
+        });
+      } else {
+        for (const gltfFile of gltfFiles) {
+          let needsExternal = false;
+          try {
+            const parsed = JSON.parse(await gltfFile.text()) as {
+              buffers?: Array<{ uri?: string }>;
+              images?: Array<{ uri?: string }>;
+            };
+            const extBuf = (parsed.buffers ?? []).some(
+              (b) => b.uri && !b.uri.startsWith('data:'),
+            );
+            const extImg = (parsed.images ?? []).some(
+              (img) => img.uri && !img.uri.startsWith('data:'),
+            );
+            needsExternal = extBuf || extImg;
+          } catch {
+            needsExternal = false;
+          }
+
+          if (needsExternal) {
+            setNotices((prev) => [
+              ...prev.slice(-3),
+              {
+                id: Date.now(),
+                message:
+                  'Цей .gltf потребує файл .bin/текстури — завантажте .zip архів цілком або оберіть .gltf разом із .bin!',
+                severity: 'warning',
+                timestamp: Date.now(),
+              },
+            ]);
+          } else {
+            prepared.push({ name: gltfFile.name, blob: gltfFile });
+          }
+        }
+      }
+    } else if (standalone.length === 0 && companionFiles.length > 0) {
+      setNotices((prev) => [
+        ...prev.slice(-3),
+        {
+          id: Date.now(),
+          message: 'Додайте головний файл .glb, .gltf (разом з .bin) або цілий .zip архів авто.',
+          severity: 'warning',
+          timestamp: Date.now(),
+        },
+      ]);
+      return;
+    }
+
+    if (prepared.length === 0) return;
 
     const freeCount = Math.max(0, MAX_GARAGE_CARS - garageSlots.length);
     if (freeCount === 0) {
@@ -660,24 +779,27 @@ export default function App() {
       return;
     }
 
-    const accepted = fileArr.slice(0, freeCount);
+    const accepted = prepared.slice(0, freeCount);
     const createdSlots: GarageCarSlot[] = [];
     let lastUrl = '';
 
-    accepted.forEach((file, i) => {
+    accepted.forEach((item, i) => {
       const id = `car_${Date.now()}_${i}_${Math.random().toString(36).slice(2, 6)}`;
-      const url = URL.createObjectURL(file);
+      const url = URL.createObjectURL(item.blob);
       slotBlobUrlsRef.current.set(id, url);
       lastUrl = url;
       createdSlots.push({
         id,
-        name: file.name,
+        name: item.name,
         rotateY: 0,
         offsetY: 0,
         scale: 1,
         addedAt: Date.now() + i,
+        useOriginalColor: true,
+        cockpitFwdOffset: 0,
+        cockpitYOffset: 0,
       });
-      void saveGarageModelBlob(id, file.name, file).catch(() => {
+      void saveGarageModelBlob(id, item.name, item.blob).catch(() => {
         setNotices((prev) => [
           ...prev.slice(-3),
           {
@@ -703,6 +825,9 @@ export default function App() {
       customModelRotateY: 0,
       customModelOffsetY: 0,
       customModelScale: 1,
+      customUseOriginalColor: true,
+      customCockpitFwdOffset: 0,
+      customCockpitYOffset: 0,
     });
   };
 
@@ -725,12 +850,16 @@ export default function App() {
         if (fallbackUrl) {
           handleCarCustomizationChange({
             ...carCustomization,
+            color: fallbackSlot.customColor ?? carCustomization.color,
             customModelId: fallbackSlot.id,
             customModelUrl: fallbackUrl,
             customModelName: fallbackSlot.name,
             customModelRotateY: fallbackSlot.rotateY,
             customModelOffsetY: fallbackSlot.offsetY,
             customModelScale: fallbackSlot.scale,
+            customUseOriginalColor: fallbackSlot.useOriginalColor ?? true,
+            customCockpitFwdOffset: fallbackSlot.cockpitFwdOffset ?? 0,
+            customCockpitYOffset: fallbackSlot.cockpitYOffset ?? 0,
           });
         } else {
           void loadGarageModelBlob(fallbackSlot.id).then((stored) => {
@@ -742,12 +871,16 @@ export default function App() {
             slotBlobUrlsRef.current.set(fallbackSlot.id, u);
             handleCarCustomizationChange({
               ...carCustomization,
+              color: fallbackSlot.customColor ?? carCustomization.color,
               customModelId: fallbackSlot.id,
               customModelUrl: u,
               customModelName: fallbackSlot.name,
               customModelRotateY: fallbackSlot.rotateY,
               customModelOffsetY: fallbackSlot.offsetY,
               customModelScale: fallbackSlot.scale,
+              customUseOriginalColor: fallbackSlot.useOriginalColor ?? true,
+              customCockpitFwdOffset: fallbackSlot.cockpitFwdOffset ?? 0,
+              customCockpitYOffset: fallbackSlot.cockpitYOffset ?? 0,
             });
           });
         }
@@ -838,6 +971,7 @@ export default function App() {
           onOrbitPreset={(preset) => engineRef.current?.setOrbitViewPreset(preset)}
           onZoomOrbit={(delta) => engineRef.current?.zoomOrbit(delta)}
           onToggleExitCar={() => engineRef.current?.toggleExitCar()}
+          onToggleDoors={() => engineRef.current?.toggleDoors()}
           onToggleTaxiMode={() => handleToggleTaxiMode(!telemetry.taxiMode)}
           onAcceptTaxiOrder={() => engineRef.current?.acceptTaxiOrder()}
           onDeclineTaxiOrder={() => engineRef.current?.declineTaxiOrder()}
@@ -1043,7 +1177,7 @@ export default function App() {
                 className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
               >
                 <Upload className="h-3.5 w-3.5 text-amber-400" />
-                <span>Завантажити .glb</span>
+                <span>Завантажити .glb / .zip</span>
               </button>
 
               {carCustomization.customModelUrl && (
@@ -1078,12 +1212,12 @@ export default function App() {
       <input
         ref={customGlbInputRef}
         type="file"
-        accept=".glb,.gltf"
+        accept=".glb,.gltf,.zip,.bin,.png,.jpg,.jpeg,.webp"
         multiple
         className="hidden"
         onChange={(e) => {
           if (e.target.files && e.target.files.length > 0) {
-            handleUploadGarageFiles(e.target.files);
+            void handleUploadGarageFiles(e.target.files);
           }
           e.target.value = '';
         }}
@@ -1380,7 +1514,7 @@ export default function App() {
                 className="inline-flex items-center gap-2 rounded-xl border border-amber-400/35 bg-amber-400/12 px-4 py-3 text-sm font-semibold text-amber-200 hover:bg-amber-400/20 transition-colors cursor-pointer"
               >
                 <Upload className="h-4 w-4 text-amber-400" />
-                <span>Додати авто (.glb)</span>
+                <span>Додати авто (.glb / .zip)</span>
               </button>
             </div>
           </div>
@@ -1403,7 +1537,9 @@ export default function App() {
         onSelectGarageSlot={(slotId) => {
           void handleSelectGarageSlot(slotId);
         }}
-        onUploadGarageFiles={handleUploadGarageFiles}
+        onUploadGarageFiles={(fileList) => {
+          void handleUploadGarageFiles(fileList);
+        }}
         onDeleteGarageSlot={handleDeleteGarageSlot}
         onStartDrive={() => {
           setGarageOpen(false);
@@ -1428,6 +1564,9 @@ export default function App() {
           doorsOpen={telemetry.doorsOpen}
           onChangeCarCustomization={handleCarCustomizationChange}
           onUploadCustomModelFile={handleUploadCustomModelFile}
+          onUploadCustomModelFiles={(fileList) => {
+            void handleUploadGarageFiles(fileList);
+          }}
           onCameraChange={handleCameraChange}
           onTimeChange={handleTimeChange}
           onTransmissionChange={handleTransmissionChange}

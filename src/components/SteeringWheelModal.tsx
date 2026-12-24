@@ -65,6 +65,7 @@ interface SteeringWheelModalProps {
   doorsOpen: boolean;
   onChangeCarCustomization: (next: CarCustomization) => void;
   onUploadCustomModelFile?: (file: File) => void;
+  onUploadCustomModelFiles?: (files: FileList | File[]) => void;
   onCameraChange: (cam: CameraMode) => void;
   onTimeChange: (tod: TimeOfDay) => void;
   onTransmissionChange: (tr: TransmissionMode) => void;
@@ -112,6 +113,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
   doorsOpen,
   onChangeCarCustomization,
   onUploadCustomModelFile,
+  onUploadCustomModelFiles,
   onCameraChange,
   onTimeChange,
   onTransmissionChange: _onTransmissionChange,
@@ -1807,11 +1809,11 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                   <div>
                     <div className="flex items-center gap-2 text-sm font-semibold text-white">
                       <Upload className="h-4 w-4 text-amber-400" />
-                      <span>Власна 3D-модель автомобіля (.glb / .gltf)</span>
+                      <span>Власна 3D-модель автомобіля (.glb / .gltf / .zip)</span>
                     </div>
                     <p className="mt-1 text-xs text-zinc-400">
-                      Завантажте файл 3D-моделі авто з комп’ютера або телефона (масштаб і посадка на
-                      колеса вирівнюються автоматично).
+                      Завантажте .glb файл або цілий .zip архів (зі Sketchfab з .gltf + .bin +
+                      текстурами) — масштаб і посадка вирівнюються автоматично.
                     </p>
                   </div>
 
@@ -1819,12 +1821,22 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                     <input
                       ref={glbInputRef}
                       type="file"
-                      accept=".glb,.gltf"
+                      accept=".glb,.gltf,.zip,.bin,.png,.jpg,.jpeg,.webp"
+                      multiple
                       className="hidden"
                       onChange={(e) => {
-                        const file = e.target.files?.[0];
+                        const fileList = e.target.files;
+                        if (!fileList || fileList.length === 0) {
+                          e.target.value = '';
+                          return;
+                        }
+                        if (onUploadCustomModelFiles) {
+                          onUploadCustomModelFiles(fileList);
+                          e.target.value = '';
+                          return;
+                        }
+                        const file = fileList[0];
                         e.target.value = '';
-                        if (!file) return;
                         if (onUploadCustomModelFile) {
                           onUploadCustomModelFile(file);
                           return;
@@ -2053,6 +2065,60 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                         </div>
                       </div>
                     </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div className="rounded-lg border border-white/10 bg-zinc-950/60 p-3 space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-zinc-200">
+                            Камера в кабіні Z (вперед/назад)
+                          </span>
+                          <span className="font-mono-num text-sky-300">
+                            {(carCustomization.customCockpitFwdOffset ?? 0) >= 0 ? '+' : ''}
+                            {(carCustomization.customCockpitFwdOffset ?? 0).toFixed(2)} м
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-0.6}
+                          max={0.6}
+                          step={0.02}
+                          value={carCustomization.customCockpitFwdOffset ?? 0}
+                          onChange={(e) =>
+                            onChangeCarCustomization({
+                              ...carCustomization,
+                              customCockpitFwdOffset: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-sky-400"
+                        />
+                      </div>
+
+                      <div className="rounded-lg border border-white/10 bg-zinc-950/60 p-3 space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-zinc-200">
+                            Камера в кабіні Y (висота очей)
+                          </span>
+                          <span className="font-mono-num text-sky-300">
+                            {(carCustomization.customCockpitYOffset ?? 0) >= 0 ? '+' : ''}
+                            {(carCustomization.customCockpitYOffset ?? 0).toFixed(2)} м
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={-0.35}
+                          max={0.45}
+                          step={0.02}
+                          value={carCustomization.customCockpitYOffset ?? 0}
+                          onChange={(e) =>
+                            onChangeCarCustomization({
+                              ...carCustomization,
+                              customCockpitYOffset: Number(e.target.value),
+                            })
+                          }
+                          className="w-full accent-sky-400"
+                        />
+                      </div>
+                    </div>
                   </div>
                 )}
               </div>
@@ -2080,6 +2146,9 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                             customModelRotateY: 0,
                             customModelOffsetY: 0,
                             customModelScale: 1,
+                            customUseOriginalColor: true,
+                            customCockpitFwdOffset: 0,
+                            customCockpitYOffset: 0,
                           })
                         }
                         className={`flex items-start justify-between rounded-xl border p-3.5 text-left transition-colors ${
@@ -2106,31 +2175,61 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                     <Palette className="h-4 w-4 text-amber-400" />
                     <span>Колір кузова</span>
                   </div>
-                  <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
-                    <span>Свій колір:</span>
-                    <input
-                      type="color"
-                      value={carCustomization.color}
-                      onChange={(e) =>
-                        onChangeCarCustomization({ ...carCustomization, color: e.target.value })
-                      }
-                      className="h-7 w-10 cursor-pointer rounded border border-white/20 bg-transparent"
-                    />
-                  </label>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {carCustomization.customModelUrl && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onChangeCarCustomization({
+                            ...carCustomization,
+                            customUseOriginalColor: true,
+                          })
+                        }
+                        className={`rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer transition-colors ${
+                          carCustomization.customUseOriginalColor !== false
+                            ? 'border-amber-400 bg-amber-400/20 text-amber-300'
+                            : 'border-white/15 bg-zinc-900 text-zinc-300 hover:bg-zinc-800'
+                        }`}
+                      >
+                        Заводський (оригінал)
+                      </button>
+                    )}
+                    <label className="inline-flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+                      <span>Свій колір:</span>
+                      <input
+                        type="color"
+                        value={carCustomization.color}
+                        onChange={(e) =>
+                          onChangeCarCustomization({
+                            ...carCustomization,
+                            color: e.target.value,
+                            customUseOriginalColor: false,
+                          })
+                        }
+                        className="h-7 w-10 cursor-pointer rounded border border-white/20 bg-transparent"
+                      />
+                    </label>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   {CAR_COLOR_PRESETS.map((preset) => {
                     const selected =
+                      (!carCustomization.customModelUrl ||
+                        carCustomization.customUseOriginalColor === false) &&
                       carCustomization.color.toLowerCase() === preset.hex.toLowerCase();
                     return (
                       <button
                         key={preset.hex}
                         type="button"
                         onClick={() =>
-                          onChangeCarCustomization({ ...carCustomization, color: preset.hex })
+                          onChangeCarCustomization({
+                            ...carCustomization,
+                            color: preset.hex,
+                            customUseOriginalColor: false,
+                          })
                         }
-                        className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors ${
+                        className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
                           selected
                             ? 'border-amber-400 bg-amber-400/12'
                             : 'border-white/10 bg-zinc-900/70 hover:bg-zinc-800'

@@ -78,6 +78,14 @@ export interface PlayerVehicleRig {
   chassisWidth: number;
   cockpitEyeY: number;
   cockpitFwdZ: number;
+  cockpitDriverX?: number;
+  hoodCamY?: number;
+  hoodCamFwdZ?: number;
+  bumperCamY?: number;
+  bumperCamFwdZ?: number;
+  hasDoors?: boolean;
+  setDoorsRatio?: (ratio: number) => void;
+  setCockpitViewMode?: (active: boolean) => void;
   updateCustomTransform?: (custom: CarCustomization) => void;
 }
 

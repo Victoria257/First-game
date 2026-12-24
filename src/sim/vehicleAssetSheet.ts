@@ -444,15 +444,19 @@ export class VehicleAssetSheetRenderer {
     drawToTarget('top', [0, len * 1.85, 0.01], [0, 0, 0], 26, [-1, 0, 0]);
 
     // 6. Interior Cockpit View
-    this.cockpitFillLight.position.set(0, eyeY + 0.18, rig.cockpitFwdZ + 0.25);
+    const drvX = -(rig.cockpitDriverX ?? 0.34);
+    const eyeZ = -(rig.cockpitFwdZ ?? -0.05);
+    rig.setCockpitViewMode?.(true);
+    this.cockpitFillLight.position.set(drvX * 0.4, eyeY + 0.16, eyeZ + 0.2);
     this.cockpitFillLight.intensity = 2.4;
     drawToTarget(
       'cockpit',
-      [-0.3, eyeY - 0.03, rig.cockpitFwdZ + 0.42],
-      [-0.25, eyeY - 0.14, -0.95],
-      56,
+      [drvX, eyeY, eyeZ],
+      [drvX * 0.85, eyeY - 0.14, eyeZ - 1.4],
+      58,
     );
     this.cockpitFillLight.intensity = 0;
+    rig.setCockpitViewMode?.(false);
 
     // 7. Wheel & Suspension Detail (front-left wheel close-up)
     const wheelZ = -len * 0.31;

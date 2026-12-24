@@ -144,6 +144,7 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
   const cityBreakIndices: number[] = [];
   const cityOpenIndices: number[] = [];
   const highwayIndices: number[] = [];
+  const highwayBreakIndices: number[] = [];
 
   for (let i = 0; i <= N; i++) {
     const sample = road.samples[i % N];
@@ -165,13 +166,17 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     const d = a + 3;
     const samp = road.samples[i];
     let target = highwayIndices;
-    if (road.trackId === 'city_highway' && samp.zone === 'city') {
-      if (road.isIntersectionCoreAtS(samp.s)) {
-        target = cityOpenIndices;
+    if (road.trackId === 'city_highway') {
+      if (samp.zone === 'city') {
+        if (road.isIntersectionCoreAtS(samp.s)) {
+          target = cityOpenIndices;
+        } else if (road.isDoubleSolidExemptAtS(samp.s)) {
+          target = cityBreakIndices;
+        } else {
+          target = cityIndices;
+        }
       } else if (road.isDoubleSolidExemptAtS(samp.s)) {
-        target = cityBreakIndices;
-      } else {
-        target = cityIndices;
+        target = highwayBreakIndices;
       }
     }
     target.push(a, b, c, b, d, c);
@@ -187,6 +192,7 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     ...cityBreakIndices,
     ...cityOpenIndices,
     ...highwayIndices,
+    ...highwayBreakIndices,
   ];
   geo.setIndex(combinedIndices);
 
@@ -198,6 +204,8 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
   geo.addGroup(offset, cityOpenIndices.length, 2);
   offset += cityOpenIndices.length;
   geo.addGroup(offset, highwayIndices.length, 3);
+  offset += highwayIndices.length;
+  geo.addGroup(offset, highwayBreakIndices.length, 4);
 
   const cityMat = new THREE.MeshStandardMaterial({
     map: road.trackId === 'speed_circuit' ? textures.asphaltTrack : textures.asphaltCity,
@@ -235,8 +243,17 @@ function buildRoadRibbon(road: RoadNetwork, textures: RoadTextures): THREE.Mesh 
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+  const highwayBreakMat = new THREE.MeshStandardMaterial({
+    map: road.trackId === 'speed_circuit' ? textures.asphaltTrack : textures.asphaltHighwayBreak,
+    roughness: road.trackId === 'speed_circuit' ? 0.8 : 0.86,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
+  });
 
-  const mesh = new THREE.Mesh(geo, [cityMat, cityBreakMat, cityOpenMat, highwayMat]);
+  const mesh = new THREE.Mesh(geo, [cityMat, cityBreakMat, cityOpenMat, highwayMat, highwayBreakMat]);
   mesh.receiveShadow = true;
   return mesh;
 }
@@ -2174,6 +2191,61 @@ function buildTrainStation(
   plaza.position.set(16.6, 0.056, 0);
   plaza.receiveShadow = true;
   group.add(plaza);
+
+  // Dashed turn-in boundary stripe at d = 8.4 + yellow taxi drop-off bay outline on plaza
+  const dashWhiteMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.6,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const yellowBayMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.55,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  // Cover solid road edge line along station throat & replace with clear dashed entrance line
+  const throatOverlay = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 38.0), plazaMat);
+  throatOverlay.rotation.x = -Math.PI / 2;
+  throatOverlay.position.set(8.2, 0.105, 0);
+  group.add(throatOverlay);
+  for (let dz = -16.5; dz <= 16.5; dz += 3.8) {
+    const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.18, 2.0), dashWhiteMat);
+    dash.rotation.x = -Math.PI / 2;
+    dash.position.set(8.4, 0.112, dz);
+    group.add(dash);
+  }
+  const taxiBayBox = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 11.0), yellowBayMat);
+  taxiBayBox.rotation.x = -Math.PI / 2;
+  taxiBayBox.position.set(19.5, 0.104, 0);
+  const taxiBayInner = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 10.4), plazaMat);
+  taxiBayInner.rotation.x = -Math.PI / 2;
+  taxiBayInner.position.set(19.5, 0.107, 0);
+  group.add(taxiBayBox, taxiBayInner);
+
+  // Double-sided directional approach signs at North & South corners of the station plaza
+  const entryBannerTex = createBannerSignTexture(
+    'ЖД ВОКЗАЛ ⇄ ЗАЇЗД',
+    'РОЗРИВ РОЗМІТКИ · ДОЗВОЛЕНО ПОВОРОТ',
+    '#0f172a',
+    '#fb923c',
+    '#f8fafc',
+    '#fed7aa',
+  );
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.65, roughness: 0.4 });
+  for (const sz of [-20.5, 20.5]) {
+    const pMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 3.6, 8), postMat);
+    pMesh.position.set(9.4, 1.8, sz);
+    const boardFront = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 1.05), new THREE.MeshBasicMaterial({ map: entryBannerTex }));
+    boardFront.position.set(9.4, 3.2, sz + 0.1);
+    const boardBack = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 1.05), new THREE.MeshBasicMaterial({ map: entryBannerTex }));
+    boardBack.rotation.y = Math.PI;
+    boardBack.position.set(9.4, 3.2, sz - 0.1);
+    group.add(pMesh, boardFront, boardBack);
+  }
 
   // Raised concrete station platform (d = 24.8..28.5)
   const platform = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.42, 40.0), platMat);
