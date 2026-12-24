@@ -120,6 +120,7 @@ export type WheelCommand =
   | 'resetCar'
   | 'toggleExitCar'
   | 'cycleJailPose'
+  | 'acceptTaxiOrder'
   | 'toggleTaxiAction';
 
 export interface WheelCalibrationConfig {

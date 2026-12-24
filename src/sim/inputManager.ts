@@ -33,6 +33,7 @@ export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
   { value: 'resetCar', label: 'Повернути авто на старт' },
   { value: 'toggleExitCar', label: 'Вийти з авто / Сісти в авто (V)' },
   { value: 'cycleJailPose', label: 'Сісти на лавку / ліжко (B)' },
+  { value: 'acceptTaxiOrder', label: 'Таксі: Прийняти замовлення (Y)' },
   { value: 'toggleTaxiAction', label: 'Таксі: Посадити / висадити пасажира (P)' },
 ];
 
@@ -1704,6 +1705,9 @@ export class InputManager {
         break;
       case 'cycleJailPose':
         this.pendingEvents.cycleJailPose = true;
+        break;
+      case 'acceptTaxiOrder':
+        this.pendingEvents.acceptTaxiOrder = true;
         break;
       case 'toggleTaxiAction':
         this.pendingEvents.toggleTaxiAction = true;

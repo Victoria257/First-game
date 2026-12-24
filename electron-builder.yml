@@ -1,0 +1,36 @@
+appId: com.avtotrenazher.simulator
+productName: AvtoTrenazher
+copyright: Copyright © 2026 AvtoTrenazher
+
+directories:
+  output: release
+
+extraMetadata:
+  name: avtotrenazher
+  version: 1.0.0
+  description: 3D симулятор водіння Місто і Траса
+  author: AvtoTrenazher
+  main: electron/main.cjs
+
+files:
+  - dist/**/*
+  - electron/main.cjs
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  artifactName: "${productName}-${version}-${arch}-${target}.${ext}"
+
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: АвтоТренажер
