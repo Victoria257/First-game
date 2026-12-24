@@ -219,6 +219,7 @@ export class RoadNetwork {
   public readonly playerStartS: number;
   public readonly parallelMergeS: number;
   public readonly westBoulevardS: number;
+  public readonly eastSouthStreetS: number;
   public readonly trainStationS: number;
   public readonly trafficLights: TrafficLightNode[] = [];
   public readonly signPlacements: RoadSignPlacement[] = [];
@@ -321,6 +322,7 @@ export class RoadNetwork {
       this.playerStartS = this.findNearestS(-340, 240);
       this.parallelMergeS = 0;
       this.westBoulevardS = -9999;
+      this.eastSouthStreetS = -9999;
       this.trainStationS = -9999;
       this.narrowingZone = { startS: 0, coreStartS: 0, coreEndS: 0, endS: 0 };
       const dummySample = this.samples[0];
@@ -640,6 +642,7 @@ export class RoadNetwork {
 
     this.parallelMergeS = this.findNearestS(368, 206);
     this.westBoulevardS = this.findNearestS(-180, 220);
+    this.eastSouthStreetS = this.findNearestS(202, 220);
     const mergeSample = this.getSampleAtS(this.parallelMergeS);
 
     this.roundabout = {
@@ -670,8 +673,35 @@ export class RoadNetwork {
         label: 'Західний бульвар',
         halfWidth: SECONDARY_HALF_WIDTH,
         points: [
-          { x: -180, z: 220 },
+          { x: -180, z: 305 },
           { x: -180, z: 45 },
+        ],
+      },
+      {
+        id: 'far_west_street',
+        label: 'Крайня Західна вулиця',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: [
+          { x: -260, z: 120 },
+          { x: -260, z: 45 },
+        ],
+      },
+      {
+        id: 'central_street',
+        label: 'Центральна вулиця',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: [
+          { x: -18, z: 120 },
+          { x: -18, z: 45 },
+        ],
+      },
+      {
+        id: 'east_south_street',
+        label: 'Східна вулиця',
+        halfWidth: SECONDARY_HALF_WIDTH,
+        points: [
+          { x: 202, z: 305 },
+          { x: 202, z: 120 },
         ],
       },
       {
@@ -706,7 +736,7 @@ export class RoadNetwork {
         label: 'Паралельна вулиця',
         halfWidth: SECONDARY_HALF_WIDTH,
         points: [
-          { x: -180, z: 120 },
+          { x: -260, z: 120 },
           { x: 143.5, z: 120 },
         ],
       },
@@ -715,7 +745,7 @@ export class RoadNetwork {
         label: 'Північний проспект',
         halfWidth: SECONDARY_HALF_WIDTH,
         points: [
-          { x: -180, z: 45 },
+          { x: -260, z: 45 },
           { x: 250, z: 45 },
         ],
       },
@@ -739,7 +769,7 @@ export class RoadNetwork {
         label: 'Південна паралельна вулиця',
         halfWidth: SECONDARY_HALF_WIDTH,
         points: [
-          { x: -90, z: 305 },
+          { x: -180, z: 305 },
           { x: 230, z: 305 },
         ],
       },
@@ -1320,6 +1350,9 @@ export class RoadNetwork {
     if (Math.abs(this.signedDeltaS(s, this.westBoulevardS)) <= 22) {
       return true;
     }
+    if (this.eastSouthStreetS >= 0 && Math.abs(this.signedDeltaS(s, this.eastSouthStreetS)) <= 22) {
+      return true;
+    }
     if (this.trainStationS >= 0 && Math.abs(this.signedDeltaS(s, this.trainStationS)) <= 26) {
       return true;
     }
@@ -1336,6 +1369,9 @@ export class RoadNetwork {
     if (Math.abs(this.signedDeltaS(s, this.westBoulevardS)) <= 10.5) {
       return true;
     }
+    if (this.eastSouthStreetS >= 0 && Math.abs(this.signedDeltaS(s, this.eastSouthStreetS)) <= 10.5) {
+      return true;
+    }
     return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) <= 11.5;
   }
 
@@ -1347,6 +1383,9 @@ export class RoadNetwork {
       }
     }
     if (Math.abs(this.signedDeltaS(s, this.westBoulevardS)) < 11.5) {
+      return true;
+    }
+    if (this.eastSouthStreetS >= 0 && Math.abs(this.signedDeltaS(s, this.eastSouthStreetS)) < 11.5) {
       return true;
     }
     return Math.abs(this.signedDeltaS(s, this.parallelMergeS)) < 14.5;
@@ -1595,6 +1634,7 @@ export class RoadNetwork {
     }
     const specialMainS = [
       this.westBoulevardS,
+      this.eastSouthStreetS,
       this.parallelMergeS,
       this.trainStationS,
       ...this.trafficLights.map((t) => t.s),
@@ -1611,6 +1651,7 @@ export class RoadNetwork {
     const nMainW = addNode(-180, 220);
     const nMainI1 = addNode(-90, 220);
     const nMainI2 = addNode(165, 220);
+    const nMainEastSouth = addNode(202, 220);
     const nMainCourtyard = addNode(-152, 220);
     const nMainStreetP = addNode(-25, 220);
     const nMainMall = addNode(260, 220);
@@ -1618,6 +1659,7 @@ export class RoadNetwork {
       [-180, 220, nMainW],
       [-90, 220, nMainI1],
       [165, 220, nMainI2],
+      [202, 220, nMainEastSouth],
       [-152, 220, nMainCourtyard],
       [-25, 220, nMainStreetP],
       [260, 220, nMainMall],
@@ -1634,16 +1676,23 @@ export class RoadNetwork {
     }
 
     // 2. Secondary grid junction nodes & segments
+    const nFarWestMid = addNode(-260, 120);
+    const nFarWestTop = addNode(-260, 45);
     const nWestMid = addNode(-180, 120);
     const nWestTop = addNode(-180, 45);
+    const nWestSouth = addNode(-180, 305);
     const nC1Mid = addNode(-90, 120);
     const nC1Top = addNode(-90, 45);
     const nC1South = addNode(-90, 305);
+    const nCentralMid = addNode(-18, 120);
+    const nCentralTop = addNode(-18, 45);
     const nAirportCorner = addNode(-90, 368);
     const nAirportEnd = addNode(-168, 368);
     const nFerryEnd = addNode(-90, -64);
 
     const nC2SouthArm = addNode(165, 305);
+    const nEastSouthBot = addNode(202, 305);
+    const nEastSouthTop = addNode(202, 120);
     const nImpoundGate = addNode(121, 305);
     const nSouthernEast = addNode(230, 305);
 
@@ -1682,6 +1731,13 @@ export class RoadNetwork {
     }
 
     // Attach all city streets
+    addBiEdge(nFarWestMid, nFarWestTop);
+    addBiEdge(nFarWestMid, nWestMid);
+    addBiEdge(nFarWestTop, nWestTop);
+
+    addBiEdge(nMainW, nWestSouth);
+    addBiEdge(nWestSouth, nC1South);
+
     addBiEdge(nMainW, nWestMid);
     addBiEdge(nWestMid, nWestTop);
     addBiEdge(nMainI1, nC1Mid);
@@ -1691,16 +1747,20 @@ export class RoadNetwork {
     addBiEdge(nC1South, nAirportCorner);
     addBiEdge(nAirportCorner, nAirportEnd);
 
+    addBiEdge(nCentralMid, nCentralTop);
+
     addBiEdge(nMainI2, rbSouthJoin);
     addBiEdge(rbNorthJoin, nC2Top);
     addBiEdge(nMainI2, nC2SouthArm);
 
     addBiEdge(nWestMid, nC1Mid);
-    addBiEdge(nC1Mid, nParkSouth);
+    addBiEdge(nC1Mid, nCentralMid);
+    addBiEdge(nCentralMid, nParkSouth);
     addBiEdge(nParkSouth, rbWestJoin);
 
     addBiEdge(nWestTop, nC1Top);
-    addBiEdge(nC1Top, nParkNorth);
+    addBiEdge(nC1Top, nCentralTop);
+    addBiEdge(nCentralTop, nParkNorth);
     addBiEdge(nParkNorth, nC2Top);
     addBiEdge(nC2Top, nEastTop);
     addBiEdge(nEastTop, nEastMid);
@@ -1712,14 +1772,21 @@ export class RoadNetwork {
     // Southern Avenue
     addBiEdge(nC1South, nImpoundGate);
     addBiEdge(nImpoundGate, nC2SouthArm);
-    addBiEdge(nC2SouthArm, nSouthernEast);
+    addBiEdge(nC2SouthArm, nEastSouthBot);
+    addBiEdge(nEastSouthBot, nSouthernEast);
 
-    // East merge curve from roundabout east join -> main highway merge
+    // East South Street (x = 202, z = 120 -> 220 -> 305)
+    addBiEdge(nEastSouthBot, nMainEastSouth);
+    addBiEdge(nMainEastSouth, nEastSouthTop);
+    addBiEdge(rbEastJoin, nEastSouthTop);
+
+    // East merge curve from nEastSouthTop (202, 120) -> East Connector -> main highway merge
     const eastMergePoly = this.secondaryPolylines.find((p) => p.id === 'parallel_east_merge');
     if (eastMergePoly && eastMergePoly.points.length >= 2) {
-      let prevIdx = rbEastJoin;
+      let prevIdx = nEastSouthTop;
       for (let i = 1; i < eastMergePoly.points.length; i += 4) {
         const pt = eastMergePoly.points[i];
+        if (pt.x < 204 && Math.abs(pt.z - 120) < 4) continue;
         const curIdx = addNode(pt.x, pt.z);
         addBiEdge(prevIdx, curIdx);
         prevIdx = curIdx;

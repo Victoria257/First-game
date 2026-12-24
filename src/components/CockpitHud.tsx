@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Armchair,
   BedDouble,
   Camera,
   CarFront,
@@ -115,6 +116,7 @@ interface CockpitHudProps {
   onOrbitPreset?: (preset: 'front34' | 'front' | 'side' | 'rear' | 'top') => void;
   onZoomOrbit?: (delta: number) => void;
   onToggleExitCar?: () => void;
+  onToggleSitOnBench?: () => void;
   onToggleDoors?: () => void;
   onToggleTaxiMode?: () => void;
   onAcceptTaxiOrder?: () => void;
@@ -160,6 +162,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onOrbitPreset,
   onZoomOrbit,
   onToggleExitCar,
+  onToggleSitOnBench,
   onToggleDoors,
   onToggleTaxiMode,
   onAcceptTaxiOrder,
@@ -448,21 +451,8 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       ctx.restore();
     }
 
-    // Key destination hubs on city_highway (Аеропорт, ЖД Вокзал, Паром, Парк) + Світлофори + Штрафмайданчик
+    // Key destination hubs on city_highway (Аеропорт, ЖД Вокзал, Паром, Парк) + Штрафмайданчик
     if (telemetry.trackId === 'city_highway') {
-      // Subtle traffic light dots before intersections
-      for (const tl of telemetry.trafficLights) {
-        const [tlx, tly] = toMap(tl.x, tl.z);
-        ctx.fillStyle =
-          tl.state === 'red' ? '#ef4444' : tl.state === 'yellow' ? '#facc15' : '#22c55e';
-        ctx.strokeStyle = '#09090b';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.arc(tlx, tly, 2.3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-      }
-
       drawUprightLabel('Міський Парк', 39, 82.5, 3, '#4ade80', 'bold 9px sans-serif');
 
       const hubLabels = new Set(['airport', 'station', 'ferry', 'park']);
@@ -724,7 +714,6 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     telemetry.isJailed,
     telemetry.trackId,
     telemetry.trafficDots,
-    telemetry.trafficLights,
     telemetry.unlimitedSpeed,
     telemetry.taxiMode,
     telemetry.taxiOrderPhase,
@@ -1109,6 +1098,52 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               </div>
             </div>
           )}
+
+          {/* Outdoor Park / House Bench Sit & Stand Banner */}
+          {telemetry.isOnFoot &&
+            !telemetry.isJailed &&
+            (telemetry.isSittingOnBench || telemetry.nearBenchLabel) && (
+              <div className="pointer-events-auto flex w-full max-w-md items-center justify-between gap-3 rounded-2xl border border-emerald-400/45 bg-zinc-950/94 px-4 py-2.5 shadow-2xl">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-400/20 text-emerald-300">
+                    <Armchair className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-bold text-emerald-300">
+                      {telemetry.isSittingOnBench
+                        ? 'Ви сидите на лавці'
+                        : telemetry.nearBenchLabel}
+                    </div>
+                    <div className="text-[11px] text-zinc-400">
+                      {telemetry.isSittingOnBench
+                        ? 'Натисніть W або B, щоб встати'
+                        : 'Натисніть B або кнопку, щоб присісти'}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onToggleSitOnBench?.()}
+                  className={`shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors cursor-pointer ${
+                    telemetry.isSittingOnBench
+                      ? 'border border-white/15 bg-zinc-800 text-zinc-100 hover:bg-zinc-700'
+                      : 'bg-emerald-400 text-zinc-950 hover:bg-emerald-300'
+                  }`}
+                >
+                  {telemetry.isSittingOnBench ? (
+                    <>
+                      <Footprints className="h-3.5 w-3.5" />
+                      <span>Встати (B)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Armchair className="h-3.5 w-3.5" />
+                      <span>Сісти (B)</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
 
           {/* Post-Prison Impound Lot Walk Banner */}
           {telemetry.impoundActive && telemetry.isOnFoot && !telemetry.isJailed && (

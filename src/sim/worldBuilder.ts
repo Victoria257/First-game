@@ -117,9 +117,19 @@ export type WorldObstacle =
       maxY?: number;
     };
 
+export interface BenchSpot {
+  id: string;
+  label: string;
+  x: number;
+  yBase: number;
+  z: number;
+  rotY: number;
+}
+
 export interface WorldEnvironment {
   trafficLightVisuals: TrafficLightVisual[];
   obstacles: WorldObstacle[];
+  benches: BenchSpot[];
   pedestrians: PedestrianInstance[];
   prisonCellPos: THREE.Vector3;
   prisonBedPos: THREE.Vector3;
@@ -346,12 +356,20 @@ function buildSidewalks(road: RoadNetwork, textures: RoadTextures): THREE.Mesh {
       }
       if (nearIntersection) continue;
 
-      // Leave sidewalk open at intersections / parallel merge on left side
+      // Leave sidewalk open at intersections / parallel merge / secondary cross-streets on left side
       if (sideSign === -1 && road.isSecondaryJunctionOnLeftAtS(road.samples[i].s)) {
         continue;
       }
 
-      // Leave sidewalk open at parking zones / underground ramp / courtyard / dead-end on right side
+      // Leave sidewalk open at West Blvd south & East St south crossings, parking zones, underground ramp, courtyard, dead-end on right side
+      if (
+        sideSign === 1 &&
+        (Math.abs(road.signedDeltaS(road.samples[i].s, road.westBoulevardS)) < 11.5 ||
+          (road.eastSouthStreetS >= 0 &&
+            Math.abs(road.signedDeltaS(road.samples[i].s, road.eastSouthStreetS)) < 11.5))
+      ) {
+        continue;
+      }
       if (sideSign === 1 && road.getParkingZoneAtS(road.samples[i].s) !== null) {
         continue;
       }
@@ -732,6 +750,7 @@ function buildHouseAndGarage(
   scene: THREE.Scene,
   road: RoadNetwork,
   obstacles: WorldObstacle[],
+  benches: BenchSpot[],
 ): void {
   const zone = road.parkingZones.find((z) => z.id === 'house_garage');
   if (!zone) return;
@@ -796,6 +815,52 @@ function buildHouseAndGarage(
   }
 
   addOrientedBoxObstacle(obstacles, sample.pos, rotY, houseX, houseZ, 4.95, 5.75, 'житловий будинок');
+
+  // Cozy wooden porch bench beside the front door facing the yard & road (-X local)
+  const hBenchLocalX = houseX - 5.95; // 17.55 (right in front of house wall 18.7, beside door z=7.5)
+  const hBenchLocalZ = houseZ + 3.2; // 10.7 (beside front door step)
+  const hBenchLocalRot = -Math.PI * 0.5;
+  const hBenchWoodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.72 });
+  const hBenchIronMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.4 });
+  const hBench = new THREE.Group();
+  hBench.position.set(hBenchLocalX, 0.095, hBenchLocalZ);
+  hBench.rotation.y = hBenchLocalRot;
+  const hSeat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 0.62), hBenchWoodMat);
+  hSeat.position.y = 0.44;
+  hSeat.castShadow = true;
+  const hBack = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.45, 0.1), hBenchWoodMat);
+  hBack.position.set(0, 0.72, -0.26);
+  hBack.castShadow = true;
+  for (const lx of [-0.85, 0.85]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.44, 0.56), hBenchIronMat);
+    leg.position.set(lx, 0.22, 0);
+    hBench.add(leg);
+  }
+  hBench.add(hSeat, hBack);
+  group.add(hBench);
+
+  const hbWorldPos = new THREE.Vector3(hBenchLocalX, 0, hBenchLocalZ)
+    .applyAxisAngle(new THREE.Vector3(0, 1, 0), rotY)
+    .add(sample.pos);
+  const hbWorldRotY = rotY + hBenchLocalRot;
+  obstacles.push({
+    kind: 'box',
+    x: hbWorldPos.x,
+    z: hbWorldPos.z,
+    halfW: 1.05,
+    halfD: 0.35,
+    cos: Math.cos(hbWorldRotY),
+    sin: Math.sin(hbWorldRotY),
+    label: 'лавка біля будинку',
+  });
+  benches.push({
+    id: 'house_bench',
+    label: 'Лавка біля будинку',
+    x: hbWorldPos.x,
+    yBase: sample.pos.y + 0.095,
+    z: hbWorldPos.z,
+    rotY: hbWorldRotY,
+  });
 
   // 2. Open Drive-In Garage (local x = +23.0, z = -5.0; entrance opens toward -X road side!)
   const garX = 23.0;
@@ -985,9 +1050,9 @@ function buildHouseAndGarage(
     group.add(sconce);
   }
 
-  // Workshop Workbench & Red Tool Cabinet tucked neatly against the rear wall (clear of parking bay!)
+  // Workshop Workbench & Orange Tool Cabinet tucked neatly against the rear wall (clear of parking bay!)
   const benchX = innerBackX - 0.42;
-  const cabinetMat = new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.42, metalness: 0.35 });
+  const cabinetMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.42, metalness: 0.35 });
   const woodTopMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.65 });
   const workbench = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.9, 2.8), cabinetMat);
   workbench.position.set(benchX, 0.57, garZ);
@@ -3076,6 +3141,7 @@ function buildParallelStreetAndRoundabout(
   textures: RoadTextures,
   obstacles: WorldObstacle[],
   lampPositions: { pos: THREE.Vector3; rotY: number; side: number }[],
+  benches: BenchSpot[],
 ): void {
   if (road.trackId !== 'city_highway') return;
 
@@ -3186,15 +3252,22 @@ function buildParallelStreetAndRoundabout(
     polygonOffsetUnits: -2,
   });
 
-  // Junction asphalt aprons for all new 3-way & 4-way intersections
+  // Junction asphalt aprons for all 3-way & 4-way intersections
   const junctionCoords: [number, number][] = [
+    [-260, 120],
+    [-260, 45],
     [-180, 120],
-    [-90, 120],
     [-180, 45],
+    [-180, 305],
+    [-90, 120],
     [-90, 45],
+    [-18, 120],
+    [-18, 45],
     [165, 45],
     [250, 45],
     [250, 120],
+    [202, 120],
+    [202, 305],
     [-90, 305],
     [165, 305],
     [-90, 368],
@@ -3246,13 +3319,21 @@ function buildParallelStreetAndRoundabout(
     parent.add(sw, cb);
   };
 
-  // West Boulevard (x = -180, z = 53..112 and z = 128..210)
-  for (const [zStart, zEnd] of [[53, 112], [128, 210]]) {
+  // West Boulevard (x = -180, North z = 53..112, 128..210 & South z = 230..297)
+  for (const [zStart, zEnd] of [[53, 112], [128, 210], [230, 297]]) {
     const len = zEnd - zStart;
     const zMid = (zStart + zEnd) * 0.5;
     addSidewalkAndCurb(-189.0, zMid, 3.0, len, -187.65, zMid, 0.45, len);
     addSidewalkAndCurb(-171.0, zMid, 3.0, len, -172.35, zMid, 0.45, len);
   }
+
+  // Far West Street (x = -260, z = 53..112)
+  addSidewalkAndCurb(-269.0, 82.5, 3.0, 59, -267.65, 82.5, 0.45, 59);
+  addSidewalkAndCurb(-251.0, 82.5, 3.0, 59, -252.35, 82.5, 0.45, 59);
+
+  // Central Street (x = -18, z = 53..112)
+  addSidewalkAndCurb(-27.0, 82.5, 3.0, 59, -25.65, 82.5, 0.45, 59);
+  addSidewalkAndCurb(-9.0, 82.5, 3.0, 59, -10.35, 82.5, 0.45, 59);
 
   // Cross-Street 1 North (x = -90, z = 53..112 and z = 128..208)
   for (const [zStart, zEnd] of [[53, 112], [128, 208]]) {
@@ -3268,25 +3349,33 @@ function buildParallelStreetAndRoundabout(
   addSidewalkAndCurb(155.8, 75, 3.0, 44, 157.15, 75, 0.45, 44);
   addSidewalkAndCurb(174.2, 75, 3.0, 44, 172.85, 75, 0.45, 44);
 
-  // Middle Parallel Street (z = 120): north sidewalk open at Park Parking entrance (x = 72..104)
-  for (const [xStart, xEnd] of [[-171, -99], [-81, 72], [104, 141]]) {
+  // East Street (x = 202, North z = 128..210 & South z = 230..297)
+  for (const [zStart, zEnd] of [[128, 210], [230, 297]]) {
+    const len = zEnd - zStart;
+    const zMid = (zStart + zEnd) * 0.5;
+    addSidewalkAndCurb(193.0, zMid, 3.0, len, 194.35, zMid, 0.45, len);
+    addSidewalkAndCurb(211.0, zMid, 3.0, len, 209.65, zMid, 0.45, len);
+  }
+
+  // Middle Parallel Street (z = 120): north sidewalk open at cross-streets & Park Parking (x = 72..104)
+  for (const [xStart, xEnd] of [[-251, -189], [-171, -99], [-81, -27], [-9, 72], [104, 141]]) {
     const len = xEnd - xStart;
     const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 111.2, len, 3.0, xMid, 112.55, len, 0.45);
   }
-  for (const [xStart, xEnd] of [[-171, -99], [-81, 141]]) {
+  for (const [xStart, xEnd] of [[-251, -189], [-171, -99], [-81, 141]]) {
     const len = xEnd - xStart;
     const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 128.8, len, 3.0, xMid, 127.45, len, 0.45);
   }
 
-  // Northern Parallel Avenue (z = 45): south sidewalk open at Park Parking entrance (x = 72..104)
-  for (const [xStart, xEnd] of [[-171, -99], [-81, 156], [174, 241]]) {
+  // Northern Parallel Avenue (z = 45): south sidewalk open at cross-streets & Park Parking (x = 72..104)
+  for (const [xStart, xEnd] of [[-267, -99], [-81, 257]]) {
     const len = xEnd - xStart;
     const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 36.2, len, 3.0, xMid, 37.55, len, 0.45);
   }
-  for (const [xStart, xEnd] of [[-171, -99], [-81, 72], [104, 156], [174, 241]]) {
+  for (const [xStart, xEnd] of [[-251, -189], [-171, -99], [-81, -27], [-9, 72], [104, 156], [174, 241]]) {
     const len = xEnd - xStart;
     const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 53.8, len, 3.0, xMid, 52.45, len, 0.45);
@@ -3304,13 +3393,17 @@ function buildParallelStreetAndRoundabout(
   addSidewalkAndCurb(241.0, 82.5, 3.0, 59, 242.35, 82.5, 0.45, 59);
   addSidewalkAndCurb(259.0, 82.5, 3.0, 59, 257.65, 82.5, 0.45, 59);
 
-  // Southern Parallel Avenue (z = 305): north broken at Impound (113..129) & inter_2 (156..174); south broken at -90 (Airport)
-  for (const [xStart, xEnd] of [[-81, 113], [129, 156], [174, 232]]) {
+  // Southern Parallel Avenue (z = 305): north broken at -180, -90, Impound (113..129), inter_2 (156..174), East St (193..211)
+  for (const [xStart, xEnd] of [[-171, -99], [-81, 113], [129, 156], [174, 193], [211, 232]]) {
     const len = xEnd - xStart;
     const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 296.2, len, 3.0, xMid, 297.55, len, 0.45);
   }
-  addSidewalkAndCurb(75.5, 313.8, 313, 3.0, 75.5, 312.45, 313, 0.45);
+  for (const [xStart, xEnd] of [[-187, -99], [-81, 232]]) {
+    const len = xEnd - xStart;
+    const xMid = (xStart + xEnd) * 0.5;
+    addSidewalkAndCurb(xMid, 313.8, len, 3.0, xMid, 312.45, len, 0.45);
+  }
 
   // 3. Full 2-Lane Roundabout at (165, 120)
   const rb = road.roundabout;
@@ -3523,10 +3616,17 @@ function buildParallelStreetAndRoundabout(
     addUrbanBlockBuilding(bx, 21, 18, 13, 14 + ((idx * 7) % 14), 0, idx + 1);
   });
 
-  // West Boulevard outer buildings (x=-206)
-  [78, 158].forEach((bz, idx) => {
-    addUrbanBlockBuilding(-206, bz, 15, 16, 15 + idx * 5, Math.PI * 0.5, idx + 3);
+  // West Boulevard, Far West Street & South-West outer buildings
+  [78, 158, 272].forEach((bz, idx) => {
+    addUrbanBlockBuilding(-206, bz, 15, 16, 15 + idx * 4, Math.PI * 0.5, idx + 3);
   });
+  [68, 102].forEach((bz, idx) => {
+    addUrbanBlockBuilding(-286, bz, 15, 15, 13 + idx * 5, Math.PI * 0.5, idx + 1);
+  });
+  [-234, -206].forEach((bx, idx) => {
+    addUrbanBlockBuilding(bx, 21, 17, 13, 14 + idx * 3, 0, idx + 2);
+  });
+  addUrbanBlockBuilding(-135, 276, 18, 13, 14, Math.PI, 2);
 
   // East Connector outer buildings (x=276)
   [72, 104].forEach((bz, idx) => {
@@ -3534,7 +3634,7 @@ function buildParallelStreetAndRoundabout(
   });
 
   // Southern Parallel Avenue outer buildings (z=329)
-  [-62, -24, 14, 52, 90, 128].forEach((bx, idx) => {
+  [-142, -62, -24, 14, 52, 90, 128].forEach((bx, idx) => {
     addUrbanBlockBuilding(bx, 329, 17, 14, 13 + ((idx * 9) % 14), Math.PI, idx + 4);
   });
 
@@ -3660,7 +3760,7 @@ function buildParallelStreetAndRoundabout(
       [pk.centerX - 18, pk.centerZ - 3.2, 0],
       [pk.centerX + 18, pk.centerZ + 3.2, Math.PI],
     ];
-    for (const [bx, bz, brot] of benchCoords) {
+    benchCoords.forEach(([bx, bz, brot], bIdx) => {
       const bench = new THREE.Group();
       bench.position.set(bx, 0.12, bz);
       bench.rotation.y = brot;
@@ -3685,7 +3785,15 @@ function buildParallelStreetAndRoundabout(
         sin: Math.sin(brot),
         label: 'лавка у парку',
       });
-    }
+      benches.push({
+        id: `park_bench_${bIdx}`,
+        label: 'Лавка у Міському парку',
+        x: bx,
+        yBase: 0.12,
+        z: bz,
+        rotY: brot,
+      });
+    });
 
     // Lush Park Trees (leafy spherical canopies + ornamental conifers, trunk-only colliders)
     const parkTreePositions: [number, number, boolean][] = [
@@ -3843,23 +3951,23 @@ function buildParallelStreetAndRoundabout(
     lampPositions.push({ pos: new THREE.Vector3(lx, 0, lz), rotY, side });
     obstacles.push({ kind: 'circle', x: lx, z: lz, radius: 0.35, label: 'ліхтарний стовп' });
   };
-  for (let x = -155; x <= 130; x += 38) {
-    if (Math.abs(x + 90) < 15) continue;
+  for (let x = -238; x <= 130; x += 38) {
+    if (Math.abs(x + 180) < 15 || Math.abs(x + 90) < 15 || Math.abs(x + 18) < 15) continue;
     if (x < 68 || x > 108) {
       addSecLamp(x, 111.5, Math.PI * 0.5, 1);
     }
     addSecLamp(x, 128.5, -Math.PI * 0.5, 1);
   }
-  for (let x = -155; x <= 228; x += 38) {
-    if (Math.abs(x + 90) < 15 || Math.abs(x - 165) < 15) continue;
+  for (let x = -238; x <= 228; x += 38) {
+    if (Math.abs(x + 180) < 15 || Math.abs(x + 90) < 15 || Math.abs(x + 18) < 15 || Math.abs(x - 165) < 15) continue;
     addSecLamp(x, 36.5, Math.PI * 0.5, 1);
     if (x < 68 || x > 108) {
       addSecLamp(x, 53.5, -Math.PI * 0.5, 1);
     }
   }
-  for (let x = -65; x <= 220; x += 40) {
+  for (let x = -155; x <= 220; x += 40) {
     if (x >= 106 && x <= 136) continue;
-    if (Math.abs(x - 165) < 16) continue;
+    if (Math.abs(x + 90) < 16 || Math.abs(x - 165) < 16 || Math.abs(x - 202) < 16) continue;
     addSecLamp(x, 296.5, Math.PI * 0.5, 1);
     addSecLamp(x, 313.5, -Math.PI * 0.5, 1);
   }
@@ -3870,15 +3978,27 @@ function buildParallelStreetAndRoundabout(
     addSecLamp(-98.5, z, Math.PI, 1);
     addSecLamp(-81.5, z, 0, 1);
   }
-  for (let z = 152; z <= 198; z += 26) {
+  for (const lz of [68, 96]) {
+    addSecLamp(-268.5, lz, Math.PI, 1);
+    addSecLamp(-251.5, lz, 0, 1);
+    addSecLamp(-26.5, lz, Math.PI, 1);
+    addSecLamp(-9.5, lz, 0, 1);
+  }
+  for (let z = 148; z <= 198; z += 26) {
     addSecLamp(156.5, z, Math.PI, 1);
     addSecLamp(173.5, z, 0, 1);
+    addSecLamp(193.5, z, Math.PI, 1);
+    addSecLamp(210.5, z, 0, 1);
   }
   for (let z = 242; z <= 288; z += 24) {
+    addSecLamp(-188.5, z, Math.PI, 1);
+    addSecLamp(-171.5, z, 0, 1);
     addSecLamp(-98.5, z, Math.PI, 1);
     addSecLamp(-81.5, z, 0, 1);
     addSecLamp(156.5, z, Math.PI, 1);
     addSecLamp(173.5, z, 0, 1);
+    addSecLamp(193.5, z, Math.PI, 1);
+    addSecLamp(210.5, z, 0, 1);
   }
   addSecLamp(241.5, 82, Math.PI, 1);
   addSecLamp(258.5, 82, 0, 1);
@@ -3933,6 +4053,7 @@ export function buildWorld(
   scene.fog = new THREE.FogExp2(0x9ec5e8, 0.0022);
 
   const obstacles: WorldObstacle[] = [];
+  const benches: BenchSpot[] = [];
 
   // 1. Terrain, 4-lane Road, Shoulders & Sidewalks
   worldGroup.add(buildTerrain(road, textures));
@@ -4172,7 +4293,7 @@ export function buildWorld(
     }
 
     // 6b. Special Drive-In Landmarks: House+Garage, Courtyard, Street Parking, Underground Parking, Dead-End, Shopping Mall
-    buildHouseAndGarage(worldGroup as unknown as THREE.Scene, road, obstacles);
+    buildHouseAndGarage(worldGroup as unknown as THREE.Scene, road, obstacles, benches);
     buildCourtyardDriveIn(worldGroup, road, textures, obstacles);
     buildStreetParkingPocket(worldGroup as unknown as THREE.Scene, road, obstacles);
     buildUndergroundParkingAndBuilding(worldGroup, road, textures, obstacles);
@@ -4251,7 +4372,7 @@ export function buildWorld(
       });
     }
   }
-  buildParallelStreetAndRoundabout(worldGroup, road, textures, obstacles, lampPositions);
+  buildParallelStreetAndRoundabout(worldGroup, road, textures, obstacles, lampPositions, benches);
   if (lampPositions.length > 0) {
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.11, 5.8, 8);
     const poleInst = new THREE.InstancedMesh(poleGeo, lampPoleMat, lampPositions.length);
@@ -4540,6 +4661,7 @@ export function buildWorld(
   return {
     trafficLightVisuals,
     obstacles,
+    benches,
     pedestrians,
     prisonCellPos: prisonInfo.spawnPos,
     prisonBedPos: prisonInfo.bedPos,

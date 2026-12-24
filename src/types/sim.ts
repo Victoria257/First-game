@@ -119,7 +119,8 @@ export type WheelCommand =
   | 'gearDown'
   | 'resetCar'
   | 'toggleExitCar'
-  | 'cycleJailPose';
+  | 'cycleJailPose'
+  | 'toggleTaxiAction';
 
 export interface WheelCalibrationConfig {
   enabled: boolean;
@@ -276,6 +277,8 @@ export interface DrivingTelemetry {
   carHeading: number;
   isOnFoot: boolean;
   canEnterCar: boolean;
+  isSittingOnBench: boolean;
+  nearBenchLabel: string | null;
   inUndergroundParking: boolean;
   isJailed: boolean;
   jailRemainingSec: number;

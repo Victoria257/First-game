@@ -187,6 +187,8 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   carHeading: 0,
   isOnFoot: false,
   canEnterCar: false,
+  isSittingOnBench: false,
+  nearBenchLabel: null,
   inUndergroundParking: false,
   isJailed: false,
   jailRemainingSec: 0,
@@ -973,6 +975,7 @@ export default function App() {
           onOrbitPreset={(preset) => engineRef.current?.setOrbitViewPreset(preset)}
           onZoomOrbit={(delta) => engineRef.current?.zoomOrbit(delta)}
           onToggleExitCar={() => engineRef.current?.toggleExitCar()}
+          onToggleSitOnBench={() => engineRef.current?.toggleSitOnBench()}
           onToggleDoors={() => engineRef.current?.toggleDoors()}
           onToggleTaxiMode={() => handleToggleTaxiMode(!telemetry.taxiMode)}
           onAcceptTaxiOrder={() => engineRef.current?.acceptTaxiOrder()}

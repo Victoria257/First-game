@@ -39,7 +39,7 @@ import {
 } from './vehicleModels';
 import { loadCustomGlbVehicle } from './glbCarLoader';
 import { getVehiclePhysicsSpec, type VehiclePhysicsSpec } from './vehicleSpec';
-import { buildWorld, PRISON_CELL_CENTER, type WorldEnvironment } from './worldBuilder';
+import { buildWorld, PRISON_CELL_CENTER, type BenchSpot, type WorldEnvironment } from './worldBuilder';
 import {
   animateHumanWalk,
   createHumanMesh,
@@ -214,6 +214,8 @@ export class DrivingEngine {
   private jailReason = '';
   private jailPose: JailPose = 'standing';
   private impoundActive = false;
+  private isSittingOnBench = false;
+  private activeBenchSpot: BenchSpot | null = null;
 
   // Taxi Driver Career mode state
   private taxiMode = false;
@@ -1342,8 +1344,8 @@ export class DrivingEngine {
       this.emitNotice('Ви сіли на тюремне ліжко', 'info');
     } else if (pose === 'lying') {
       this.charX = bed.x;
-      this.charY = bed.y + 0.14;
-      this.charZ = bed.z - 0.56;
+      this.charY = bed.y + 0.13;
+      this.charZ = bed.z - 0.84;
       this.charHeading = 0;
       this.emitNotice('Ви лягли на ліжко в камері', 'info');
     } else {
@@ -1358,11 +1360,72 @@ export class DrivingEngine {
     this.publishTelemetry(this.input.poll(0));
   }
 
+  private findNearestBench(maxDist = 2.6): BenchSpot | null {
+    if (this.road.trackId !== 'city_highway' || !this.isOnFoot || this.isJailed) return null;
+    let best: BenchSpot | null = null;
+    let bestD = maxDist;
+    for (const b of this.world.benches) {
+      const d = Math.hypot(this.charX - b.x, this.charZ - b.z);
+      if (d < bestD) {
+        bestD = d;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  public toggleSitOnBench(): void {
+    if (this.isJailed || !this.isOnFoot) return;
+    if (this.isSittingOnBench) {
+      const b = this.activeBenchSpot;
+      this.isSittingOnBench = false;
+      this.activeBenchSpot = null;
+      setHumanPose(this.playerHumanRig, 'standing');
+      if (b) {
+        const fwdX = Math.sin(b.rotY);
+        const fwdZ = Math.cos(b.rotY);
+        this.charX = b.x + fwdX * 0.78;
+        this.charY = b.yBase;
+        this.charZ = b.z + fwdZ * 0.78;
+      }
+      this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+      this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+      this.emitNotice('Ви встали з лавки', 'info');
+      this.publishTelemetry(this.input.poll(0));
+      return;
+    }
+
+    const bench = this.findNearestBench(2.6);
+    if (!bench) {
+      this.emitNotice('Підійдіть ближче до лавки в парку або біля будинку, щоб сісти (B)', 'warning');
+      return;
+    }
+
+    const fwdX = Math.sin(bench.rotY);
+    const fwdZ = Math.cos(bench.rotY);
+    this.isSittingOnBench = true;
+    this.activeBenchSpot = bench;
+    this.charX = bench.x + fwdX * 0.08;
+    this.charY = bench.yBase + 0.13;
+    this.charZ = bench.z + fwdZ * 0.08;
+    this.charHeading = bench.rotY + Math.PI;
+    setHumanPose(this.playerHumanRig, 'sitting');
+    this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+    this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+    this.emitNotice(`Ви сіли: ${bench.label} (W або B — встати)`, 'good');
+    this.publishTelemetry(this.input.poll(0));
+  }
+
   public cycleJailPose(): void {
-    if (!this.isJailed) return;
-    const next: JailPose =
-      this.jailPose === 'standing' ? 'sitting' : this.jailPose === 'sitting' ? 'lying' : 'standing';
-    this.setJailPose(next);
+    if (this.isJailed) {
+      const next: JailPose =
+        this.jailPose === 'standing' ? 'sitting' : this.jailPose === 'sitting' ? 'lying' : 'standing';
+      this.setJailPose(next);
+      return;
+    }
+    if (this.isOnFoot) {
+      this.toggleSitOnBench();
+    }
   }
 
   public toggleExitCar(): void {
@@ -1380,6 +1443,8 @@ export class DrivingEngine {
       }
       this.carSpeed = 0;
       this.isOnFoot = true;
+      this.isSittingOnBench = false;
+      this.activeBenchSpot = null;
       setHumanPose(this.playerHumanRig, 'standing');
       const rightX = Math.cos(this.carHeading);
       const rightZ = -Math.sin(this.carHeading);
@@ -1392,7 +1457,7 @@ export class DrivingEngine {
       this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
       this.playerHumanRig.root.visible = true;
       animateHumanWalk(this.playerHumanRig, 0, 0);
-      this.emitNotice('Ви вийшли з авто (W/A/S/D — ходити, V — сісти в авто)', 'info');
+      this.emitNotice('Ви вийшли з авто (W/A/S/D — ходити, B — лавка, V — сісти в авто)', 'info');
       this.snapCameraImmediate();
     } else {
       const dist = Math.hypot(this.charX - this.carX, this.charZ - this.carZ);
@@ -1401,6 +1466,9 @@ export class DrivingEngine {
         return;
       }
       this.isOnFoot = false;
+      this.isSittingOnBench = false;
+      this.activeBenchSpot = null;
+      setHumanPose(this.playerHumanRig, 'standing');
       this.playerHumanRig.root.visible = false;
       if (this.impoundActive) {
         this.impoundActive = false;
@@ -1430,6 +1498,8 @@ export class DrivingEngine {
     this.jailReason = reason;
     this.jailPose = 'standing';
     this.impoundActive = false;
+    this.isSittingOnBench = false;
+    this.activeBenchSpot = null;
     this.isOnFoot = true;
     setHumanPose(this.playerHumanRig, 'standing');
 
@@ -1513,6 +1583,8 @@ export class DrivingEngine {
     this.jailReason = '';
     this.jailPose = 'standing';
     this.impoundActive = false;
+    this.isSittingOnBench = false;
+    this.activeBenchSpot = null;
     this.isOnFoot = false;
     if (this.playerHumanRig) {
       setHumanPose(this.playerHumanRig, 'standing');
@@ -2703,11 +2775,11 @@ export class DrivingEngine {
         this.carSpeed *= 0.55;
       }
 
-      // Soft outer world boundary around the entire map
-      const worldXMin = -315;
-      const worldXMax = 390;
-      const worldZMin = -110;
-      const worldZMax = 462;
+      // Soft outer world boundary around the entire map (well outside the full highway loop & airport)
+      const worldXMin = -580;
+      const worldXMax = 580;
+      const worldZMin = -450;
+      const worldZMax = 515;
       let hitWorldEdge = false;
       if (this.carX < worldXMin) {
         this.carX = worldXMin;
@@ -3859,6 +3931,16 @@ export class DrivingEngine {
         return;
       }
     }
+    if (!this.isJailed && this.isSittingOnBench) {
+      if (Math.abs(moveAxis) > 0.15) {
+        this.toggleSitOnBench();
+      } else {
+        setHumanPose(this.playerHumanRig, 'sitting');
+        this.playerHumanRig.root.position.set(this.charX, this.charY, this.charZ);
+        this.playerHumanRig.root.rotation.y = this.charHeading + Math.PI;
+        return;
+      }
+    }
 
     this.charHeading -= steerInput * 2.55 * dt;
     const walkSpeed = this.isJailed ? 2.5 : 4.2;
@@ -3996,10 +4078,19 @@ export class DrivingEngine {
     if (this.isOnFoot) {
       const fwdX = -Math.sin(this.charHeading);
       const fwdZ = -Math.cos(this.charHeading);
+      const rightX = Math.cos(this.charHeading);
+      const rightZ = -Math.sin(this.charHeading);
       const ugChar = this.road.getUndergroundSurfaceAt(this.charX, this.charZ);
       if (this.cameraMode === 'topdown') {
         _camPosTarget.set(this.charX, this.charY + 20, this.charZ - 2.5);
         _camLookTarget.set(this.charX, this.charY + 0.8, this.charZ);
+      } else if (this.isSittingOnBench) {
+        _camPosTarget.set(
+          this.charX + fwdX * 2.4 + rightX * 1.35,
+          this.charY + 1.48,
+          this.charZ + fwdZ * 2.4 + rightZ * 1.35,
+        );
+        _camLookTarget.set(this.charX, this.charY + 0.68, this.charZ);
       } else {
         const rawCamY = this.charY + 1.95;
         const clampedCamY =
@@ -4359,6 +4450,8 @@ export class DrivingEngine {
       carHeading: this.carHeading,
       isOnFoot: this.isOnFoot,
       canEnterCar,
+      isSittingOnBench: this.isSittingOnBench,
+      nearBenchLabel: this.isSittingOnBench ? null : (this.findNearestBench(2.6)?.label ?? null),
       inUndergroundParking,
       isJailed: this.isJailed,
       jailRemainingSec: Math.ceil(this.jailRemainingSec),

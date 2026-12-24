@@ -249,6 +249,7 @@ export function setHumanTaxiUniform(rig: HumanRig, enabled: boolean): void {
 
 export function setHumanPose(rig: HumanRig, pose: HumanPose): void {
   rig.pose = pose;
+  rig.root.rotation.order = 'YXZ';
   if (pose === 'standing') {
     rig.root.rotation.x = 0;
     rig.torsoGroup.position.set(0, 0.88, 0);
@@ -274,7 +275,8 @@ export function setHumanPose(rig: HumanRig, pose: HumanPose): void {
     rig.leftArmPivot.rotation.set(-0.34, 0, 0.12);
     rig.rightArmPivot.rotation.set(-0.34, 0, -0.12);
   } else {
-    // Lying flat on back (eyes face +Y when root.rotation.x = -Math.PI * 0.5)
+    // Lying flat on back: with rotation.order = 'YXZ', root.rotation.y = Math.PI, and root.rotation.x = -Math.PI/2,
+    // eyes (+Z local) point +Y (up toward ceiling) and head (+Y local) points +Z (onto the pillow)
     rig.torsoGroup.position.set(0, 0.88, 0);
     rig.torsoGroup.rotation.set(0, 0, 0);
     rig.leftLegPivot.position.set(-0.115, 0.84, 0);

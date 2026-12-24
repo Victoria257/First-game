@@ -32,7 +32,8 @@ export const WHEEL_COMMAND_OPTIONS: { value: WheelCommand; label: string }[] = [
   { value: 'gearDown', label: 'Задній хід (R)' },
   { value: 'resetCar', label: 'Повернути авто на старт' },
   { value: 'toggleExitCar', label: 'Вийти з авто / Сісти в авто (V)' },
-  { value: 'cycleJailPose', label: 'Сісти / Лягти в камері (B)' },
+  { value: 'cycleJailPose', label: 'Сісти на лавку / ліжко (B)' },
+  { value: 'toggleTaxiAction', label: 'Таксі: Посадити / висадити пасажира (P)' },
 ];
 
 export const DEFAULT_BUTTON_BINDINGS: Record<number, WheelCommand> = {
@@ -1703,6 +1704,9 @@ export class InputManager {
         break;
       case 'cycleJailPose':
         this.pendingEvents.cycleJailPose = true;
+        break;
+      case 'toggleTaxiAction':
+        this.pendingEvents.toggleTaxiAction = true;
         break;
       case 'horn':
       case 'handbrake':
