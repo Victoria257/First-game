@@ -174,6 +174,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
   const [finesExpanded, setFinesExpanded] = useState(true);
+  const [taxiMenuCollapsed, setTaxiMenuCollapsed] = useState(false);
   const [impactFlash, setImpactFlash] = useState(false);
   const [finishCardDismissed, setFinishCardDismissed] = useState(false);
   const [mapRotateWithHeading, setMapRotateWithHeading] = useState(true);
@@ -773,8 +774,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
 
       {/* Top Row: Left Cluster + Center Notice + Right GPS Map & Fines */}
       <div className="flex items-start justify-between gap-4">
-        {/* Top-Left Automotive Speed, Distance & Rule Cluster */}
-        <div className="pointer-events-auto rounded-2xl border border-white/10 bg-zinc-950/90 px-4 py-3 shadow-xl">
+        {/* Left Column: Speed/Distance Cluster + Collapsible Taxi Dispatch Panel */}
+        <div className="flex flex-col items-start gap-2.5 max-w-[336px]">
+          <div className="pointer-events-auto w-full rounded-2xl border border-white/10 bg-zinc-950/90 px-4 py-3 shadow-xl">
           <div className="flex items-center gap-4">
             {telemetry.unlimitedSpeed ? (
               <div
@@ -994,6 +996,166 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           )}
         </div>
 
+        {/* Left-Side Collapsible Taxi Dispatch & Active Ride Menu */}
+        {telemetry.taxiMode && !telemetry.isJailed && (
+          <div className="pointer-events-auto w-full rounded-2xl border border-yellow-400/45 bg-zinc-950/94 p-3 shadow-2xl">
+            <div
+              className={`flex items-center justify-between gap-2 ${
+                taxiMenuCollapsed ? '' : 'border-b border-white/10 pb-2'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="rounded-md bg-yellow-400 px-2 py-0.5 font-display text-[11px] font-black text-zinc-950">
+                  ТАКСІ
+                </span>
+                <span className="truncate text-xs font-semibold text-zinc-100">
+                  {taxiMenuCollapsed
+                    ? telemetry.taxiOrderPhase === 'offered'
+                      ? 'Нове замовлення!'
+                      : telemetry.taxiOrderPhase === 'to_pickup' || telemetry.taxiOrderPhase === 'to_dropoff'
+                        ? `${telemetry.taxiDistMeters} м`
+                        : 'Очікування'
+                    : 'Замовлення'}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 font-mono-num text-xs">
+                <span className="font-bold text-emerald-400">{telemetry.taxiEarningsUah} ₴</span>
+                <button
+                  type="button"
+                  onClick={() => setTaxiMenuCollapsed((v) => !v)}
+                  title={taxiMenuCollapsed ? 'Розгорнути меню таксі' : 'Згорнути меню таксі'}
+                  className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-white/10 bg-zinc-900 text-zinc-300 hover:bg-zinc-800 hover:text-white transition-colors cursor-pointer"
+                >
+                  {taxiMenuCollapsed ? (
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  ) : (
+                    <ChevronUp className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {!taxiMenuCollapsed && (
+              <>
+                {telemetry.taxiOrderPhase === 'offered' && telemetry.taxiOrder ? (
+                  <div className="mt-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-yellow-300">
+                        {telemetry.taxiOrder.pickupLabel} → {telemetry.taxiOrder.dropoffLabel}
+                      </div>
+                      <span className="shrink-0 font-mono-num text-sm font-black text-emerald-400">
+                        +{telemetry.taxiOrder.fareUah} ₴
+                      </span>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-zinc-400">
+                      Дистанція ~{telemetry.taxiOrder.distanceKm.toFixed(2)} км · Y / N
+                    </div>
+                    <div className="mt-2 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onAcceptTaxiOrder?.()}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-400 px-2.5 py-1.5 text-xs font-bold text-zinc-950 hover:bg-emerald-300 transition-colors cursor-pointer"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Прийняти (Y)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeclineTaxiOrder?.()}
+                        className="inline-flex items-center justify-center gap-1 rounded-xl border border-white/15 bg-zinc-900 px-2.5 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>Ні (N)</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : telemetry.taxiOrderPhase === 'to_pickup' && telemetry.taxiOrder ? (
+                  <div className="mt-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Navigation className="h-4 w-4 shrink-0 text-amber-400" />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-amber-300">
+                            Забрати: {telemetry.taxiOrder.pickupLabel}
+                          </div>
+                          <div className="text-[11px] text-zinc-400">
+                            {telemetry.taxiActionReady === 'pickup'
+                              ? 'На місці — натисніть посадку!'
+                              : `На «П» → ${telemetry.taxiOrder.dropoffLabel}`}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono-num text-sm font-bold text-white">
+                        {telemetry.taxiDistMeters} м
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onTriggerTaxiAction?.()}
+                      disabled={telemetry.taxiActionReady !== 'pickup'}
+                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold transition-colors ${
+                        telemetry.taxiActionReady === 'pickup'
+                          ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300 cursor-pointer shadow-lg'
+                          : 'border border-white/10 bg-zinc-900/70 text-zinc-500 cursor-not-allowed'
+                      }`}
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      <span>
+                        {telemetry.taxiActionReady === 'pickup'
+                          ? 'Посадити пасажира (P)'
+                          : 'Під’їдьте до «П» та зупиніться'}
+                      </span>
+                    </button>
+                  </div>
+                ) : telemetry.taxiOrderPhase === 'to_dropoff' && telemetry.taxiOrder ? (
+                  <div className="mt-2 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Navigation className="h-4 w-4 shrink-0 text-emerald-400" />
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-bold text-emerald-300">
+                            Доставити: {telemetry.taxiOrder.dropoffLabel}
+                          </div>
+                          <div className="text-[11px] text-zinc-400">
+                            {telemetry.taxiActionReady === 'dropoff'
+                              ? `На місці — висадіть (+${telemetry.taxiOrder.fareUah} ₴)`
+                              : `Парковка «Ф» · +${telemetry.taxiOrder.fareUah} ₴`}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 font-mono-num text-sm font-bold text-white">
+                        {telemetry.taxiDistMeters} м
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onTriggerTaxiAction?.()}
+                      disabled={telemetry.taxiActionReady !== 'dropoff'}
+                      className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-xs font-bold transition-colors ${
+                        telemetry.taxiActionReady === 'dropoff'
+                          ? 'bg-emerald-400 text-zinc-950 hover:bg-emerald-300 cursor-pointer shadow-lg'
+                          : 'border border-white/10 bg-zinc-900/70 text-zinc-500 cursor-not-allowed'
+                      }`}
+                    >
+                      <Flag className="h-3.5 w-3.5" />
+                      <span>
+                        {telemetry.taxiActionReady === 'dropoff'
+                          ? `Висадити пасажира (P) · +${telemetry.taxiOrder.fareUah} ₴`
+                          : 'Під’їдьте до «Ф» та зупиніться'}
+                      </span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mt-2 text-[11px] text-zinc-400">
+                    Пасажири на мітках «П». Очікування замовлення...
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
+        </div>
+
         {/* Top-Center Calm Instructor Notification + Prison Countdown + Race Cards */}
         <div
           className={`flex flex-1 flex-col items-center gap-3 ${
@@ -1169,141 +1331,6 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                   <div className="text-[10px] text-zinc-400">до авто</div>
                 </div>
               </div>
-            </div>
-          )}
-
-          {/* Taxi Dispatch & Active Ride Card */}
-          {telemetry.taxiMode && !telemetry.isJailed && (
-            <div className="pointer-events-auto w-full max-w-md rounded-2xl border border-yellow-400/45 bg-zinc-950/94 p-3.5 shadow-2xl">
-              <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
-                <div className="flex items-center gap-2">
-                  <span className="rounded-md bg-yellow-400 px-2 py-0.5 font-display text-[11px] font-black text-zinc-950">
-                    ТАКСІ
-                  </span>
-                  <span className="text-xs font-semibold text-zinc-100">
-                    Диспетчер замовлень
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 font-mono-num text-xs">
-                  <span className="text-zinc-400">Поїздок: {telemetry.taxiTripsCompleted}</span>
-                  <span className="font-bold text-emerald-400">{telemetry.taxiEarningsUah} ₴</span>
-                </div>
-              </div>
-
-              {telemetry.taxiOrderPhase === 'offered' && telemetry.taxiOrder ? (
-                <div className="mt-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-bold text-yellow-300">
-                      Нове замовлення: {telemetry.taxiOrder.pickupLabel} →{' '}
-                      {telemetry.taxiOrder.dropoffLabel}
-                    </div>
-                    <span className="shrink-0 font-mono-num text-sm font-black text-emerald-400">
-                      +{telemetry.taxiOrder.fareUah} ₴
-                    </span>
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-zinc-400">
-                    Дистанція ~{telemetry.taxiOrder.distanceKm.toFixed(2)} км · Прийняти (Y) / Відхилити (N)
-                  </div>
-                  <div className="mt-2.5 flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onAcceptTaxiOrder?.()}
-                      className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-400 px-3 py-1.5 text-xs font-bold text-zinc-950 hover:bg-emerald-300 transition-colors cursor-pointer"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                      <span>Прийняти (Y)</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onDeclineTaxiOrder?.()}
-                      className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/15 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 transition-colors cursor-pointer"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                      <span>Відхилити (N)</span>
-                    </button>
-                  </div>
-                </div>
-              ) : telemetry.taxiOrderPhase === 'to_pickup' && telemetry.taxiOrder ? (
-                <div className="mt-2 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Navigation className="h-4 w-4 shrink-0 text-amber-400" />
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-bold text-amber-300">
-                          Забрати пасажира: {telemetry.taxiOrder.pickupLabel}
-                        </div>
-                        <div className="text-[11px] text-zinc-400">
-                          {telemetry.taxiActionReady === 'pickup'
-                            ? 'Ви на парковці — натисніть кнопку посадки!'
-                            : `Заїдьте на парковку «П» та зупиніться (потім → ${telemetry.taxiOrder.dropoffLabel})`}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono-num text-sm font-bold text-white">
-                      {telemetry.taxiDistMeters} м
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onTriggerTaxiAction?.()}
-                    disabled={telemetry.taxiActionReady !== 'pickup'}
-                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
-                      telemetry.taxiActionReady === 'pickup'
-                        ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300 cursor-pointer shadow-lg'
-                        : 'border border-white/10 bg-zinc-900/70 text-zinc-500 cursor-not-allowed'
-                    }`}
-                  >
-                    <Users className="h-3.5 w-3.5" />
-                    <span>
-                      {telemetry.taxiActionReady === 'pickup'
-                        ? 'Посадити пасажира (P)'
-                        : 'Посадити пасажира (P) — під’їдьте до «П» та зупиніться'}
-                    </span>
-                  </button>
-                </div>
-              ) : telemetry.taxiOrderPhase === 'to_dropoff' && telemetry.taxiOrder ? (
-                <div className="mt-2 space-y-2">
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <Navigation className="h-4 w-4 shrink-0 text-emerald-400" />
-                      <div className="min-w-0">
-                        <div className="truncate text-xs font-bold text-emerald-300">
-                          Пасажир у авто → {telemetry.taxiOrder.dropoffLabel}
-                        </div>
-                        <div className="text-[11px] text-zinc-400">
-                          {telemetry.taxiActionReady === 'dropoff'
-                            ? `Ви на парковці «Ф» — натисніть для висадки (+${telemetry.taxiOrder.fareUah} ₴)`
-                            : `Заїдьте на парковку «Ф» та зупиніться · Оплата +${telemetry.taxiOrder.fareUah} ₴`}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono-num text-sm font-bold text-white">
-                      {telemetry.taxiDistMeters} м
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onTriggerTaxiAction?.()}
-                    disabled={telemetry.taxiActionReady !== 'dropoff'}
-                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
-                      telemetry.taxiActionReady === 'dropoff'
-                        ? 'bg-emerald-400 text-zinc-950 hover:bg-emerald-300 cursor-pointer shadow-lg'
-                        : 'border border-white/10 bg-zinc-900/70 text-zinc-500 cursor-not-allowed'
-                    }`}
-                  >
-                    <Flag className="h-3.5 w-3.5" />
-                    <span>
-                      {telemetry.taxiActionReady === 'dropoff'
-                        ? `Висадити пасажира (P) · +${telemetry.taxiOrder.fareUah} ₴`
-                        : 'Висадити пасажира (P) — під’їдьте до «Ф» та зупиніться'}
-                    </span>
-                  </button>
-                </div>
-              ) : (
-                <div className="mt-2 text-xs text-zinc-400">
-                  Пасажири чекають на карті (жовті мітки «П»). Очікування замовлення...
-                </div>
-              )}
             </div>
           )}
 
