@@ -358,6 +358,20 @@ export class DrivingEngine {
       this.carCustomization = { ...opts.initialCarCustomization };
       this.currentSpec = getVehiclePhysicsSpec(this.carCustomization.model);
     }
+    try {
+      const savedWallet = localStorage.getItem('avto_trenazher_wallet_v1');
+      if (savedWallet) {
+        const parsed = JSON.parse(savedWallet) as { totalEarnedUah?: number; tripsCompleted?: number };
+        if (typeof parsed.totalEarnedUah === 'number' && Number.isFinite(parsed.totalEarnedUah)) {
+          this.taxiEarningsUah = Math.max(0, Math.round(parsed.totalEarnedUah));
+        }
+        if (typeof parsed.tripsCompleted === 'number' && Number.isFinite(parsed.tripsCompleted)) {
+          this.taxiTripsCompleted = Math.max(0, Math.round(parsed.tripsCompleted));
+        }
+      }
+    } catch {
+      // Ignore storage errors in restricted contexts
+    }
     this.onTelemetry = opts.onTelemetry;
     this.onNotice = opts.onNotice;
     this.onArchiveSession = opts.onArchiveSession;
@@ -1158,8 +1172,22 @@ export class DrivingEngine {
         const dropLoc =
           dropCandidates[(this.taxiOrderSeq * 2 + 1) % dropCandidates.length] ?? dropCandidates[0];
         const distM = Math.hypot(dropLoc.x - pickupSpot.x, dropLoc.z - pickupSpot.z);
-        const distanceKm = Number(Math.max(0.25, distM / 1000).toFixed(2));
-        const fareUah = Math.max(95, Math.round(80 + distM * 0.35));
+        const routePts = this.road.computeDrivingRoute(
+          pickupSpot.x,
+          pickupSpot.z,
+          dropLoc.x,
+          dropLoc.z,
+        );
+        let routeDistM = 0;
+        for (let i = 1; i < routePts.length; i++) {
+          routeDistM += Math.hypot(
+            routePts[i].x - routePts[i - 1].x,
+            routePts[i].z - routePts[i - 1].z,
+          );
+        }
+        const effectiveDistM = routeDistM > distM ? routeDistM : distM;
+        const distanceKm = Number(Math.max(0.25, effectiveDistM / 1000).toFixed(2));
+        const fareUah = Math.max(95, Math.round(80 + distM * 0.35)) * 3;
 
         this.taxiOrder = {
           id: this.taxiOrderSeq++,
@@ -1292,6 +1320,17 @@ export class DrivingEngine {
       const earned = this.taxiOrder.fareUah;
       this.taxiEarningsUah += earned;
       this.taxiTripsCompleted++;
+      try {
+        localStorage.setItem(
+          'avto_trenazher_wallet_v1',
+          JSON.stringify({
+            totalEarnedUah: this.taxiEarningsUah,
+            tripsCompleted: this.taxiTripsCompleted,
+          }),
+        );
+      } catch {
+        // Ignore storage errors
+      }
       this.score = Math.min(100, this.score + 4);
       if (this.taxiDropoffBeacon) {
         this.taxiDropoffBeacon.root.visible = false;
@@ -4525,6 +4564,7 @@ export class DrivingEngine {
         this.isOnFoot ? this.charZ : this.carZ,
         targetX,
         targetZ,
+        this.isOnFoot ? undefined : this.carHeading,
       );
     }
     return this.taxiRouteCache;

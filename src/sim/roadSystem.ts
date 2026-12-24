@@ -1597,6 +1597,7 @@ export class RoadNetwork {
     fromZ: number,
     toX: number,
     toZ: number,
+    fromHeading?: number,
   ): Array<{ x: number; z: number }> {
     if (this.samples.length === 0) return [];
     if (this.trackId !== 'city_highway') {
@@ -1606,76 +1607,215 @@ export class RoadNetwork {
       ];
     }
 
+    type EdgeLaneTag = 'fwd' | 'opp' | 'other';
+    interface GraphEdge {
+      u: number;
+      v: number;
+      bi: boolean;
+      laneTag: EdgeLaneTag;
+    }
+
     const nodes: Array<{ x: number; z: number }> = [];
     const adj: Array<Array<{ to: number; w: number }>> = [];
-    const addNode = (x: number, z: number): number => {
+    const edgeList: GraphEdge[] = [];
+
+    const addNode = (x: number, z: number, mergeRadius = 0.85): number => {
       for (let i = 0; i < nodes.length; i++) {
-        if (Math.hypot(nodes[i].x - x, nodes[i].z - z) < 0.9) return i;
+        if (Math.hypot(nodes[i].x - x, nodes[i].z - z) < mergeRadius) return i;
       }
       nodes.push({ x, z });
       adj.push([]);
       return nodes.length - 1;
     };
-    const addDirEdge = (u: number, v: number, mult = 1.0) => {
+
+    const addDirEdge = (
+      u: number,
+      v: number,
+      mult = 1.0,
+      extraCost = 0,
+      laneTag: EdgeLaneTag = 'other',
+      trackForAttach = true,
+    ) => {
       if (u === v) return;
-      const dist = Math.hypot(nodes[v].x - nodes[u].x, nodes[v].z - nodes[u].z) * mult;
+      const dist = Math.hypot(nodes[v].x - nodes[u].x, nodes[v].z - nodes[u].z) * mult + extraCost;
       adj[u].push({ to: v, w: dist });
-    };
-    const addBiEdge = (u: number, v: number, mult = 1.0) => {
-      addDirEdge(u, v, mult);
-      addDirEdge(v, u, mult);
+      if (trackForAttach) {
+        edgeList.push({ u, v, bi: false, laneTag });
+      }
     };
 
-    // 1. Main Road Loop nodes (every 8 samples + exact intersection/access S positions)
-    const mainEntries: Array<{ s: number; idx: number }> = [];
+    const addBiEdge = (
+      u: number,
+      v: number,
+      mult = 1.0,
+      extraCost = 0,
+      laneTag: EdgeLaneTag = 'other',
+      trackForAttach = true,
+    ) => {
+      if (u === v) return;
+      const dist = Math.hypot(nodes[v].x - nodes[u].x, nodes[v].z - nodes[u].z) * mult + extraCost;
+      adj[u].push({ to: v, w: dist });
+      adj[v].push({ to: u, w: dist });
+      if (trackForAttach) {
+        edgeList.push({ u, v, bi: true, laneTag });
+      }
+    };
+
+    // 1. Main Road Loop as two separate one-way carriageways (Right-hand traffic, Double Solid separation)
+    const CARRIAGEWAY_D = 3.6;
+    const rawSList: number[] = [];
     for (let i = 0; i < this.samples.length; i += 8) {
-      const smp = this.samples[i];
-      mainEntries.push({ s: smp.s, idx: addNode(smp.pos.x, smp.pos.z) });
+      rawSList.push(this.samples[i].s);
     }
+
+    const inter1S = this.trafficLights[0]?.s ?? this.findNearestS(-90, 220);
+    const inter2S = this.trafficLights[1]?.s ?? this.findNearestS(165, 220);
     const specialMainS = [
       this.westBoulevardS,
+      inter1S,
+      inter2S,
       this.eastSouthStreetS,
       this.parallelMergeS,
       this.trainStationS,
-      ...this.trafficLights.map((t) => t.s),
       ...this.parkingZones.map((p) => p.centerS),
-      ...this.sideCorridors.filter((c) => c.kind === 'courtyard').map((c) => c.centerS),
+      ...this.sideCorridors.filter((c) => c.kind === 'courtyard' || c.kind === 'deadend').map((c) => c.centerS),
+      ...(this.undergroundParking ? [this.undergroundParking.centerS] : []),
     ];
     for (const spS of specialMainS) {
-      if (spS < 0) continue;
-      const wS = this.wrapS(spS);
-      const smp = this.getSampleAtS(wS);
-      mainEntries.push({ s: wS, idx: addNode(smp.pos.x, smp.pos.z) });
-    }
-    // City street intersections explicitly aligned so secondary grid attaches cleanly into mainEntries
-    const nMainW = addNode(-180, 220);
-    const nMainI1 = addNode(-90, 220);
-    const nMainI2 = addNode(165, 220);
-    const nMainEastSouth = addNode(202, 220);
-    const nMainCourtyard = addNode(-152, 220);
-    const nMainStreetP = addNode(-25, 220);
-    const nMainMall = addNode(260, 220);
-    const explicitMainNodes: Array<[number, number, number]> = [
-      [-180, 220, nMainW],
-      [-90, 220, nMainI1],
-      [165, 220, nMainI2],
-      [202, 220, nMainEastSouth],
-      [-152, 220, nMainCourtyard],
-      [-25, 220, nMainStreetP],
-      [260, 220, nMainMall],
-    ];
-    for (const [ex, ez, idx] of explicitMainNodes) {
-      mainEntries.push({ s: this.worldToTrackSD(ex, ez).s, idx });
+      if (spS >= 0) rawSList.push(this.wrapS(spS));
     }
 
-    mainEntries.sort((a, b) => a.s - b.s);
+    rawSList.sort((a, b) => a - b);
+    const uniqueS: number[] = [];
+    for (const sVal of rawSList) {
+      if (uniqueS.length === 0 || Math.abs(this.signedDeltaS(uniqueS[uniqueS.length - 1], sVal)) > 1.8) {
+        uniqueS.push(sVal);
+      }
+    }
+
+    const mainEntries: Array<{ s: number; sample: RoadSample; fwdIdx: number; oppIdx: number }> = [];
+    for (const sVal of uniqueS) {
+      const smp = this.getSampleAtS(sVal);
+      const fwdPos = smp.pos.clone().addScaledVector(smp.right, CARRIAGEWAY_D);
+      const oppPos = smp.pos.clone().addScaledVector(smp.right, -CARRIAGEWAY_D);
+      const fwdIdx = addNode(fwdPos.x, fwdPos.z, 0.5);
+      const oppIdx = addNode(oppPos.x, oppPos.z, 0.5);
+      mainEntries.push({ s: sVal, sample: smp, fwdIdx, oppIdx });
+    }
+
     for (let i = 0; i < mainEntries.length; i++) {
       const a = mainEntries[i];
       const b = mainEntries[(i + 1) % mainEntries.length];
-      addBiEdge(a.idx, b.idx);
+      addDirEdge(a.fwdIdx, b.fwdIdx, 1.0, 0, 'fwd'); // Strictly +tangent
+      addDirEdge(b.oppIdx, a.oppIdx, 1.0, 0, 'opp'); // Strictly -tangent
     }
 
-    // 2. Secondary grid junction nodes & segments
+    const findNearestEntry = (targetS: number) => {
+      let best = mainEntries[0];
+      let bestD = Infinity;
+      for (const e of mainEntries) {
+        const d = Math.abs(this.signedDeltaS(e.s, targetS));
+        if (d < bestD) {
+          bestD = d;
+          best = e;
+        }
+      }
+      return best;
+    };
+
+    const findSpanEntries = (targetS: number, offsetMeters = 9.0) => {
+      return {
+        before: findNearestEntry(this.wrapS(targetS - offsetMeters)),
+        at: findNearestEntry(targetS),
+        after: findNearestEntry(this.wrapS(targetS + offsetMeters)),
+      };
+    };
+
+    // 2. Legal Cross-Centerline Junctions (ONLY where Double Solid is broken / exempt)
+    const jWestBlvd = addNode(-180, 220);
+    const jInter1 = addNode(-90, 220);
+    const jInter2 = addNode(165, 220);
+    const jEastSouth = addNode(202, 220);
+
+    const connectMainFourWay = (targetS: number, hubIdx: number) => {
+      const entry = findNearestEntry(targetS);
+      // Small +9m turn/U-turn transition penalty at hub keeps straight driving clean on carriageway
+      addBiEdge(entry.fwdIdx, hubIdx, 1.0, 9.0, 'other', false);
+      addBiEdge(entry.oppIdx, hubIdx, 1.0, 9.0, 'other', false);
+    };
+
+    connectMainFourWay(this.westBoulevardS, jWestBlvd);
+    connectMainFourWay(inter1S, jInter1);
+    connectMainFourWay(inter2S, jInter2);
+    if (this.eastSouthStreetS >= 0) {
+      connectMainFourWay(this.eastSouthStreetS, jEastSouth);
+    }
+
+    // Parallel East Merge junction (broken centerline at parallelMergeS)
+    const mergeSample = this.getSampleAtS(this.parallelMergeS);
+    const jParallelMerge = addNode(mergeSample.pos.x, mergeSample.pos.z);
+    const mergeEntry = findNearestEntry(this.parallelMergeS);
+    addBiEdge(mergeEntry.fwdIdx, jParallelMerge, 1.0, 8.0, 'other', false);
+    addBiEdge(mergeEntry.oppIdx, jParallelMerge, 1.0, 8.0, 'other', false);
+
+    // 3. Double-Solid Right-Side Drive-Ins on Main Road (Enter & Exit ONLY via Eastbound 'fwd'!)
+    const attachRightSideBay = (bayS: number, bayX: number, bayZ: number, extraNodes: Array<{ x: number; z: number }> = []) => {
+      const span = findSpanEntries(bayS, 9.5);
+      const smp = this.getSampleAtS(bayS);
+      const throatPos = smp.pos.clone().addScaledVector(smp.right, 5.4);
+      const throatIdx = addNode(throatPos.x, throatPos.z, 0.5);
+      addDirEdge(span.before.fwdIdx, throatIdx, 1.0, 0, 'fwd'); // Right turn IN from fwd
+      addDirEdge(span.at.fwdIdx, throatIdx, 1.0, 0, 'fwd', false); // Direct entry when alongside bay
+      addDirEdge(throatIdx, span.after.fwdIdx, 1.0, 0, 'fwd');  // Right turn OUT onto fwd
+      let prevIdx = throatIdx;
+      for (const pt of extraNodes) {
+        const nextIdx = addNode(pt.x, pt.z, 0.5);
+        addBiEdge(prevIdx, nextIdx);
+        prevIdx = nextIdx;
+      }
+      const destIdx = addNode(bayX, bayZ, 0.5);
+      addBiEdge(prevIdx, destIdx);
+    };
+
+    const courtyardLoc = this.taxiLocations.find((l) => l.id === 'courtyard');
+    const courtyardZone = this.sideCorridors.find((c) => c.id === 'courtyard');
+    if (courtyardLoc && courtyardZone) {
+      attachRightSideBay(courtyardZone.centerS, courtyardLoc.x, courtyardLoc.z);
+    }
+
+    const streetParkLoc = this.taxiLocations.find((l) => l.id === 'street_park');
+    const streetParkZone = this.parkingZones.find((p) => p.id === 'street_parking');
+    if (streetParkLoc && streetParkZone) {
+      attachRightSideBay(streetParkZone.centerS, streetParkLoc.x, streetParkLoc.z);
+    }
+
+    const mallLoc = this.taxiLocations.find((l) => l.id === 'mall');
+    const mallZone = this.parkingZones.find((p) => p.id === 'mall_parking');
+    if (mallLoc && mallZone) {
+      attachRightSideBay(mallZone.centerS, mallLoc.x, mallLoc.z, [{ x: 260, z: 243.5 }]);
+    }
+
+    const houseZone = this.parkingZones.find((p) => p.id === 'house_garage');
+    if (houseZone) {
+      const hs = this.getSampleAtS(houseZone.centerS);
+      const hp = hs.pos.clone().addScaledVector(hs.right, 20.0);
+      attachRightSideBay(houseZone.centerS, hp.x, hp.z);
+    }
+
+    // Train Station on West Highway (broken centerline at trainStationS -> fwd access + legal opp turn)
+    const stationLoc = this.taxiLocations.find((l) => l.id === 'station');
+    if (stationLoc && this.trainStationS >= 0) {
+      const stSpan = findSpanEntries(this.trainStationS, 10.0);
+      const stSmp = this.getSampleAtS(this.trainStationS);
+      const stThroatPos = stSmp.pos.clone().addScaledVector(stSmp.right, 6.2);
+      const stThroatIdx = addNode(stThroatPos.x, stThroatPos.z, 0.5);
+      addDirEdge(stSpan.before.fwdIdx, stThroatIdx, 1.0, 0, 'fwd');
+      addDirEdge(stThroatIdx, stSpan.after.fwdIdx, 1.0, 0, 'fwd');
+      addBiEdge(stSpan.at.oppIdx, stThroatIdx, 1.0, 8.0, 'other', false);
+      addBiEdge(stThroatIdx, addNode(stationLoc.x, stationLoc.z, 0.5));
+    }
+
+    // 4. Secondary City Street Grid
     const nFarWestMid = addNode(-260, 120);
     const nFarWestTop = addNode(-260, 45);
     const nWestMid = addNode(-180, 120);
@@ -1704,7 +1844,7 @@ export class RoadNetwork {
     const nEastTop = addNode(250, 45);
     const nEastMid = addNode(250, 120);
 
-    // Roundabout ring (counter-clockwise in XZ: South (+Z) -> East (+X) -> North (-Z) -> West (-X))
+    // 5. Roundabout Ring: STRICTLY ONE-WAY COUNTER-CLOCKWISE (South -> East -> North -> West -> South)
     const rbSouthJoin = addNode(165, 141.5);
     const rbNorthJoin = addNode(165, 98.5);
     const rbWestJoin = addNode(143.5, 120);
@@ -1717,12 +1857,12 @@ export class RoadNetwork {
       const ringIdxs: number[] = [];
       for (let k = 0; k < ringCount; k++) {
         const ang = (k / ringCount) * Math.PI * 2;
-        ringIdxs.push(addNode(rb.x + Math.cos(ang) * rRing, rb.z + Math.sin(ang) * rRing));
+        ringIdxs.push(addNode(rb.x + Math.cos(ang) * rRing, rb.z + Math.sin(ang) * rRing, 0.5));
       }
       for (let k = 0; k < ringCount; k++) {
-        // k decreases around East(0) -> North(12) -> West(8) -> South(4) = actual traffic flow!
+        // Decreasing k = Counter-Clockwise flow (South 4 -> East 0 -> North 12 -> West 8 -> South 4)
         const nextK = (k - 1 + ringCount) % ringCount;
-        addBiEdge(ringIdxs[k], ringIdxs[nextK]);
+        addDirEdge(ringIdxs[k], ringIdxs[nextK]);
       }
       addBiEdge(rbEastJoin, ringIdxs[0]);
       addBiEdge(rbSouthJoin, ringIdxs[4]);
@@ -1730,28 +1870,28 @@ export class RoadNetwork {
       addBiEdge(rbNorthJoin, ringIdxs[12]);
     }
 
-    // Attach all city streets
+    // Attach two-way city streets
     addBiEdge(nFarWestMid, nFarWestTop);
     addBiEdge(nFarWestMid, nWestMid);
     addBiEdge(nFarWestTop, nWestTop);
 
-    addBiEdge(nMainW, nWestSouth);
+    addBiEdge(jWestBlvd, nWestSouth);
     addBiEdge(nWestSouth, nC1South);
 
-    addBiEdge(nMainW, nWestMid);
+    addBiEdge(jWestBlvd, nWestMid);
     addBiEdge(nWestMid, nWestTop);
-    addBiEdge(nMainI1, nC1Mid);
+    addBiEdge(jInter1, nC1Mid);
     addBiEdge(nC1Mid, nC1Top);
     addBiEdge(nC1Top, nFerryEnd);
-    addBiEdge(nMainI1, nC1South);
+    addBiEdge(jInter1, nC1South);
     addBiEdge(nC1South, nAirportCorner);
     addBiEdge(nAirportCorner, nAirportEnd);
 
     addBiEdge(nCentralMid, nCentralTop);
 
-    addBiEdge(nMainI2, rbSouthJoin);
+    addBiEdge(jInter2, rbSouthJoin);
     addBiEdge(rbNorthJoin, nC2Top);
-    addBiEdge(nMainI2, nC2SouthArm);
+    addBiEdge(jInter2, nC2SouthArm);
 
     addBiEdge(nWestMid, nC1Mid);
     addBiEdge(nC1Mid, nCentralMid);
@@ -1765,9 +1905,12 @@ export class RoadNetwork {
     addBiEdge(nC2Top, nEastTop);
     addBiEdge(nEastTop, nEastMid);
 
-    // Park parking lot drive-through connecting Northern Avenue & Parallel Street
-    addBiEdge(nParkNorth, nParkBay);
-    addBiEdge(nParkBay, nParkSouth);
+    // Park Parking Lot: prevent transit shortcuts (ПДР п. 26.2) unless start or goal is inside the park lot
+    const isParkEndpoint =
+      Math.hypot(fromX - 88, fromZ - 84) < 36 || Math.hypot(toX - 88, toZ - 84) < 36;
+    const parkTransitMult = isParkEndpoint ? 1.0 : 8.0;
+    addBiEdge(nParkNorth, nParkBay, parkTransitMult);
+    addBiEdge(nParkBay, nParkSouth, parkTransitMult);
 
     // Southern Avenue
     addBiEdge(nC1South, nImpoundGate);
@@ -1776,30 +1919,28 @@ export class RoadNetwork {
     addBiEdge(nEastSouthBot, nSouthernEast);
 
     // East South Street (x = 202, z = 120 -> 220 -> 305)
-    addBiEdge(nEastSouthBot, nMainEastSouth);
-    addBiEdge(nMainEastSouth, nEastSouthTop);
+    addBiEdge(nEastSouthBot, jEastSouth);
+    addBiEdge(jEastSouth, nEastSouthTop);
     addBiEdge(rbEastJoin, nEastSouthTop);
 
-    // East merge curve from nEastSouthTop (202, 120) -> East Connector -> main highway merge
+    // East Connector (250, 120) & East Merge curve to jParallelMerge
+    addBiEdge(nEastSouthTop, nEastMid);
     const eastMergePoly = this.secondaryPolylines.find((p) => p.id === 'parallel_east_merge');
     if (eastMergePoly && eastMergePoly.points.length >= 2) {
-      let prevIdx = nEastSouthTop;
-      for (let i = 1; i < eastMergePoly.points.length; i += 4) {
+      let prevIdx = nEastMid;
+      for (let i = 1; i < eastMergePoly.points.length; i += 3) {
         const pt = eastMergePoly.points[i];
-        if (pt.x < 204 && Math.abs(pt.z - 120) < 4) continue;
+        if (pt.x < 252 && Math.abs(pt.z - 120) < 4) continue;
         const curIdx = addNode(pt.x, pt.z);
         addBiEdge(prevIdx, curIdx);
         prevIdx = curIdx;
       }
-      const lastPt = eastMergePoly.points[eastMergePoly.points.length - 1];
-      const mergeEndIdx = addNode(lastPt.x, lastPt.z);
-      addBiEdge(prevIdx, mergeEndIdx);
+      addBiEdge(prevIdx, jParallelMerge);
+    } else {
+      addBiEdge(nEastMid, jParallelMerge);
     }
 
-    // Connect East Connector & East Merge cleanly
-    addBiEdge(nEastMid, addNode(245, 120));
-
-    // Parking bay / landmark spurs
+    // Airport, Ferry & Impound terminal spurs
     const airportLoc = this.taxiLocations.find((l) => l.id === 'airport');
     if (airportLoc) addBiEdge(nAirportEnd, addNode(airportLoc.x, airportLoc.z));
 
@@ -1808,50 +1949,44 @@ export class RoadNetwork {
 
     addBiEdge(nImpoundGate, addNode(121, 274));
 
-    const courtyardLoc = this.taxiLocations.find((l) => l.id === 'courtyard');
-    if (courtyardLoc) addBiEdge(nMainCourtyard, addNode(courtyardLoc.x, courtyardLoc.z));
+    // Check if car is strictly on the main carriageway outside double-solid breaks
+    const sdStart = this.worldToTrackSD(fromX, fromZ);
+    const onMainNonExempt =
+      Math.abs(sdStart.d) <= ROAD_HALF_WIDTH + 0.35 &&
+      sdStart.distSq <= (ROAD_HALF_WIDTH + 1.2) ** 2 &&
+      !this.isNearSecondaryRoad(fromX, fromZ, 1.8) &&
+      !this.isDoubleSolidExemptAtS(sdStart.s);
+    const requiredStartLane: EdgeLaneTag | null = onMainNonExempt
+      ? sdStart.d >= 0
+        ? 'fwd'
+        : 'opp'
+      : null;
 
-    const streetParkLoc = this.taxiLocations.find((l) => l.id === 'street_park');
-    if (streetParkLoc) addBiEdge(nMainStreetP, addNode(streetParkLoc.x, streetParkLoc.z));
+    const carFwdX = fromHeading !== undefined ? -Math.sin(fromHeading) : 0;
+    const carFwdZ = fromHeading !== undefined ? -Math.cos(fromHeading) : 0;
 
-    const mallLoc = this.taxiLocations.find((l) => l.id === 'mall');
-    if (mallLoc) {
-      const nMallAisle = addNode(260, 243.5);
-      addBiEdge(nMainMall, nMallAisle);
-      addBiEdge(nMallAisle, addNode(mallLoc.x, mallLoc.z));
-    }
-
-    const stationLoc = this.taxiLocations.find((l) => l.id === 'station');
-    if (stationLoc && this.trainStationS >= 0) {
-      const stSmp = this.getSampleAtS(this.trainStationS);
-      addBiEdge(addNode(stSmp.pos.x, stSmp.pos.z), addNode(stationLoc.x, stationLoc.z));
-    }
-
-    // Build edge list for dynamic closest-edge projection of start & end
-    const edges: Array<[number, number]> = [];
-    for (let u = 0; u < adj.length; u++) {
-      for (const e of adj[u]) {
-        if (u < e.to) edges.push([u, e.to]);
-      }
-    }
-
-    const attachPoint = (px: number, pz: number): number => {
-      const ptIdx = nodes.length;
-      nodes.push({ x: px, z: pz });
-      adj.push([]);
-
-      let bestDist = Infinity;
-      let bestU = 0;
-      let bestV = 0;
+    const findBestEdgeFor = (
+      px: number,
+      pz: number,
+      isStart: boolean,
+    ): { edgeIdx: number; projX: number; projZ: number; t: number } => {
+      let bestScore = Infinity;
+      let bestEdgeIdx = 0;
       let bestProjX = nodes[0].x;
       let bestProjZ = nodes[0].z;
+      let bestT = 0;
 
-      for (const [u, v] of edges) {
-        const a = nodes[u];
-        const b = nodes[v];
+      for (let i = 0; i < edgeList.length; i++) {
+        const e = edgeList[i];
+        if (isStart && requiredStartLane !== null && e.laneTag !== requiredStartLane) {
+          continue;
+        }
+        const a = nodes[e.u];
+        const b = nodes[e.v];
         const abx = b.x - a.x;
         const abz = b.z - a.z;
         const lenSq = abx * abx + abz * abz;
+        const len = Math.sqrt(lenSq);
         const t =
           lenSq > 0.001
             ? Math.max(0, Math.min(1, ((px - a.x) * abx + (pz - a.z) * abz) / lenSq))
@@ -1859,28 +1994,96 @@ export class RoadNetwork {
         const cx = a.x + abx * t;
         const cz = a.z + abz * t;
         const d = Math.hypot(px - cx, pz - cz);
-        if (d < bestDist) {
-          bestDist = d;
-          bestU = u;
-          bestV = v;
+
+        let penalty = 0;
+        if (isStart && !e.bi && fromHeading !== undefined && len > 0.05) {
+          const dot = (abx / len) * carFwdX + (abz / len) * carFwdZ;
+          if (dot < -0.25) penalty += 24;
+        }
+
+        const score = d + penalty;
+        if (score < bestScore) {
+          bestScore = score;
+          bestEdgeIdx = i;
           bestProjX = cx;
           bestProjZ = cz;
+          bestT = t;
         }
       }
 
-      const projIdx = nodes.length;
-      nodes.push({ x: bestProjX, z: bestProjZ });
-      adj.push([]);
-      addBiEdge(ptIdx, projIdx);
-      addBiEdge(projIdx, bestU);
-      addBiEdge(projIdx, bestV);
-      return ptIdx;
+      // Fallback if lane filter rejected all edges
+      if (bestScore === Infinity && isStart && requiredStartLane !== null) {
+        for (let i = 0; i < edgeList.length; i++) {
+          const e = edgeList[i];
+          const a = nodes[e.u];
+          const b = nodes[e.v];
+          const abx = b.x - a.x;
+          const abz = b.z - a.z;
+          const lenSq = abx * abx + abz * abz;
+          const t =
+            lenSq > 0.001
+              ? Math.max(0, Math.min(1, ((px - a.x) * abx + (pz - a.z) * abz) / lenSq))
+              : 0;
+          const cx = a.x + abx * t;
+          const cz = a.z + abz * t;
+          const d = Math.hypot(px - cx, pz - cz);
+          if (d < bestScore) {
+            bestScore = d;
+            bestEdgeIdx = i;
+            bestProjX = cx;
+            bestProjZ = cz;
+            bestT = t;
+          }
+        }
+      }
+
+      return { edgeIdx: bestEdgeIdx, projX: bestProjX, projZ: bestProjZ, t: bestT };
     };
 
-    const startIdx = attachPoint(fromX, fromZ);
-    const goalIdx = attachPoint(toX, toZ);
+    const startAttach = findBestEdgeFor(fromX, fromZ, true);
+    const goalAttach = findBestEdgeFor(toX, toZ, false);
 
-    // Dijkstra shortest path
+    const startIdx = nodes.length;
+    nodes.push({ x: fromX, z: fromZ });
+    adj.push([]);
+    const projStartIdx = nodes.length;
+    nodes.push({ x: startAttach.projX, z: startAttach.projZ });
+    adj.push([]);
+
+    const sEdge = edgeList[startAttach.edgeIdx];
+    addDirEdge(startIdx, projStartIdx, 1.0, 0, 'other', false);
+    if (sEdge.bi) {
+      addDirEdge(projStartIdx, sEdge.u, 1.0, 0, 'other', false);
+      addDirEdge(projStartIdx, sEdge.v, 1.0, 0, 'other', false);
+    } else {
+      // Strictly forward along one-way edge (no U-turn / reversing against flow!)
+      addDirEdge(projStartIdx, sEdge.v, 1.0, 0, 'other', false);
+    }
+
+    const goalIdx = nodes.length;
+    nodes.push({ x: toX, z: toZ });
+    adj.push([]);
+    const projGoalIdx = nodes.length;
+    nodes.push({ x: goalAttach.projX, z: goalAttach.projZ });
+    adj.push([]);
+
+    const gEdge = edgeList[goalAttach.edgeIdx];
+    addDirEdge(projGoalIdx, goalIdx, 1.0, 0, 'other', false);
+    if (gEdge.bi) {
+      addDirEdge(gEdge.u, projGoalIdx, 1.0, 0, 'other', false);
+      addDirEdge(gEdge.v, projGoalIdx, 1.0, 0, 'other', false);
+    } else {
+      // Strictly arrive along one-way edge direction
+      addDirEdge(gEdge.u, projGoalIdx, 1.0, 0, 'other', false);
+    }
+
+    if (startAttach.edgeIdx === goalAttach.edgeIdx) {
+      if (sEdge.bi || goalAttach.t >= startAttach.t - 0.02) {
+        addDirEdge(projStartIdx, projGoalIdx, 1.0, 0, 'other', false);
+      }
+    }
+
+    // Dijkstra shortest path over directed PDD graph
     const nCount = nodes.length;
     const dist = new Float64Array(nCount).fill(Infinity);
     const prev = new Int32Array(nCount).fill(-1);
