@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { TimeOfDay } from '../types/sim';
-import { RoadNetwork, ROAD_HALF_WIDTH } from './roadSystem';
+import { RoadNetwork, ROAD_HALF_WIDTH, SECONDARY_HALF_WIDTH } from './roadSystem';
 import type { RoadTextures } from './textures';
 import { createTrafficVehicle, type TrafficVehicleKind } from './vehicleModels';
 import {
@@ -86,6 +86,7 @@ function createSkyReflectionEnv(
 
 export interface TrafficLightVisual {
   nodeId: number;
+  useCrossState?: boolean;
   redMat: THREE.MeshStandardMaterial;
   yellowMat: THREE.MeshStandardMaterial;
   greenMat: THREE.MeshStandardMaterial;
@@ -480,13 +481,23 @@ function createTrafficLightPole(
   pos: THREE.Vector3,
   tangent: THREE.Vector3,
   right: THREE.Vector3,
+  roadHalfWidth = ROAD_HALF_WIDTH,
+  useCrossState = false,
 ): { group: THREE.Group; visual: TrafficLightVisual } {
   const group = new THREE.Group();
-  const polePos = pos.clone().addScaledVector(right, ROAD_HALF_WIDTH + 0.85);
+  const polePos = pos.clone().addScaledVector(right, roadHalfWidth + 0.85);
   group.position.copy(polePos);
 
   const angle = Math.atan2(-tangent.x, -tangent.z);
   group.rotation.y = angle;
+
+  const isCompact = roadHalfWidth < 7.8;
+  const mastH = isCompact ? 6.4 : 7.1;
+  const armLen = isCompact ? 4.8 : 6.4;
+  const armCenterX = isCompact ? -2.35 : -3.1;
+  const housingX = isCompact ? -3.45 : -4.35;
+  const armY = isCompact ? 6.05 : 6.75;
+  const housingY = isCompact ? 5.22 : 5.9;
 
   const steelMat = new THREE.MeshStandardMaterial({
     color: 0x3f3f46,
@@ -494,22 +505,22 @@ function createTrafficLightPole(
     metalness: 0.78,
   });
 
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, 7.1, 12), steelMat);
-  mast.position.y = 3.55;
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.17, mastH, 12), steelMat);
+  mast.position.y = mastH * 0.5;
   mast.castShadow = true;
   group.add(mast);
 
-  // Extended cantilever arm reaching across both forward lanes
-  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 6.4, 10), steelMat);
+  // Extended cantilever arm reaching across approaching lanes
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, armLen, 10), steelMat);
   arm.rotation.z = Math.PI / 2;
-  arm.position.set(-3.1, 6.75, 0);
+  arm.position.set(armCenterX, armY, 0);
   group.add(arm);
 
   const housing = new THREE.Mesh(
     new THREE.BoxGeometry(0.76, 1.98, 0.46),
     new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.6 }),
   );
-  housing.position.set(-4.35, 5.9, 0);
+  housing.position.set(housingX, housingY, 0);
   group.add(housing);
 
   const redMat = new THREE.MeshStandardMaterial({
@@ -532,11 +543,11 @@ function createTrafficLightPole(
   lensGeo.rotateX(Math.PI / 2);
 
   const redLens = new THREE.Mesh(lensGeo, redMat);
-  redLens.position.set(-4.35, 6.52, 0.24);
+  redLens.position.set(housingX, housingY + 0.62, 0.24);
   const yellowLens = new THREE.Mesh(lensGeo, yellowMat);
-  yellowLens.position.set(-4.35, 5.9, 0.24);
+  yellowLens.position.set(housingX, housingY, 0.24);
   const greenLens = new THREE.Mesh(lensGeo, greenMat);
-  greenLens.position.set(-4.35, 5.28, 0.24);
+  greenLens.position.set(housingX, housingY - 0.62, 0.24);
   group.add(redLens, yellowLens, greenLens);
 
   const sideHousing = new THREE.Mesh(
@@ -558,7 +569,7 @@ function createTrafficLightPole(
 
   return {
     group,
-    visual: { nodeId, redMat, yellowMat, greenMat },
+    visual: { nodeId, useCrossState, redMat, yellowMat, greenMat },
   };
 }
 
@@ -1056,6 +1067,22 @@ function buildStreetParkingPocket(
   outerBorder.position.set(8.45 + stallWidth, 0.112, 0);
   group.add(outerBorder);
 
+  // Yellow Taxi bay border inside open middle stall #3 (local z = 0)
+  const taxiPocketMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.55,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const taxiBayOuter = new THREE.Mesh(new THREE.PlaneGeometry(stallWidth - 0.1, stallLen - 0.2), taxiPocketMat);
+  taxiBayOuter.rotation.x = -Math.PI / 2;
+  taxiBayOuter.position.set(stallCenterX, 0.113, 0);
+  const taxiBayInner = new THREE.Mesh(new THREE.PlaneGeometry(stallWidth - 0.48, stallLen - 0.6), bayMat);
+  taxiBayInner.rotation.x = -Math.PI / 2;
+  taxiBayInner.position.set(stallCenterX, 0.115, 0);
+  group.add(taxiBayOuter, taxiBayInner);
+
   // Concrete sidewalk curb behind the parallel bay
   const curbMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.85 });
   const curb = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.18, 32), curbMat);
@@ -1147,6 +1174,22 @@ function buildShoppingMallAndParking(
       group.add(wheelStop);
     }
   }
+
+  // Yellow Taxi parking stall highlight on row 2, stall #10 right in front of Mall atrium
+  const mallTaxiMat = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    roughness: 0.55,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+  });
+  const mallTaxiBox = new THREE.Mesh(new THREE.PlaneGeometry(stallDepth - 0.2, stallWidth - 0.12), mallTaxiMat);
+  mallTaxiBox.rotation.x = -Math.PI / 2;
+  mallTaxiBox.position.set(31.2, 0.113, stallCenterZs[10]);
+  const mallTaxiInner = new THREE.Mesh(new THREE.PlaneGeometry(stallDepth - 0.62, stallWidth - 0.5), lotMat);
+  mallTaxiInner.rotation.x = -Math.PI / 2;
+  mallTaxiInner.position.set(31.2, 0.115, stallCenterZs[10]);
+  group.add(mallTaxiBox, mallTaxiInner);
 
   // Place 3 realistic static parked cars squarely inside single 2.60m x 5.20m stalls
   const parkedSpecs: { kind: TrafficVehicleKind; colorIdx: number; x: number; z: number }[] = [
@@ -1916,11 +1959,25 @@ function buildAirportZone(
   apron.receiveShadow = true;
   group.add(apron);
 
-  // Taxi pickup & dropoff bay markings around (-168, 368)
-  const bayRing = new THREE.Mesh(new THREE.RingGeometry(5.6, 6.2, 32), yellowMat);
+  // Taxi pickup & dropoff parking bay at (-168, 386) right in front of Terminal A
+  const bayBoxOuter = new THREE.Mesh(new THREE.PlaneGeometry(6.8, 3.6), yellowMat);
+  bayBoxOuter.rotation.x = -Math.PI / 2;
+  bayBoxOuter.position.set(-168, 0.104, 386);
+  const bayBoxInner = new THREE.Mesh(new THREE.PlaneGeometry(6.2, 3.0), apronMat);
+  bayBoxInner.rotation.x = -Math.PI / 2;
+  bayBoxInner.position.set(-168, 0.106, 386);
+  const bayRing = new THREE.Mesh(new THREE.RingGeometry(4.4, 4.9, 32), yellowMat);
   bayRing.rotation.x = -Math.PI / 2;
-  bayRing.position.set(-168, 0.105, 368);
-  group.add(bayRing);
+  bayRing.position.set(-168, 0.108, 386);
+  group.add(bayBoxOuter, bayBoxInner, bayRing);
+
+  // Marked passenger parking stalls along Terminal canopy (east & west of taxi bay)
+  for (const px of [-184, -179, -157, -152, -147]) {
+    const pTick = new THREE.Mesh(new THREE.PlaneGeometry(0.14, 5.2), whiteMat);
+    pTick.rotation.x = -Math.PI / 2;
+    pTick.position.set(px, 0.105, 386);
+    group.add(pTick);
+  }
 
   // Airport Terminal Building (z = 408.5)
   const termBase = new THREE.Mesh(new THREE.BoxGeometry(66, 9.5, 16), concreteMat);
@@ -3211,19 +3268,27 @@ function buildParallelStreetAndRoundabout(
   addSidewalkAndCurb(155.8, 75, 3.0, 44, 157.15, 75, 0.45, 44);
   addSidewalkAndCurb(174.2, 75, 3.0, 44, 172.85, 75, 0.45, 44);
 
-  // Middle Parallel Street (z = 120, spans -171..-99 and -81..141)
-  for (const [xStart, xEnd] of [[-171, -99], [-81, 141]]) {
+  // Middle Parallel Street (z = 120): north sidewalk open at Park Parking entrance (x = 72..104)
+  for (const [xStart, xEnd] of [[-171, -99], [-81, 72], [104, 141]]) {
     const len = xEnd - xStart;
     const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 111.2, len, 3.0, xMid, 112.55, len, 0.45);
+  }
+  for (const [xStart, xEnd] of [[-171, -99], [-81, 141]]) {
+    const len = xEnd - xStart;
+    const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 128.8, len, 3.0, xMid, 127.45, len, 0.45);
   }
 
-  // Northern Parallel Avenue (z = 45, broken cleanly at -180, -90, 165, 250)
+  // Northern Parallel Avenue (z = 45): south sidewalk open at Park Parking entrance (x = 72..104)
   for (const [xStart, xEnd] of [[-171, -99], [-81, 156], [174, 241]]) {
     const len = xEnd - xStart;
     const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 36.2, len, 3.0, xMid, 37.55, len, 0.45);
+  }
+  for (const [xStart, xEnd] of [[-171, -99], [-81, 72], [104, 156], [174, 241]]) {
+    const len = xEnd - xStart;
+    const xMid = (xStart + xEnd) * 0.5;
     addSidewalkAndCurb(xMid, 53.8, len, 3.0, xMid, 52.45, len, 0.45);
   }
 
@@ -3445,8 +3510,8 @@ function buildParallelStreetAndRoundabout(
     });
   };
 
-  // Middle Parallel street buildings (North side z=86, South side z=151)
-  [-132, -52, -16, 20, 56, 92, 128, 212].forEach((bx, idx) => {
+  // Middle Parallel street buildings (North side z=86 skips x=6..104 where City Park + Parking sit)
+  [-132, -52, -16, 128, 212].forEach((bx, idx) => {
     addUrbanBlockBuilding(bx, 86, 16 + ((idx * 7) % 6), 13 + ((idx * 5) % 4), 12 + ((idx * 11) % 16), Math.PI, idx);
   });
   [-132, -48, -10, 28, 66, 106, 215].forEach((bx, idx) => {
@@ -3473,6 +3538,306 @@ function buildParallelStreetAndRoundabout(
     addUrbanBlockBuilding(bx, 329, 17, 14, 13 + ((idx * 9) % 14), Math.PI, idx + 4);
   });
 
+  // 4b. City Park (x=6..72, z=55.5..109.5) + Adjacent Park Parking Lot (x=73..103, z=52..113)
+  if (road.cityPark) {
+    const pk = road.cityPark;
+    const parkW = pk.xMax - pk.xMin;
+    const parkD = pk.zMax - pk.zMin;
+    const parkGroup = new THREE.Group();
+    parent.add(parkGroup);
+
+    const lawnMat = new THREE.MeshStandardMaterial({ color: 0x3b7d31, roughness: 0.92 });
+    const pathMat = new THREE.MeshStandardMaterial({ color: 0xd6cfc2, roughness: 0.85 });
+    const stoneTrimMat = new THREE.MeshStandardMaterial({ color: 0x9ca3af, roughness: 0.78 });
+    const waterPoolMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.35,
+      roughness: 0.14,
+      clearcoat: 0.9,
+    });
+    const benchWoodMat = new THREE.MeshStandardMaterial({ color: 0x92400e, roughness: 0.72 });
+    const ironMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.4 });
+    const canopyLightMat = new THREE.MeshStandardMaterial({ color: 0x2e7d32, roughness: 0.84 });
+    const canopyPineMat = new THREE.MeshStandardMaterial({ color: 0x1b5e20, roughness: 0.86 });
+    const trunkParkMat = new THREE.MeshStandardMaterial({ color: 0x4e342e, roughness: 0.9 });
+
+    // Park grass lawn
+    const lawn = new THREE.Mesh(new THREE.BoxGeometry(parkW, 0.12, parkD), lawnMat);
+    lawn.position.set(pk.centerX, 0.04, pk.centerZ);
+    lawn.receiveShadow = true;
+    parkGroup.add(lawn);
+
+    // Pedestrian stone pathways (N-S, E-W axes + central circular plaza)
+    const walkNS = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.03, parkD - 1.5), pathMat);
+    walkNS.position.set(pk.centerX, 0.11, pk.centerZ);
+    walkNS.receiveShadow = true;
+    const walkEW = new THREE.Mesh(new THREE.BoxGeometry(parkW - 1.5, 0.03, 4.0), pathMat);
+    walkEW.position.set(pk.centerX, 0.11, pk.centerZ);
+    walkEW.receiveShadow = true;
+    const plazaDisk = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 8.5, 0.035, 36), pathMat);
+    plazaDisk.position.set(pk.centerX, 0.112, pk.centerZ);
+    plazaDisk.receiveShadow = true;
+    parkGroup.add(walkNS, walkEW, plazaDisk);
+
+    // Central Water Fountain
+    const ftnRim = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.8, 0.55, 28), stoneTrimMat);
+    ftnRim.position.set(pk.centerX, 0.35, pk.centerZ);
+    ftnRim.castShadow = true;
+    const ftnWater = new THREE.Mesh(new THREE.CylinderGeometry(3.15, 3.15, 0.45, 28), waterPoolMat);
+    ftnWater.position.set(pk.centerX, 0.44, pk.centerZ);
+    const ftnPed = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 1.05, 1.75, 18), stoneTrimMat);
+    ftnPed.position.set(pk.centerX, 1.1, pk.centerZ);
+    const ftnBowl = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 0.7, 0.35, 20), stoneTrimMat);
+    ftnBowl.position.set(pk.centerX, 2.0, pk.centerZ);
+    const ftnJet = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.18, 0.42, 1.25, 12),
+      waterPoolMat,
+    );
+    ftnJet.position.set(pk.centerX, 2.75, pk.centerZ);
+    parkGroup.add(ftnRim, ftnWater, ftnPed, ftnBowl, ftnJet);
+    obstacles.push({
+      kind: 'circle',
+      x: pk.centerX,
+      z: pk.centerZ,
+      radius: 3.8,
+      label: 'фонтан у Міському Парку',
+    });
+
+    // Low perimeter decorative stone curbs (visual only, non-blocking so cars roll onto grass with a fine)
+    for (const [edgeZ, gateW] of [[pk.zMin + 0.4, 5.2], [pk.zMax - 0.4, 5.2]] as [number, number][]) {
+      const segW = (parkW - gateW) * 0.5;
+      for (const sx of [pk.xMin + segW * 0.5, pk.xMax - segW * 0.5]) {
+        const wMesh = new THREE.Mesh(new THREE.BoxGeometry(segW, 0.35, 0.5), stoneTrimMat);
+        wMesh.position.set(sx, 0.22, edgeZ);
+        parkGroup.add(wMesh);
+      }
+    }
+    for (const edgeX of [pk.xMin + 0.4, pk.xMax - 0.4]) {
+      const segD = (parkD - 5.2) * 0.5;
+      for (const sz of [pk.zMin + segD * 0.5, pk.zMax - segD * 0.5]) {
+        const wMesh = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.35, segD), stoneTrimMat);
+        wMesh.position.set(edgeX, 0.22, sz);
+        parkGroup.add(wMesh);
+      }
+    }
+
+    // "МІСЬКИЙ ПАРК" Arch Signs on South (facing Parallel St) & East (facing Parking Lot)
+    const parkArchTex = createBannerSignTexture(
+      'МІСЬКИЙ ПАРК',
+      'ЗОНА ВІДПОЧИНКУ · ПАРКОВКА ПОРУЧ →',
+      '#064e3b',
+      '#34d399',
+      '#ecfdf5',
+      '#a7f3d0',
+    );
+    const buildParkGateSign = (gx: number, gz: number, rotY: number) => {
+      const g = new THREE.Group();
+      g.position.set(gx, 0, gz);
+      g.rotation.y = rotY;
+      for (const px of [-2.8, 2.8]) {
+        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 4.1, 10), ironMat);
+        post.position.set(px, 2.05, 0);
+        g.add(post);
+      }
+      const board = new THREE.Mesh(
+        new THREE.PlaneGeometry(5.6, 1.35),
+        new THREE.MeshBasicMaterial({ map: parkArchTex, side: THREE.DoubleSide }),
+      );
+      board.position.set(0, 3.6, 0);
+      g.add(board);
+      parkGroup.add(g);
+    };
+    buildParkGateSign(pk.centerX, pk.zMax + 0.2, 0);
+    buildParkGateSign(pk.centerX, pk.zMin - 0.2, Math.PI);
+
+    // Park Benches around the plaza & avenues
+    const benchCoords: [number, number, number][] = [
+      [pk.centerX - 6.8, pk.centerZ - 4.2, Math.PI * 0.25],
+      [pk.centerX + 6.8, pk.centerZ - 4.2, -Math.PI * 0.25],
+      [pk.centerX - 6.8, pk.centerZ + 4.2, Math.PI * 0.75],
+      [pk.centerX + 6.8, pk.centerZ + 4.2, -Math.PI * 0.75],
+      [pk.centerX - 18, pk.centerZ - 3.2, 0],
+      [pk.centerX + 18, pk.centerZ + 3.2, Math.PI],
+    ];
+    for (const [bx, bz, brot] of benchCoords) {
+      const bench = new THREE.Group();
+      bench.position.set(bx, 0.12, bz);
+      bench.rotation.y = brot;
+      const seat = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.12, 0.62), benchWoodMat);
+      seat.position.y = 0.44;
+      const back = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.45, 0.1), benchWoodMat);
+      back.position.set(0, 0.72, -0.26);
+      for (const lx of [-0.85, 0.85]) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.44, 0.56), ironMat);
+        leg.position.set(lx, 0.22, 0);
+        bench.add(leg);
+      }
+      bench.add(seat, back);
+      parkGroup.add(bench);
+      obstacles.push({
+        kind: 'box',
+        x: bx,
+        z: bz,
+        halfW: 1.05,
+        halfD: 0.35,
+        cos: Math.cos(brot),
+        sin: Math.sin(brot),
+        label: 'лавка у парку',
+      });
+    }
+
+    // Lush Park Trees (leafy spherical canopies + ornamental conifers, trunk-only colliders)
+    const parkTreePositions: [number, number, boolean][] = [
+      [15, 65, false],
+      [27, 64, true],
+      [51, 64, false],
+      [63, 66, true],
+      [14, 77, true],
+      [24, 75, false],
+      [54, 75, true],
+      [64, 77, false],
+      [15, 91, false],
+      [25, 93, true],
+      [53, 93, false],
+      [64, 91, true],
+      [16, 102, true],
+      [62, 102, false],
+    ];
+    for (const [tx, tz, isConifer] of parkTreePositions) {
+      const trk = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 2.7, 8), trunkParkMat);
+      trk.position.set(tx, 1.45, tz);
+      trk.castShadow = true;
+      parkGroup.add(trk);
+      if (isConifer) {
+        const cr = new THREE.Mesh(new THREE.ConeGeometry(2.1, 5.2, 9), canopyPineMat);
+        cr.position.set(tx, 4.7, tz);
+        cr.castShadow = true;
+        parkGroup.add(cr);
+      } else {
+        const cr = new THREE.Mesh(new THREE.DodecahedronGeometry(2.25, 1), canopyLightMat);
+        cr.position.set(tx, 4.1, tz);
+        cr.castShadow = true;
+        parkGroup.add(cr);
+      }
+      obstacles.push({
+        kind: 'circle',
+        x: tx,
+        z: tz,
+        radius: 0.45,
+        label: 'дерево в парку',
+      });
+    }
+
+    // Adjacent Park Parking Lot (x = 73..103, z = 52..113)
+    const parkLotMat = new THREE.MeshStandardMaterial({ color: 0x2b3038, roughness: 0.87 });
+    const parkLot = new THREE.Mesh(new THREE.BoxGeometry(30, 0.08, 61), parkLotMat);
+    parkLot.position.set(88, 0.056, 82.5);
+    parkLot.receiveShadow = true;
+    parkGroup.add(parkLot);
+
+    const pLineMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.58,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const pTaxiYellowMat = new THREE.MeshStandardMaterial({
+      color: 0xfacc15,
+      roughness: 0.55,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    const stopStopMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.8 });
+
+    // Side concrete curbs along East (x=103.3) & pedestrian access from Parking to Park at (x=72.7)
+    const lotEastCurb = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.2, 57), curbMat);
+    lotEastCurb.position.set(103.3, 0.14, 82.5);
+    parkGroup.add(lotEastCurb);
+
+    // Paint 6 perpendicular parking stalls on West row (x=76.5) & 6 on East row (x=99.5)
+    const stallStartZ = 61;
+    const stallStepZ = 7.4;
+    for (let k = 0; k <= 6; k++) {
+      const zTick = stallStartZ + k * stallStepZ;
+      const tickL = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 0.13), pLineMat);
+      tickL.rotation.x = -Math.PI / 2;
+      tickL.position.set(76.2, 0.106, zTick);
+
+      const tickR = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 0.13), pLineMat);
+      tickR.rotation.x = -Math.PI / 2;
+      tickR.position.set(99.8, 0.106, zTick);
+      parkGroup.add(tickL, tickR);
+    }
+    for (let k = 0; k < 6; k++) {
+      const zMid = stallStartZ + (k + 0.5) * stallStepZ;
+      const stopL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 2.1), stopStopMat);
+      stopL.position.set(74.2, 0.13, zMid);
+      const stopR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.09, 2.1), stopStopMat);
+      stopR.position.set(101.8, 0.13, zMid);
+      parkGroup.add(stopL, stopR);
+    }
+
+    // Center Taxi Pickup/Dropoff Parking Island Bay at (88, 84) inside the wide driving aisle
+    const pTaxiBox = new THREE.Mesh(new THREE.PlaneGeometry(4.4, 7.6), pTaxiYellowMat);
+    pTaxiBox.rotation.x = -Math.PI / 2;
+    pTaxiBox.position.set(88, 0.106, 84);
+    const pTaxiInner = new THREE.Mesh(new THREE.PlaneGeometry(3.8, 7.0), parkLotMat);
+    pTaxiInner.rotation.x = -Math.PI / 2;
+    pTaxiInner.position.set(88, 0.108, 84);
+    parkGroup.add(pTaxiBox, pTaxiInner);
+
+    // 3 Static Parked Cars inside Park Parking stalls
+    const lotCars: { kind: TrafficVehicleKind; cIdx: number; x: number; z: number; ry: number }[] = [
+      { kind: 'sedan', cIdx: 1, x: 76.2, z: stallStartZ + 0.5 * stallStepZ, ry: Math.PI * 0.5 },
+      { kind: 'suv', cIdx: 3, x: 76.2, z: stallStartZ + 4.5 * stallStepZ, ry: Math.PI * 0.5 },
+      { kind: 'hatchback', cIdx: 0, x: 99.8, z: stallStartZ + 1.5 * stallStepZ, ry: -Math.PI * 0.5 },
+    ];
+    for (const lc of lotCars) {
+      const rig = createTrafficVehicle(lc.kind, lc.cIdx);
+      rig.root.position.set(lc.x, 0.1, lc.z);
+      rig.root.rotation.y = lc.ry;
+      parkGroup.add(rig.root);
+      obstacles.push({
+        kind: 'box',
+        x: lc.x,
+        z: lc.z,
+        halfW: rig.length * 0.5 + 0.12,
+        halfD: rig.width * 0.5 + 0.1,
+        cos: 1,
+        sin: 0,
+        label: 'припарковане авто біля парку',
+      });
+    }
+
+    // Blue "P · ПАРКОВКА БІЛЯ ПАРКУ" signs at North & South entrances
+    const pParkTex = createBannerSignTexture(
+      'P · ПАРКОВКА ПАРКУ',
+      'ВІЛЬНИЙ ЗАЇЗД · ЗОНА ТАКСІ',
+      '#1e3a8a',
+      '#60a5fa',
+      '#ffffff',
+      '#bfdbfe',
+    );
+    for (const [sx, sz, sRot] of [
+      [101.5, 111.5, 0],
+      [74.5, 53.5, Math.PI],
+    ] as [number, number, number][]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 3.8, 8), ironMat);
+      post.position.set(sx, 1.9, sz);
+      const sBoard = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.4, 1.1),
+        new THREE.MeshBasicMaterial({ map: pParkTex, side: THREE.DoubleSide }),
+      );
+      sBoard.position.set(sx, 3.35, sz);
+      sBoard.rotation.y = sRot;
+      parkGroup.add(post, sBoard);
+      obstacles.push({ kind: 'circle', x: sx, z: sz, radius: 0.3, label: 'знак парковки' });
+    }
+  }
+
   // 5. Street Lamps along all secondary city streets & roundabout
   const addSecLamp = (lx: number, lz: number, rotY: number, side: number) => {
     lampPositions.push({ pos: new THREE.Vector3(lx, 0, lz), rotY, side });
@@ -3480,13 +3845,17 @@ function buildParallelStreetAndRoundabout(
   };
   for (let x = -155; x <= 130; x += 38) {
     if (Math.abs(x + 90) < 15) continue;
-    addSecLamp(x, 111.5, Math.PI * 0.5, 1);
+    if (x < 68 || x > 108) {
+      addSecLamp(x, 111.5, Math.PI * 0.5, 1);
+    }
     addSecLamp(x, 128.5, -Math.PI * 0.5, 1);
   }
   for (let x = -155; x <= 228; x += 38) {
     if (Math.abs(x + 90) < 15 || Math.abs(x - 165) < 15) continue;
     addSecLamp(x, 36.5, Math.PI * 0.5, 1);
-    addSecLamp(x, 53.5, -Math.PI * 0.5, 1);
+    if (x < 68 || x > 108) {
+      addSecLamp(x, 53.5, -Math.PI * 0.5, 1);
+    }
   }
   for (let x = -65; x <= 220; x += 40) {
     if (x >= 106 && x <= 136) continue;
@@ -3683,6 +4052,50 @@ export function buildWorld(
       radius: 0.45,
       label: 'опора світлофора',
     });
+  }
+
+  // 4b. Traffic Lights & Stop Lines BEFORE secondary city intersections
+  if (road.secondaryTrafficLights.length > 0) {
+    const secStopMat = new THREE.MeshStandardMaterial({
+      color: 0xf4f4f5,
+      roughness: 0.7,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    for (const stl of road.secondaryTrafficLights) {
+      const dirVec = new THREE.Vector3(stl.dirX, 0, stl.dirZ);
+      const rightVec = new THREE.Vector3(-stl.dirZ, 0, stl.dirX);
+      const poleBase = new THREE.Vector3(stl.poleX, 0, stl.poleZ);
+      const stlRig = createTrafficLightPole(
+        stl.groupId,
+        poleBase,
+        dirVec,
+        rightVec,
+        SECONDARY_HALF_WIDTH,
+        stl.useCrossState,
+      );
+      worldGroup.add(stlRig.group);
+      trafficLightVisuals.push(stlRig.visual);
+      obstacles.push({
+        kind: 'circle',
+        x: stlRig.group.position.x,
+        z: stlRig.group.position.z,
+        radius: 0.42,
+        label: 'опора світлофора',
+      });
+
+      const stopLine = new THREE.Mesh(
+        new THREE.PlaneGeometry(stl.stopLineWidth, 0.46),
+        secStopMat,
+      );
+      stopLine.rotation.x = -Math.PI / 2;
+      stopLine.rotation.z = -Math.atan2(stl.dirX, stl.dirZ);
+      stopLine.position
+        .set(stl.stopX, 0.114, stl.stopZ)
+        .addScaledVector(rightVec, SECONDARY_HALF_WIDTH * 0.5);
+      worldGroup.add(stopLine);
+    }
   }
 
   // 5. Road Signs
@@ -3986,6 +4399,7 @@ export function buildWorld(
     }
     if (road.isNearSecondaryRoad(x, z, 22)) continue;
     if (road.undergroundParking && x >= 32 && x <= 76 && z >= 224 && z <= 296) continue;
+    if (x >= 2 && x <= 110 && z >= 50 && z <= 115) continue; // City Park & Park Parking
     if (x >= -310 && x <= -40 && z >= 332 && z <= 468) continue; // Airport
     if (x >= -225 && x <= 45 && z >= -245 && z <= -44) continue; // Ferry & Harbor
     if (x >= 98 && x <= 144 && z >= 248 && z <= 304) continue; // Impound Lot
@@ -4088,9 +4502,10 @@ export function buildWorld(
     for (const vis of trafficLightVisuals) {
       const node = road.trafficLights.find((n) => n.id === vis.nodeId);
       if (!node) continue;
-      vis.redMat.emissiveIntensity = node.state === 'red' ? 2.4 : 0.05;
-      vis.yellowMat.emissiveIntensity = node.state === 'yellow' ? 2.4 : 0.05;
-      vis.greenMat.emissiveIntensity = node.state === 'green' ? 2.4 : 0.05;
+      const activeState = vis.useCrossState ? node.crossState : node.state;
+      vis.redMat.emissiveIntensity = activeState === 'red' ? 2.4 : 0.05;
+      vis.yellowMat.emissiveIntensity = activeState === 'yellow' ? 2.4 : 0.05;
+      vis.greenMat.emissiveIntensity = activeState === 'green' ? 2.4 : 0.05;
     }
   };
 

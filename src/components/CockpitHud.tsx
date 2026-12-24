@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
+  Compass,
   DoorOpen,
   Eye,
   EyeOff,
@@ -118,6 +119,7 @@ interface CockpitHudProps {
   onToggleTaxiMode?: () => void;
   onAcceptTaxiOrder?: () => void;
   onDeclineTaxiOrder?: () => void;
+  onTriggerTaxiAction?: () => void;
   onSetJailPose?: (pose: JailPose) => void;
   onResetCar: () => void;
   onClearFines: () => void;
@@ -162,6 +164,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   onToggleTaxiMode,
   onAcceptTaxiOrder,
   onDeclineTaxiOrder,
+  onTriggerTaxiAction,
   onSetJailPose,
   onResetCar,
   onClearFines,
@@ -170,6 +173,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
   const [finesExpanded, setFinesExpanded] = useState(true);
   const [impactFlash, setImpactFlash] = useState(false);
   const [finishCardDismissed, setFinishCardDismissed] = useState(false);
+  const [mapRotateWithHeading, setMapRotateWithHeading] = useState(true);
   const mapCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -236,14 +240,69 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     const pad = 26;
     const spanX = Math.max(100, maxX - minX);
     const spanZ = Math.max(100, maxZ - minZ);
-    const scale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
-    const midX = (minX + maxX) * 0.5;
-    const midZ = (minZ + maxZ) * 0.5;
+    const baseScale = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanZ);
+    const rotateHeading = mapRotateWithHeading;
+    const scale = rotateHeading ? baseScale * 1.48 : baseScale;
+    const midX = rotateHeading ? telemetry.playerX : (minX + maxX) * 0.5;
+    const midZ = rotateHeading ? telemetry.playerZ : (minZ + maxZ) * 0.5;
+    const anchorScreenX = w * 0.5;
+    const anchorScreenY = rotateHeading ? h * 0.62 : h * 0.5;
 
     const toMap = (wx: number, wz: number): [number, number] => [
-      w * 0.5 + (wx - midX) * scale,
-      h * 0.5 + (wz - midZ) * scale,
+      anchorScreenX + (wx - midX) * scale,
+      anchorScreenY + (wz - midZ) * scale,
     ];
+
+    const drawUprightLabel = (
+      text: string,
+      wx: number,
+      wz: number,
+      offsetY: number,
+      textColor: string,
+      fontSpec = 'bold 9.5px sans-serif',
+    ) => {
+      const [lx, ly] = toMap(wx, wz);
+      ctx.save();
+      ctx.translate(lx, ly);
+      if (rotateHeading) {
+        ctx.rotate(-telemetry.playerHeading);
+      }
+      ctx.font = fontSpec;
+      ctx.textAlign = 'center';
+      const tw = ctx.measureText(text).width + 8;
+      ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
+      ctx.fillRect(-tw * 0.5, offsetY - 9.5, tw, 12);
+      ctx.fillStyle = textColor;
+      ctx.fillText(text, 0, offsetY);
+      ctx.restore();
+    };
+
+    const drawUprightCircleBadge = (
+      letter: string,
+      x: number,
+      y: number,
+      textColor: string,
+      fontSpec = 'bold 9px sans-serif',
+    ) => {
+      ctx.save();
+      ctx.translate(x, y);
+      if (rotateHeading) {
+        ctx.rotate(-telemetry.playerHeading);
+      }
+      ctx.font = fontSpec;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = textColor;
+      ctx.fillText(letter, 0, 0.5);
+      ctx.restore();
+    };
+
+    ctx.save();
+    if (rotateHeading) {
+      ctx.translate(anchorScreenX, anchorScreenY);
+      ctx.rotate(telemetry.playerHeading);
+      ctx.translate(-anchorScreenX, -anchorScreenY);
+    }
 
     const fillWorldRect = (xMin: number, xMax: number, zMin: number, zMax: number, fill: string, stroke?: string) => {
       const [x1, y1] = toMap(xMin, zMin);
@@ -258,6 +317,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     };
 
     if (telemetry.trackId === 'city_highway') {
+      // City Park lawn + Park Parking Lot
+      fillWorldRect(6, 72, 55.5, 109.5, 'rgba(34, 197, 94, 0.36)', 'rgba(74, 222, 128, 0.65)');
+      fillWorldRect(73, 103, 52, 113, 'rgba(51, 65, 85, 0.88)', 'rgba(96, 165, 250, 0.55)');
       // Ferry harbor water basin + pier pad
       fillWorldRect(-155, -25, -138, -91, 'rgba(14, 116, 144, 0.38)', 'rgba(45, 212, 191, 0.32)');
       fillWorldRect(-116, -64, -90, -48, 'rgba(51, 65, 85, 0.85)', 'rgba(45, 212, 191, 0.5)');
@@ -374,8 +436,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
         }
       }
 
-      // Crisp ФІНІШ badge beside the finish line (unrotated for readability)
+      // Crisp ФІНІШ badge beside the finish line (always upright)
       ctx.rotate(finishLineMap.heading);
+      if (rotateHeading) ctx.rotate(-telemetry.playerHeading);
       ctx.font = 'bold 9px sans-serif';
       ctx.textAlign = 'center';
       ctx.fillStyle = 'rgba(9, 9, 11, 0.85)';
@@ -385,9 +448,24 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       ctx.restore();
     }
 
-    // Key destination hubs on city_highway (Аеропорт, ЖД Вокзал, Паром) + Штрафмайданчик
+    // Key destination hubs on city_highway (Аеропорт, ЖД Вокзал, Паром, Парк) + Світлофори + Штрафмайданчик
     if (telemetry.trackId === 'city_highway') {
-      const hubLabels = new Set(['airport', 'station', 'ferry']);
+      // Subtle traffic light dots before intersections
+      for (const tl of telemetry.trafficLights) {
+        const [tlx, tly] = toMap(tl.x, tl.z);
+        ctx.fillStyle =
+          tl.state === 'red' ? '#ef4444' : tl.state === 'yellow' ? '#facc15' : '#22c55e';
+        ctx.strokeStyle = '#09090b';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(tlx, tly, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      drawUprightLabel('Міський Парк', 39, 82.5, 3, '#4ade80', 'bold 9px sans-serif');
+
+      const hubLabels = new Set(['airport', 'station', 'ferry', 'park']);
       for (const spot of telemetry.taxiMapSpots) {
         if (!hubLabels.has(spot.id) && !telemetry.taxiMode) continue;
         const [sx, sy] = toMap(spot.x, spot.z);
@@ -398,24 +476,20 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               ? '#fb923c'
               : spot.id === 'ferry'
                 ? '#2dd4bf'
-                : '#94a3b8';
+                : spot.id === 'park'
+                  ? '#4ade80'
+                  : '#94a3b8';
 
         ctx.fillStyle = dotColor;
         ctx.strokeStyle = '#09090b';
         ctx.lineWidth = 1.8;
         ctx.beginPath();
-        ctx.arc(sx, sy, hubLabels.has(spot.id) ? 5.2 : 3.6, 0, Math.PI * 2);
+        ctx.arc(sx, sy, hubLabels.has(spot.id) ? 5.0 : 3.6, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
 
-        if (hubLabels.has(spot.id)) {
-          ctx.font = 'bold 9.5px sans-serif';
-          ctx.textAlign = 'center';
-          const tw = ctx.measureText(spot.label).width + 8;
-          ctx.fillStyle = 'rgba(9, 9, 11, 0.88)';
-          ctx.fillRect(sx - tw * 0.5, sy - 19, tw, 12);
-          ctx.fillStyle = dotColor;
-          ctx.fillText(spot.label, sx, sy - 9.5);
+        if (hubLabels.has(spot.id) && spot.id !== 'park') {
+          drawUprightLabel(spot.label, spot.x, spot.z, -9.5, dotColor);
         }
       }
 
@@ -438,16 +512,66 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
         ctx.arc(ix, iy, 16, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.font = 'bold 9px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(9, 9, 11, 0.92)';
-        ctx.fillRect(ix - 48, iy - 27, 96, 13);
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillText('ШТРАФМАЙДАНЧИК', ix, iy - 17);
+        drawUprightLabel('ШТРАФМАЙДАНЧИК', telemetry.impoundX, telemetry.impoundZ, -17, '#fbbf24', 'bold 9px sans-serif');
       }
 
-      // Taxi passenger pins & active pickup/dropoff vector
+      // Taxi passenger pins & active road-routed navigation path
       if (telemetry.taxiMode) {
+        if (telemetry.taxiOrder && (telemetry.taxiOrderPhase === 'to_pickup' || telemetry.taxiOrderPhase === 'to_dropoff')) {
+          const tx =
+            telemetry.taxiOrderPhase === 'to_pickup'
+              ? telemetry.taxiOrder.pickupX
+              : telemetry.taxiOrder.dropoffX;
+          const tz =
+            telemetry.taxiOrderPhase === 'to_pickup'
+              ? telemetry.taxiOrder.pickupZ
+              : telemetry.taxiOrder.dropoffZ;
+          const [mx, my] = toMap(tx, tz);
+          const routePts =
+            telemetry.taxiRoutePath.length >= 2
+              ? telemetry.taxiRoutePath
+              : [
+                  { x: telemetry.playerX, z: telemetry.playerZ },
+                  { x: tx, z: tz },
+                ];
+
+          ctx.save();
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          for (let i = 0; i < routePts.length; i++) {
+            const [rx, ry] = toMap(routePts[i].x, routePts[i].z);
+            if (i === 0) ctx.moveTo(rx, ry);
+            else ctx.lineTo(rx, ry);
+          }
+          ctx.strokeStyle = '#09090b';
+          ctx.lineWidth = 5.4;
+          ctx.stroke();
+
+          ctx.setLineDash([7, 4]);
+          ctx.strokeStyle = telemetry.taxiOrderPhase === 'to_pickup' ? '#f59e0b' : '#22c55e';
+          ctx.lineWidth = 3.0;
+          ctx.stroke();
+          ctx.restore();
+
+          if (telemetry.taxiOrderPhase === 'to_dropoff') {
+            ctx.fillStyle = 'rgba(34, 197, 94, 0.32)';
+            ctx.beginPath();
+            ctx.arc(mx, my, 16, 0, Math.PI * 2);
+            ctx.fill();
+
+            ctx.fillStyle = '#22c55e';
+            ctx.strokeStyle = '#09090b';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(mx, my, 8.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+
+            drawUprightCircleBadge('Ф', mx, my, '#052e16', 'bold 9.5px sans-serif');
+          }
+        }
+
         for (const wSpot of telemetry.taxiWaitingSpots) {
           const isActivePickup =
             (telemetry.taxiOrderPhase === 'to_pickup' || telemetry.taxiOrderPhase === 'offered') &&
@@ -472,57 +596,7 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
           ctx.fill();
           ctx.stroke();
 
-          ctx.font = 'bold 9px sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = '#09090b';
-          ctx.fillText('П', wx, wy + 0.5);
-          ctx.textBaseline = 'alphabetic';
-        }
-
-        if (telemetry.taxiOrder && (telemetry.taxiOrderPhase === 'to_pickup' || telemetry.taxiOrderPhase === 'to_dropoff')) {
-          const tx =
-            telemetry.taxiOrderPhase === 'to_pickup'
-              ? telemetry.taxiOrder.pickupX
-              : telemetry.taxiOrder.dropoffX;
-          const tz =
-            telemetry.taxiOrderPhase === 'to_pickup'
-              ? telemetry.taxiOrder.pickupZ
-              : telemetry.taxiOrder.dropoffZ;
-          const [mx, my] = toMap(tx, tz);
-          const [px, py] = toMap(telemetry.playerX, telemetry.playerZ);
-
-          ctx.save();
-          ctx.setLineDash([5, 4]);
-          ctx.strokeStyle = telemetry.taxiOrderPhase === 'to_pickup' ? '#f59e0b' : '#22c55e';
-          ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          ctx.moveTo(px, py);
-          ctx.lineTo(mx, my);
-          ctx.stroke();
-          ctx.restore();
-
-          if (telemetry.taxiOrderPhase === 'to_dropoff') {
-            ctx.fillStyle = 'rgba(34, 197, 94, 0.32)';
-            ctx.beginPath();
-            ctx.arc(mx, my, 16, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.fillStyle = '#22c55e';
-            ctx.strokeStyle = '#09090b';
-            ctx.lineWidth = 2;
-            ctx.beginPath();
-            ctx.arc(mx, my, 8.5, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.font = 'bold 9.5px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillStyle = '#052e16';
-            ctx.fillText('Ф', mx, my + 0.5);
-            ctx.textBaseline = 'alphabetic';
-          }
+          drawUprightCircleBadge('П', wx, wy, '#09090b', 'bold 9px sans-serif');
         }
       }
     }
@@ -636,6 +710,9 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
       ctx.fillRect(-5.7, -6.75, 11.4, 5.4);
       ctx.restore();
     }
+
+    // Close rotated world canvas transform
+    ctx.restore();
   }, [
     telemetry.playerX,
     telemetry.playerZ,
@@ -647,15 +724,18 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
     telemetry.isJailed,
     telemetry.trackId,
     telemetry.trafficDots,
+    telemetry.trafficLights,
     telemetry.unlimitedSpeed,
     telemetry.taxiMode,
     telemetry.taxiOrderPhase,
     telemetry.taxiOrder,
+    telemetry.taxiRoutePath,
     telemetry.taxiWaitingSpots,
     telemetry.taxiMapSpots,
     telemetry.impoundActive,
     telemetry.impoundX,
     telemetry.impoundZ,
+    mapRotateWithHeading,
     roadPath,
     secondaryPaths,
     roundaboutMap,
@@ -1109,38 +1189,80 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
                   </div>
                 </div>
               ) : telemetry.taxiOrderPhase === 'to_pickup' && telemetry.taxiOrder ? (
-                <div className="mt-2 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Navigation className="h-4 w-4 shrink-0 text-amber-400" />
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-bold text-amber-300">
-                        Забрати пасажира: {telemetry.taxiOrder.pickupLabel}
-                      </div>
-                      <div className="text-[11px] text-zinc-400">
-                        Зупиніться біля жовтого маячка «П» (потім → {telemetry.taxiOrder.dropoffLabel})
+                <div className="mt-2 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Navigation className="h-4 w-4 shrink-0 text-amber-400" />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold text-amber-300">
+                          Забрати пасажира: {telemetry.taxiOrder.pickupLabel}
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          {telemetry.taxiActionReady === 'pickup'
+                            ? 'Ви на парковці — натисніть кнопку посадки!'
+                            : `Заїдьте на парковку «П» та зупиніться (потім → ${telemetry.taxiOrder.dropoffLabel})`}
+                        </div>
                       </div>
                     </div>
+                    <span className="shrink-0 font-mono-num text-sm font-bold text-white">
+                      {telemetry.taxiDistMeters} м
+                    </span>
                   </div>
-                  <span className="shrink-0 font-mono-num text-sm font-bold text-white">
-                    {telemetry.taxiDistMeters} м
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onTriggerTaxiAction?.()}
+                    disabled={telemetry.taxiActionReady !== 'pickup'}
+                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
+                      telemetry.taxiActionReady === 'pickup'
+                        ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300 cursor-pointer shadow-lg'
+                        : 'border border-white/10 bg-zinc-900/70 text-zinc-500 cursor-not-allowed'
+                    }`}
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    <span>
+                      {telemetry.taxiActionReady === 'pickup'
+                        ? 'Посадити пасажира (P)'
+                        : 'Посадити пасажира (P) — під’їдьте до «П» та зупиніться'}
+                    </span>
+                  </button>
                 </div>
               ) : telemetry.taxiOrderPhase === 'to_dropoff' && telemetry.taxiOrder ? (
-                <div className="mt-2 flex items-center justify-between gap-3">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Navigation className="h-4 w-4 shrink-0 text-emerald-400" />
-                    <div className="min-w-0">
-                      <div className="truncate text-xs font-bold text-emerald-300">
-                        Пасажир у авто → {telemetry.taxiOrder.dropoffLabel}
-                      </div>
-                      <div className="text-[11px] text-zinc-400">
-                        Під’їдьте до зеленого маячка «Ф» · Оплата +{telemetry.taxiOrder.fareUah} ₴
+                <div className="mt-2 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Navigation className="h-4 w-4 shrink-0 text-emerald-400" />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold text-emerald-300">
+                          Пасажир у авто → {telemetry.taxiOrder.dropoffLabel}
+                        </div>
+                        <div className="text-[11px] text-zinc-400">
+                          {telemetry.taxiActionReady === 'dropoff'
+                            ? `Ви на парковці «Ф» — натисніть для висадки (+${telemetry.taxiOrder.fareUah} ₴)`
+                            : `Заїдьте на парковку «Ф» та зупиніться · Оплата +${telemetry.taxiOrder.fareUah} ₴`}
+                        </div>
                       </div>
                     </div>
+                    <span className="shrink-0 font-mono-num text-sm font-bold text-white">
+                      {telemetry.taxiDistMeters} м
+                    </span>
                   </div>
-                  <span className="shrink-0 font-mono-num text-sm font-bold text-white">
-                    {telemetry.taxiDistMeters} м
-                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onTriggerTaxiAction?.()}
+                    disabled={telemetry.taxiActionReady !== 'dropoff'}
+                    className={`inline-flex w-full items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-bold transition-colors ${
+                      telemetry.taxiActionReady === 'dropoff'
+                        ? 'bg-emerald-400 text-zinc-950 hover:bg-emerald-300 cursor-pointer shadow-lg'
+                        : 'border border-white/10 bg-zinc-900/70 text-zinc-500 cursor-not-allowed'
+                    }`}
+                  >
+                    <Flag className="h-3.5 w-3.5" />
+                    <span>
+                      {telemetry.taxiActionReady === 'dropoff'
+                        ? `Висадити пасажира (P) · +${telemetry.taxiOrder.fareUah} ₴`
+                        : 'Висадити пасажира (P) — під’їдьте до «Ф» та зупиніться'}
+                    </span>
+                  </button>
                 </div>
               ) : (
                 <div className="mt-2 text-xs text-zinc-400">
@@ -1307,10 +1429,27 @@ export const CockpitHud: React.FC<CockpitHudProps> = ({
               height={276}
               className="w-[300px] lg:w-[348px] xl:w-[384px] h-auto rounded-lg bg-zinc-900/85"
             />
-            <div className="mt-1.5 flex w-full items-center justify-between px-1 text-[11px] text-zinc-400">
-              <span className="truncate max-w-[140px]">
+            <div className="mt-1.5 flex w-full items-center justify-between gap-2 px-1 text-[11px] text-zinc-400">
+              <span className="truncate max-w-[110px]">
                 {telemetry.wheelConnected ? 'Руль активний' : 'Клавіатура'}
               </span>
+              <button
+                type="button"
+                onClick={() => setMapRotateWithHeading((v) => !v)}
+                title={
+                  mapRotateWithHeading
+                    ? 'Карта крутиться за напрямком авто (натисніть для Північ зверху)'
+                    : 'Північ зверху (натисніть, щоб карта крутилась за рухом)'
+                }
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                  mapRotateWithHeading
+                    ? 'bg-sky-500/20 text-sky-300 hover:bg-sky-500/30'
+                    : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                }`}
+              >
+                <Compass className="h-3 w-3" />
+                <span>{mapRotateWithHeading ? 'По курсу' : 'Північ'}</span>
+              </button>
               <span className="font-mono-num text-zinc-300">
                 {telemetry.isJailed
                   ? 'Тюрма'

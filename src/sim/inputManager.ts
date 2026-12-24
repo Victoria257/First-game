@@ -108,6 +108,7 @@ export interface DiscreteInputEvents {
   cycleJailPose: boolean;
   acceptTaxiOrder: boolean;
   declineTaxiOrder: boolean;
+  toggleTaxiAction: boolean;
 }
 
 export function inferPedalCalibration(
@@ -312,6 +313,7 @@ export class InputManager {
     cycleJailPose: false,
     acceptTaxiOrder: false,
     declineTaxiOrder: false,
+    toggleTaxiAction: false,
   };
 
   private onKeyDownBound: (e: KeyboardEvent) => void;
@@ -517,6 +519,7 @@ export class InputManager {
       if (code === 'KeyB') this.pendingEvents.cycleJailPose = true;
       if (code === 'KeyY') this.pendingEvents.acceptTaxiOrder = true;
       if (code === 'KeyN') this.pendingEvents.declineTaxiOrder = true;
+      if (code === 'KeyP') this.pendingEvents.toggleTaxiAction = true;
     }
 
     this.keys.add(code);
@@ -993,12 +996,13 @@ export class InputManager {
 
       try {
         if (dev.vendorId === 0x044f && rid === 0x60) {
-          // Thrustmaster vendor FFB report 0x60 (gain + open + constant-force pulse)
+          // Thrustmaster vendor FFB report 0x60 (gain + open + constant-force pulse, then restore autocenter)
           await dev.sendReport(rid, makeBuf([0x43, gainByte]));
           await dev.sendReport(rid, makeBuf([0x01, 0x05]));
           await dev.sendReport(rid, makeBuf([0x00, 0x01, lo, hi, 0x00, 0x00]));
           window.setTimeout(() => {
             void dev?.sendReport(rid, makeBuf([0x00, 0x01, 0x00, 0x00, 0x00, 0x00])).catch(() => {});
+            void dev?.sendReport(rid, makeBuf([0x01, 0x04])).catch(() => {});
           }, durationMs);
         } else {
           const startBytes =
@@ -1152,7 +1156,7 @@ export class InputManager {
       }
     }
 
-    if (!this.ffbActiveIdleSent && this.hidDevice?.opened) {
+    if (!this.ffbActiveIdleSent && this.hidDevice?.opened && this.hidDevice.vendorId !== 0x044f) {
       this.ffbActiveIdleSent = true;
       void this.writeContinuousWebHidFfb(0, 0, 0);
     }
@@ -1239,7 +1243,9 @@ export class InputManager {
         }
       }
 
-      if (this.hidDevice?.opened && this.hidWriteStatus !== 'blocked') {
+      // Do not send continuous WebHID FFB frames to Thrustmaster (0x044f) when no DirectInput bridge is used,
+      // because opening 0x60 FFB mode in Chrome disables the wheel's built-in hardware centering stiffness.
+      if (this.hidDevice?.opened && this.hidWriteStatus !== 'blocked' && this.hidDevice.vendorId !== 0x044f) {
         void this.writeContinuousWebHidFfb(constantForce, spring, damper);
       }
     }
@@ -1626,6 +1632,7 @@ export class InputManager {
     this.pendingEvents.cycleJailPose = false;
     this.pendingEvents.acceptTaxiOrder = false;
     this.pendingEvents.declineTaxiOrder = false;
+    this.pendingEvents.toggleTaxiAction = false;
     return copy;
   }
 

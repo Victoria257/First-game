@@ -202,6 +202,8 @@ const INITIAL_TELEMETRY: DrivingTelemetry = {
   taxiOrderPhase: 'idle',
   taxiOrder: null,
   taxiDistMeters: 0,
+  taxiActionReady: null,
+  taxiRoutePath: [],
   taxiWaitingSpots: [],
   taxiMapSpots: [],
   laneOffsetMeters: 5.9,
@@ -975,6 +977,7 @@ export default function App() {
           onToggleTaxiMode={() => handleToggleTaxiMode(!telemetry.taxiMode)}
           onAcceptTaxiOrder={() => engineRef.current?.acceptTaxiOrder()}
           onDeclineTaxiOrder={() => engineRef.current?.declineTaxiOrder()}
+          onTriggerTaxiAction={() => engineRef.current?.triggerTaxiAction()}
           onSetJailPose={(pose) => engineRef.current?.setJailPose(pose)}
           onResetCar={handleResetToStart}
           onClearFines={() => engineRef.current?.clearFines()}

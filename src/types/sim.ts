@@ -12,7 +12,7 @@ export interface TaxiLocationMarker {
   id: string;
   label: string;
   shortTag: string;
-  kind: 'airport' | 'station' | 'ferry' | 'city' | 'impound';
+  kind: 'airport' | 'station' | 'ferry' | 'city' | 'park' | 'impound';
   x: number;
   z: number;
 }
@@ -57,7 +57,7 @@ export type CarModelType =
   | 'bus';
 export type WheelStyleType = 'classic' | 'sport' | 'chrome' | 'offroad';
 
-export const MAX_GARAGE_CARS = 10;
+export const MAX_GARAGE_CARS = 20;
 
 export interface GarageCarSlot {
   id: string;
@@ -291,6 +291,8 @@ export interface DrivingTelemetry {
   taxiOrderPhase: TaxiOrderPhase;
   taxiOrder: TaxiOrderSnapshot | null;
   taxiDistMeters: number;
+  taxiActionReady: 'pickup' | 'dropoff' | null;
+  taxiRoutePath: Array<{ x: number; z: number }>;
   taxiWaitingSpots: Array<{ id: string; label: string; x: number; z: number }>;
   taxiMapSpots: TaxiLocationMarker[];
   laneOffsetMeters: number; // >0 right lane, <0 oncoming

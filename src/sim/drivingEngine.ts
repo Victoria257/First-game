@@ -234,6 +234,10 @@ export class DrivingEngine {
     ring: TaxiBeaconRig;
   }> = [];
   private taxiDropoffBeacon: TaxiBeaconRig | null = null;
+  private taxiActionNoticeKey = '';
+  private taxiRouteCache: Array<{ x: number; z: number }> = [];
+  private taxiRouteCacheAt = -999;
+  private taxiRouteCacheKey = '';
 
   // Active Aero, Safety & Doors
   private tcEnabled = true;
@@ -302,10 +306,13 @@ export class DrivingEngine {
   private tailgateCooldown = 0;
   private collisionCooldown = 0;
   private policeCutoffCooldown = 0;
+  private grassViolationCooldown = 0;
   private speedNoticeCooldown = 0;
   private oncomingNoticeCooldown = 0;
   private passedStopLines = new Map<number, number>();
   private rewardedStops = new Set<number>();
+  private passedSecStopLines = new Map<string, number>();
+  private rewardedSecStops = new Set<string>();
   private prevRailStopDelta: number | undefined;
   private rewardedRailStop = false;
   private rewardedParkingZones = new Set<string>();
@@ -1031,6 +1038,8 @@ export class DrivingEngine {
   public acceptTaxiOrder(): void {
     if (!this.taxiMode || this.taxiOrderPhase !== 'offered' || !this.taxiOrder) return;
     this.taxiOrderPhase = 'to_pickup';
+    this.taxiActionNoticeKey = '';
+    this.taxiRouteCacheKey = '';
     for (const spot of this.taxiWaitingSpots) {
       const isPickup = spot.id === this.taxiOrder.pickupId;
       spot.ring.ringMat.color.setHex(isPickup ? 0xf59e0b : 0x38bdf8);
@@ -1050,6 +1059,9 @@ export class DrivingEngine {
     this.taxiOrderPhase = 'idle';
     this.taxiOrder = null;
     this.taxiOfferCooldown = 2.8;
+    this.taxiActionNoticeKey = '';
+    this.taxiRouteCacheKey = '';
+    this.taxiRouteCache = [];
     this.emitNotice('Замовлення відхилено — пошук нового пасажира...', 'info');
     this.publishTelemetry(this.input.poll(0));
   }
@@ -1084,8 +1096,8 @@ export class DrivingEngine {
     this.taxiDropoffBeacon.root.visible = false;
     this.taxiGroup.add(this.taxiDropoffBeacon.root);
 
-    // Spawn 4 waiting passengers across major destinations (Airport, Station, Ferry, City)
-    const preferredIds = ['airport', 'station', 'ferry', 'mall'];
+    // Spawn 4 waiting passengers across major parking hubs (Park, Airport, Station, Ferry)
+    const preferredIds = ['park', 'airport', 'station', 'ferry'];
     let idx = 0;
     for (const loc of this.road.taxiLocations) {
       if (!preferredIds.includes(loc.id)) continue;
@@ -1170,70 +1182,150 @@ export class DrivingEngine {
     }
 
     if (this.taxiOrderPhase === 'to_pickup' && this.taxiOrder && !this.isOnFoot) {
-      const dist = Math.hypot(this.carX - this.taxiOrder.pickupX, this.carZ - this.taxiOrder.pickupZ);
-      const speedKmh = Math.abs(this.carSpeed) * 3.6;
-      if (dist < 10.5 && speedKmh < 14) {
-        this.taxiOrderPhase = 'to_dropoff';
-        const pickedSpot = this.taxiWaitingSpots.find((s) => s.id === this.taxiOrder?.pickupId);
-        if (pickedSpot) {
-          pickedSpot.rig.root.visible = false;
-          pickedSpot.ring.root.visible = false;
+      const ready = this.getTaxiActionReady();
+      if (ready === 'pickup') {
+        const key = `pickup:${this.taxiOrder.id}`;
+        if (this.taxiActionNoticeKey !== key) {
+          this.taxiActionNoticeKey = key;
+          this.audio.playAlertChime(false);
+          this.emitNotice(
+            `Ви на паркувальному місці біля «${this.taxiOrder.pickupLabel}» — натисніть «Посадити пасажира (P)»`,
+            'info',
+          );
         }
-        if (this.taxiDropoffBeacon) {
-          const gy = this.getTaxiGroundY(this.taxiOrder.dropoffX, this.taxiOrder.dropoffZ);
-          this.taxiDropoffBeacon.root.position.set(this.taxiOrder.dropoffX, gy, this.taxiOrder.dropoffZ);
-          this.taxiDropoffBeacon.root.visible = true;
-        }
-        this.audio.playAlertChime(false);
-        this.emitNotice(
-          `Пасажир сів у таксі! Веземо до: ${this.taxiOrder.dropoffLabel}`,
-          'good',
-        );
       }
       return;
     }
 
     if (this.taxiOrderPhase === 'to_dropoff' && this.taxiOrder && !this.isOnFoot) {
-      const dist = Math.hypot(this.carX - this.taxiOrder.dropoffX, this.carZ - this.taxiOrder.dropoffZ);
-      const speedKmh = Math.abs(this.carSpeed) * 3.6;
-      if (dist < 11.5 && speedKmh < 14) {
-        const earned = this.taxiOrder.fareUah;
-        this.taxiEarningsUah += earned;
-        this.taxiTripsCompleted++;
-        this.score = Math.min(100, this.score + 4);
-        if (this.taxiDropoffBeacon) {
-          this.taxiDropoffBeacon.root.visible = false;
+      const ready = this.getTaxiActionReady();
+      if (ready === 'dropoff') {
+        const key = `dropoff:${this.taxiOrder.id}`;
+        if (this.taxiActionNoticeKey !== key) {
+          this.taxiActionNoticeKey = key;
+          this.audio.playAlertChime(false);
+          this.emitNotice(
+            `Ви на місці висадки «${this.taxiOrder.dropoffLabel}» — натисніть «Висадити пасажира (P)»`,
+            'info',
+          );
         }
-
-        // Respawn picked spot cleanly at another free location so map stays lively
-        const oldIdx = this.taxiWaitingSpots.findIndex((s) => s.id === this.taxiOrder?.pickupId);
-        if (oldIdx >= 0) {
-          const oldSpot = this.taxiWaitingSpots[oldIdx];
-          this.taxiGroup.remove(oldSpot.rig.root, oldSpot.ring.root);
-          this.disposeRigTree(oldSpot.rig.root);
-          this.disposeRigTree(oldSpot.ring.root);
-          this.taxiWaitingSpots.splice(oldIdx, 1);
-        }
-        const activeIds = new Set(this.taxiWaitingSpots.map((s) => s.id));
-        const freeLocs = this.road.taxiLocations.filter(
-          (l) => !activeIds.has(l.id) && l.id !== this.taxiOrder?.dropoffId,
-        );
-        const nextLoc =
-          freeLocs[this.taxiTripsCompleted % Math.max(1, freeLocs.length)] ??
-          this.road.taxiLocations[0];
-        if (nextLoc) {
-          this.spawnTaxiWaitingSpot(nextLoc, this.taxiOrderSeq + this.taxiTripsCompleted);
-        }
-
-        this.taxiOrderPhase = 'idle';
-        this.taxiOrder = null;
-        this.taxiOfferCooldown = 2.0;
-        this.audio.playFinishFanfare();
-        this.emitNotice(
-          `Пасажира доставлено! Зароблено +${earned} ₴ (всього ${this.taxiEarningsUah} ₴)`,
-          'good',
-        );
       }
+    }
+  }
+
+  public getTaxiActionReady(): 'pickup' | 'dropoff' | null {
+    if (!this.taxiMode || !this.taxiOrder || this.isOnFoot || this.isJailed) return null;
+    const speedKmh = Math.abs(this.carSpeed) * 3.6;
+    if (speedKmh >= 10) return null;
+
+    if (this.taxiOrderPhase === 'to_pickup') {
+      const dist = Math.hypot(this.carX - this.taxiOrder.pickupX, this.carZ - this.taxiOrder.pickupZ);
+      return dist <= 14.0 ? 'pickup' : null;
+    }
+    if (this.taxiOrderPhase === 'to_dropoff') {
+      const dist = Math.hypot(this.carX - this.taxiOrder.dropoffX, this.carZ - this.taxiOrder.dropoffZ);
+      return dist <= 14.5 ? 'dropoff' : null;
+    }
+    return null;
+  }
+
+  public triggerTaxiAction(): void {
+    if (!this.taxiMode || !this.taxiOrder || this.isJailed) return;
+    if (this.isOnFoot) {
+      this.emitNotice('Спершу сядьте в таксі (клавіша V), щоб посадити чи висадити пасажира.', 'warning');
+      return;
+    }
+
+    const speedKmh = Math.abs(this.carSpeed) * 3.6;
+    if (this.taxiOrderPhase === 'to_pickup') {
+      const dist = Math.hypot(this.carX - this.taxiOrder.pickupX, this.carZ - this.taxiOrder.pickupZ);
+      if (dist > 14.0) {
+        this.emitNotice(
+          `Під’їдьте ближче на паркувальне місце «П» (${Math.round(dist)} м до точки посадки).`,
+          'warning',
+        );
+        return;
+      }
+      if (speedKmh >= 10) {
+        this.emitNotice('Повністю зупиніться на парковці, щоб посадити пасажира!', 'warning');
+        return;
+      }
+
+      this.taxiOrderPhase = 'to_dropoff';
+      this.taxiActionNoticeKey = '';
+      this.taxiRouteCacheKey = '';
+      const pickedSpot = this.taxiWaitingSpots.find((s) => s.id === this.taxiOrder?.pickupId);
+      if (pickedSpot) {
+        pickedSpot.rig.root.visible = false;
+        pickedSpot.ring.root.visible = false;
+      }
+      if (this.taxiDropoffBeacon) {
+        const gy = this.getTaxiGroundY(this.taxiOrder.dropoffX, this.taxiOrder.dropoffZ);
+        this.taxiDropoffBeacon.root.position.set(this.taxiOrder.dropoffX, gy, this.taxiOrder.dropoffZ);
+        this.taxiDropoffBeacon.root.visible = true;
+      }
+      this.audio.playAlertChime(false);
+      this.emitNotice(
+        `Пасажир сів у таксі! Веземо на парковку: ${this.taxiOrder.dropoffLabel}`,
+        'good',
+      );
+      this.publishTelemetry(this.input.poll(0));
+      return;
+    }
+
+    if (this.taxiOrderPhase === 'to_dropoff') {
+      const dist = Math.hypot(this.carX - this.taxiOrder.dropoffX, this.carZ - this.taxiOrder.dropoffZ);
+      if (dist > 14.5) {
+        this.emitNotice(
+          `Заїдьте на парковку призначення «Ф» (${Math.round(dist)} м до місця висадки).`,
+          'warning',
+        );
+        return;
+      }
+      if (speedKmh >= 10) {
+        this.emitNotice('Повністю зупиніться на парковці перед висадкою пасажира!', 'warning');
+        return;
+      }
+
+      const earned = this.taxiOrder.fareUah;
+      this.taxiEarningsUah += earned;
+      this.taxiTripsCompleted++;
+      this.score = Math.min(100, this.score + 4);
+      if (this.taxiDropoffBeacon) {
+        this.taxiDropoffBeacon.root.visible = false;
+      }
+
+      const oldIdx = this.taxiWaitingSpots.findIndex((s) => s.id === this.taxiOrder?.pickupId);
+      if (oldIdx >= 0) {
+        const oldSpot = this.taxiWaitingSpots[oldIdx];
+        this.taxiGroup.remove(oldSpot.rig.root, oldSpot.ring.root);
+        this.disposeRigTree(oldSpot.rig.root);
+        this.disposeRigTree(oldSpot.ring.root);
+        this.taxiWaitingSpots.splice(oldIdx, 1);
+      }
+      const activeIds = new Set(this.taxiWaitingSpots.map((s) => s.id));
+      const freeLocs = this.road.taxiLocations.filter(
+        (l) => !activeIds.has(l.id) && l.id !== this.taxiOrder?.dropoffId,
+      );
+      const nextLoc =
+        freeLocs[this.taxiTripsCompleted % Math.max(1, freeLocs.length)] ??
+        this.road.taxiLocations[0];
+      if (nextLoc) {
+        this.spawnTaxiWaitingSpot(nextLoc, this.taxiOrderSeq + this.taxiTripsCompleted);
+      }
+
+      this.taxiOrderPhase = 'idle';
+      this.taxiOrder = null;
+      this.taxiOfferCooldown = 2.0;
+      this.taxiActionNoticeKey = '';
+      this.taxiRouteCacheKey = '';
+      this.taxiRouteCache = [];
+      this.audio.playFinishFanfare();
+      this.emitNotice(
+        `Пасажира висаджено на парковці! Зароблено +${earned} ₴ (всього ${this.taxiEarningsUah} ₴)`,
+        'good',
+      );
+      this.publishTelemetry(this.input.poll(0));
     }
   }
 
@@ -1446,8 +1538,12 @@ export class DrivingEngine {
     this.oncomingNoticeCooldown = 0;
     this.tailgateCooldown = 0;
     this.collisionCooldown = 0;
+    this.grassViolationCooldown = 0;
     this.passedStopLines.clear();
     this.rewardedStops.clear();
+    this.passedSecStopLines.clear();
+    this.rewardedSecStops.clear();
+    this.taxiRouteCacheKey = '';
     this.prevRailStopDelta = undefined;
     this.rewardedRailStop = false;
     this.rewardedParkingZones.clear();
@@ -2110,6 +2206,9 @@ export class DrivingEngine {
       if (events.declineTaxiOrder) {
         this.declineTaxiOrder();
       }
+      if (events.toggleTaxiAction) {
+        this.triggerTaxiAction();
+      }
       if (events.toggleMute) {
         this.onToggleMute?.();
       }
@@ -2576,20 +2675,12 @@ export class DrivingEngine {
     const inUndergroundRampOrHall =
       ugInfo.inRamp || ugInfo.inBasement || (ugInfo.inZone && this.carY < -0.4);
 
-    // Guardrails / city sidewalk curbs / intersections / airport / ferry / impound / train station
-    if (
-      this.road.trackId === 'speed_circuit' ||
-      (sd.sample.zone === 'countryside' && !onSecondaryOrExtra)
-    ) {
-      const guardrailLimit =
-        this.road.trackId === 'speed_circuit' ? ROAD_HALF_WIDTH + 0.35 : ROAD_HALF_WIDTH - 0.15;
+    // Racing track barriers stay solid on speed_circuit; on city_highway the car can drive freely onto grass/curbs (with a fine instead of crashing)
+    if (this.road.trackId === 'speed_circuit') {
+      const guardrailLimit = ROAD_HALF_WIDTH + 0.35;
       const maxLeftC = -guardrailLimit;
-      const maxRightC =
-        this.road.trackId === 'city_highway' && drivableBounds && !drivableBounds.isIntersection
-          ? drivableBounds.dMax
-          : guardrailLimit;
+      const maxRightC = guardrailLimit;
       if (sd.d > maxRightC || sd.d < maxLeftC) {
-        const sign = sd.d > maxRightC ? 1 : -1;
         const limit = sd.d > maxRightC ? maxRightC : maxLeftC;
         const excess = sd.d - limit;
         this.carX -= sd.sample.right.x * excess;
@@ -2597,172 +2688,43 @@ export class DrivingEngine {
         this.currentD = limit;
         const impactSpd = this.carSpeed;
         if (Math.abs(impactSpd) > 1.8) {
-          if (this.road.unlimitedSpeed) {
-            this.carSpeed *= 0.45;
-            this.impactShake = Math.min(1.0, 0.35 + Math.abs(impactSpd) * 0.03);
-            this.lastImpactAt = Date.now();
-            this.audio.playBump(0.5);
-          } else {
-            this.triggerImpactFeedback(
-              impactSpd,
-              -sign,
-              'countryside',
-              drivableBounds ? `Межа: ${drivableBounds.label}` : 'Удар у дорожній відбійник',
-              'ст. 124 КУпАП',
-              255,
-              5,
-            );
-          }
+          this.carSpeed *= 0.45;
+          this.impactShake = Math.min(1.0, 0.35 + Math.abs(impactSpd) * 0.03);
+          this.lastImpactAt = Date.now();
+          this.audio.playBump(0.5);
         } else {
           this.carSpeed = 0;
         }
       }
-      // Fore/aft curb clamping inside Countryside Train Station plaza (d > ROAD_HALF_WIDTH + 0.35)
-      if (drivableBounds && this.currentD > ROAD_HALF_WIDTH + 0.35) {
-        const dMinS = this.road.signedDeltaS(drivableBounds.sMin, sd.s);
-        const dMaxS = this.road.signedDeltaS(drivableBounds.sMax, sd.s);
-        if (dMinS < 0) {
-          this.carX -= sd.sample.tangent.x * dMinS;
-          this.carZ -= sd.sample.tangent.z * dMinS;
-          this.currentS = drivableBounds.sMin;
-          this.carSpeed *= 0.7;
-        } else if (dMaxS > 0) {
-          this.carX -= sd.sample.tangent.x * dMaxS;
-          this.carZ -= sd.sample.tangent.z * dMaxS;
-          this.currentS = drivableBounds.sMax;
-          this.carSpeed *= 0.7;
-        }
-      }
     } else if (!inUndergroundRampOrHall) {
-      const onSecondaryNetwork = secInfo.signedDist <= 2.35 || extraRect !== null;
-      const farFromMainCorridor =
-        onSecondaryOrExtra || Math.abs(sd.d) > ROAD_HALF_WIDTH + 10.0;
-
-      if (!farFromMainCorridor) {
-        const maxRight = onSecondaryNetwork
-          ? 280
-          : drivableBounds
-            ? drivableBounds.dMax
-            : ROAD_HALF_WIDTH + 2.8;
-        const maxLeft = onSecondaryNetwork
-          ? -280
-          : drivableBounds && drivableBounds.isIntersection
-            ? drivableBounds.dMin
-            : -(ROAD_HALF_WIDTH + 2.8);
-
-        if (sd.d > maxRight || sd.d < maxLeft) {
-          const sign = sd.d > maxRight ? 1 : -1;
-          const limit = sd.d > maxRight ? maxRight : maxLeft;
-          const excess = sd.d - limit;
-          this.carX -= sd.sample.right.x * excess;
-          this.carZ -= sd.sample.right.z * excess;
-          this.currentD = limit;
-          if (Math.abs(this.carSpeed) > 2.2) {
-            this.triggerImpactFeedback(
-              this.carSpeed,
-              -sign,
-              'city',
-              drivableBounds ? `Межа: ${drivableBounds.label}` : 'Наїзд на бордюр / тротуар',
-              'ст. 122 ч.1 КУпАП',
-              255,
-              4,
-            );
-          } else {
-            this.carSpeed = 0;
-          }
-        }
+      // Keep Ferry Pier harbor water edge safe so the car does not drive into the sea
+      if (extraRect && extraRect.id === 'ferry' && this.carZ < extraRect.zMin + 1.2) {
+        this.carZ = extraRect.zMin + 1.2;
+        this.carSpeed *= 0.55;
       }
 
-      // Soft apron perimeter containment inside Ferry Pier / Airport / Impound Lot (leaving road mouths open)
-      if (extraRect && secInfo.signedDist > 2.2) {
-        const padMargin = 1.15;
-        let clampedX = this.carX;
-        let clampedZ = this.carZ;
-        if (clampedX < extraRect.xMin + padMargin) clampedX = extraRect.xMin + padMargin;
-        if (clampedX > extraRect.xMax - padMargin) clampedX = extraRect.xMax - padMargin;
-        if (clampedZ < extraRect.zMin + padMargin) clampedZ = extraRect.zMin + padMargin;
-        if (clampedZ > extraRect.zMax - padMargin) clampedZ = extraRect.zMax - padMargin;
-        if (clampedX !== this.carX || clampedZ !== this.carZ) {
-          this.carX = clampedX;
-          this.carZ = clampedZ;
-          this.carSpeed *= 0.65;
-        }
+      // Soft outer world boundary around the entire map
+      const worldXMin = -315;
+      const worldXMax = 390;
+      const worldZMin = -110;
+      const worldZMax = 462;
+      let hitWorldEdge = false;
+      if (this.carX < worldXMin) {
+        this.carX = worldXMin;
+        hitWorldEdge = true;
+      } else if (this.carX > worldXMax) {
+        this.carX = worldXMax;
+        hitWorldEdge = true;
       }
-
-      // Clamp to parallel streets / ferry road / airport road / extra aprons when off main road
-      if (
-        (sd.d < -(ROAD_HALF_WIDTH + 2.2) || (farFromMainCorridor && !drivableBounds)) &&
-        !extraRect &&
-        secInfo.signedDist > 2.2
-      ) {
-        const toClampX = secInfo.clampX - this.carX;
-        const toClampZ = secInfo.clampZ - this.carZ;
-        const dotSide = toClampX * rightX + toClampZ * rightZ;
-        const sideSign = dotSide >= 0 ? 1 : -1;
-        this.carX = secInfo.clampX;
-        this.carZ = secInfo.clampZ;
-        if (Math.abs(this.carSpeed) > 2.4) {
-          this.triggerImpactFeedback(
-            this.carSpeed,
-            sideSign,
-            'city',
-            `Бордюр (${secInfo.label})`,
-            'ст. 122 ч.1 КУпАП',
-            255,
-            4,
-          );
-        } else {
-          this.carSpeed *= 0.6;
-        }
+      if (this.carZ < worldZMin) {
+        this.carZ = worldZMin;
+        hitWorldEdge = true;
+      } else if (this.carZ > worldZMax) {
+        this.carZ = worldZMax;
+        hitWorldEdge = true;
       }
-
-      // Side-curb clamping when already inside a side street, courtyard, dead-end, or parking apron
-      const insideRightArm =
-        this.currentD > ROAD_HALF_WIDTH + 0.35 && (drivableBounds?.isIntersection ? this.currentD < 74 : true);
-      const insideLeftArm = this.currentD < -(ROAD_HALF_WIDTH + 0.35) && this.currentD > -84;
-      if (
-        drivableBounds &&
-        !extraRect &&
-        secInfo.signedDist > 2.2 &&
-        (insideRightArm || (drivableBounds.isIntersection && insideLeftArm))
-      ) {
-        const dMinS = this.road.signedDeltaS(drivableBounds.sMin, sd.s);
-        const dMaxS = this.road.signedDeltaS(drivableBounds.sMax, sd.s);
-        if (dMinS < 0) {
-          this.carX -= sd.sample.tangent.x * dMinS;
-          this.carZ -= sd.sample.tangent.z * dMinS;
-          this.currentS = drivableBounds.sMin;
-          if (Math.abs(this.carSpeed) > 2.4) {
-            this.triggerImpactFeedback(
-              this.carSpeed,
-              1,
-              'city',
-              `Бордюр (${drivableBounds.label})`,
-              'ст. 122 ч.1 КУпАП',
-              255,
-              3,
-            );
-          } else {
-            this.carSpeed *= 0.8;
-          }
-        } else if (dMaxS > 0) {
-          this.carX -= sd.sample.tangent.x * dMaxS;
-          this.carZ -= sd.sample.tangent.z * dMaxS;
-          this.currentS = drivableBounds.sMax;
-          if (Math.abs(this.carSpeed) > 2.4) {
-            this.triggerImpactFeedback(
-              this.carSpeed,
-              -1,
-              'city',
-              `Бордюр (${drivableBounds.label})`,
-              'ст. 122 ч.1 КУпАП',
-              255,
-              3,
-            );
-          } else {
-            this.carSpeed *= 0.8;
-          }
-        }
+      if (hitWorldEdge) {
+        this.carSpeed *= 0.6;
       }
     }
 
@@ -3466,6 +3428,7 @@ export class DrivingEngine {
     this.wrongLaneTurnCooldown = Math.max(0, this.wrongLaneTurnCooldown - dt);
     this.tailgateCooldown = Math.max(0, this.tailgateCooldown - dt);
     this.policeCutoffCooldown = Math.max(0, this.policeCutoffCooldown - dt);
+    this.grassViolationCooldown = Math.max(0, this.grassViolationCooldown - dt);
 
     let hasActiveViolation = false;
 
@@ -3687,6 +3650,106 @@ export class DrivingEngine {
         }
       }
       this.passedStopLines.set(tl.id, deltaStop);
+    }
+
+    // 3b. Secondary intersection traffic lights compliance & stop reward
+    if (this.road.trackId === 'city_highway' && this.road.secondaryTrafficLights.length > 0) {
+      for (const stl of this.road.secondaryTrafficLights) {
+        const toPX = this.carX - stl.stopX;
+        const toPZ = this.carZ - stl.stopZ;
+        const deltaStop = -(toPX * stl.dirX + toPZ * stl.dirZ);
+        const latD = toPX * (-stl.dirZ) + toPZ * stl.dirX;
+        const approachDot =
+          (-Math.sin(this.carHeading)) * stl.dirX +
+          (-Math.cos(this.carHeading)) * stl.dirZ;
+
+        if (
+          !onSecondaryRoad ||
+          approachDot < 0.45 ||
+          latD < -0.5 ||
+          latD > 5.8 ||
+          Math.abs(deltaStop) > 22
+        ) {
+          this.passedSecStopLines.delete(stl.id);
+          continue;
+        }
+
+        const node = this.road.trafficLights.find((n) => n.id === stl.groupId);
+        const sigState = (stl.useCrossState ? node?.crossState : node?.state) ?? 'green';
+        const prevDelta = this.passedSecStopLines.get(stl.id);
+
+        if (
+          sigState === 'red' &&
+          deltaStop > 0.4 &&
+          deltaStop < 14 &&
+          speedKmh < 3 &&
+          !this.rewardedSecStops.has(stl.id)
+        ) {
+          this.rewardedSecStops.add(stl.id);
+          this.score = Math.min(100, this.score + 2);
+          this.emitNotice('Дотримання ПДР: зупинка на світлофорі перехрестя (+2)', 'good');
+        }
+        if (sigState === 'green') {
+          this.rewardedSecStops.delete(stl.id);
+        }
+
+        if (prevDelta !== undefined && prevDelta > 0 && deltaStop <= 0 && Math.abs(deltaStop) < 5) {
+          if (sigState === 'red' && this.carSpeed > 2) {
+            hasActiveViolation = true;
+            this.violationsCount++;
+            this.score = Math.max(0, this.score - 8);
+            this.addFine(
+              'ст. 122 ч.2 КУпАП',
+              'Проїзд перехрестя на червоне світло світлофора',
+              510,
+              sample.zone,
+              speedKmh,
+            );
+            this.emitNotice('Проїзд перехрестя на червоне світло! · Штраф 510 ₴', 'violation');
+          }
+        }
+        this.passedSecStopLines.set(stl.id, deltaStop);
+      }
+    }
+
+    // 5. Driving onto grass / sidewalk / shoulder -> keep driving smoothly, issue fine with cooldown
+    if (this.road.trackId === 'city_highway' && !this.isOnFoot) {
+      const ugCheck = this.road.getUndergroundSurfaceAt(this.carX, this.carZ);
+      const extraCheck = this.road.getExtraDrivableRectAt(this.carX, this.carZ);
+      const secCheck = this.road.getSecondarySurfaceInfo(this.carX, this.carZ);
+      const drivableCheck = this.road.getDrivableBoundsAt(this.currentS, this.currentD);
+      const parkingCheck = this.road.getParkingZoneAtS(this.currentS);
+      const onMainAsphalt = Math.abs(this.currentD) <= ROAD_HALF_WIDTH + 0.65;
+      const onDrivableArm =
+        drivableCheck !== null &&
+        (drivableCheck.isIntersection
+          ? this.currentD >= drivableCheck.dMin - 0.5 && this.currentD <= drivableCheck.dMax + 0.5
+          : this.currentD > 0 && this.currentD <= drivableCheck.dMax + 0.5);
+      const onParkingApron =
+        parkingCheck !== null && this.currentD > 0 && this.currentD <= parkingCheck.dMax + 0.6;
+      const onSecondaryAsphalt = secCheck.signedDist <= 2.35;
+      const onGrassOrShoulder =
+        !ugCheck.inZone &&
+        !extraCheck &&
+        !onMainAsphalt &&
+        !onDrivableArm &&
+        !onParkingApron &&
+        !onSecondaryAsphalt;
+
+      if (onGrassOrShoulder && speedKmh > 6) {
+        hasActiveViolation = true;
+        if (this.grassViolationCooldown <= 0) {
+          this.grassViolationCooldown = 5.0;
+          this.violationsCount++;
+          this.score = Math.max(0, this.score - 4);
+          const grassTitle =
+            sample.zone === 'city'
+              ? 'Їзда по газону / тротуару'
+              : 'З’їзд на траву / узбіччя';
+          this.addFine('ст. 122 ч.1 КУпАП', grassTitle, 255, sample.zone, speedKmh);
+          this.emitNotice(`${grassTitle}! · Штраф 255 ₴`, 'violation');
+        }
+      }
     }
 
     // 4. Railway Crossing signal compliance & reward
@@ -4311,6 +4374,8 @@ export class DrivingEngine {
       taxiOrderPhase: this.taxiOrderPhase,
       taxiOrder: this.taxiOrder,
       taxiDistMeters,
+      taxiActionReady: this.getTaxiActionReady(),
+      taxiRoutePath: this.getComputedTaxiRoutePath(),
       taxiWaitingSpots: this.taxiWaitingSpots.map((s) => ({
         id: s.id,
         label: s.label,
@@ -4324,12 +4389,52 @@ export class DrivingEngine {
       wheelConnected: inputState.usingWheel,
       wheelName: inputState.wheelName,
       trafficDots,
-      trafficLights: this.road.trafficLights.map((tl) => ({
-        x: tl.pos.x,
-        z: tl.pos.z,
-        state: tl.state,
-      })),
+      trafficLights: [
+        ...this.road.trafficLights.map((tl) => ({
+          x: tl.pos.x,
+          z: tl.pos.z,
+          state: tl.state,
+        })),
+        ...this.road.secondaryTrafficLights.map((stl) => {
+          const node = this.road.trafficLights.find((n) => n.id === stl.groupId);
+          return {
+            x: stl.poleX,
+            z: stl.poleZ,
+            state: (stl.useCrossState ? node?.crossState : node?.state) ?? 'green',
+          };
+        }),
+      ],
     });
+  }
+
+  private getComputedTaxiRoutePath(): Array<{ x: number; z: number }> {
+    if (
+      !this.taxiMode ||
+      this.road.trackId !== 'city_highway' ||
+      !this.taxiOrder ||
+      (this.taxiOrderPhase !== 'to_pickup' && this.taxiOrderPhase !== 'to_dropoff')
+    ) {
+      return [];
+    }
+    const targetX =
+      this.taxiOrderPhase === 'to_pickup' ? this.taxiOrder.pickupX : this.taxiOrder.dropoffX;
+    const targetZ =
+      this.taxiOrderPhase === 'to_pickup' ? this.taxiOrder.pickupZ : this.taxiOrder.dropoffZ;
+    const cacheKey = `${this.taxiOrder.id}:${this.taxiOrderPhase}`;
+    if (
+      cacheKey !== this.taxiRouteCacheKey ||
+      this.elapsedSimSec - this.taxiRouteCacheAt >= 0.35
+    ) {
+      this.taxiRouteCacheKey = cacheKey;
+      this.taxiRouteCacheAt = this.elapsedSimSec;
+      this.taxiRouteCache = this.road.computeDrivingRoute(
+        this.isOnFoot ? this.charX : this.carX,
+        this.isOnFoot ? this.charZ : this.carZ,
+        targetX,
+        targetZ,
+      );
+    }
+    return this.taxiRouteCache;
   }
 
   public getFinishLineMapSpec(): { x: number; z: number; heading: number } | null {

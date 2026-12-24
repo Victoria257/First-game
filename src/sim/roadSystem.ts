@@ -125,13 +125,35 @@ export interface SideCorridorSpec {
 }
 
 export interface ExtraDrivableRect {
-  id: 'airport' | 'ferry' | 'impound';
+  id: 'airport' | 'ferry' | 'impound' | 'park_parking';
   label: string;
   xMin: number;
   xMax: number;
   zMin: number;
   zMax: number;
   y: number;
+}
+
+export interface CityParkSpec {
+  xMin: number;
+  xMax: number;
+  zMin: number;
+  zMax: number;
+  centerX: number;
+  centerZ: number;
+}
+
+export interface SecondaryTrafficLightSpec {
+  id: string;
+  groupId: number;
+  useCrossState: boolean;
+  poleX: number;
+  poleZ: number;
+  stopX: number;
+  stopZ: number;
+  dirX: number;
+  dirZ: number;
+  stopLineWidth: number;
 }
 
 export interface NarrowingZoneSpec {
@@ -206,6 +228,8 @@ export class RoadNetwork {
   public readonly undergroundParking: UndergroundParkingSpec | null = null;
   public readonly sideCorridors: SideCorridorSpec[] = [];
   public readonly extraDrivableRects: ExtraDrivableRect[] = [];
+  public readonly cityPark: CityParkSpec | null = null;
+  public readonly secondaryTrafficLights: SecondaryTrafficLightSpec[] = [];
   public readonly taxiLocations: TaxiLocationMarker[] = [];
   public readonly secondaryPolylines: SecondaryPolylineSpec[] = [];
   public readonly roundabout: RoundaboutSpec | null = null;
@@ -768,6 +792,60 @@ export class RoadNetwork {
         zMax: 305,
         y: 0.1,
       },
+      {
+        id: 'park_parking',
+        label: 'Парковка біля Парку',
+        xMin: 73,
+        xMax: 103,
+        zMin: 52,
+        zMax: 113,
+        y: 0.1,
+      },
+    );
+
+    this.cityPark = {
+      xMin: 6,
+      xMax: 72,
+      zMin: 55.5,
+      zMax: 109.5,
+      centerX: 39,
+      centerZ: 82.5,
+    };
+
+    // Secondary intersection traffic lights placed cleanly BEFORE intersections & crosswalks
+    this.secondaryTrafficLights.push(
+      // Cross-arms entering Main Avenue at inter_1 (-90, 220)
+      { id: 'sec_i1_n', groupId: 1, useCrossState: true, poleX: -90, poleZ: 206.4, stopX: -90, stopZ: 205.2, dirX: 0, dirZ: 1, stopLineWidth: 6.4 },
+      { id: 'sec_i1_s', groupId: 1, useCrossState: true, poleX: -90, poleZ: 233.6, stopX: -90, stopZ: 234.8, dirX: 0, dirZ: -1, stopLineWidth: 6.4 },
+      // Cross-arms entering Main Avenue at inter_2 (165, 220)
+      { id: 'sec_i2_n', groupId: 2, useCrossState: true, poleX: 165, poleZ: 206.4, stopX: 165, stopZ: 205.2, dirX: 0, dirZ: 1, stopLineWidth: 6.4 },
+      { id: 'sec_i2_s', groupId: 2, useCrossState: true, poleX: 165, poleZ: 233.6, stopX: 165, stopZ: 234.8, dirX: 0, dirZ: -1, stopLineWidth: 6.4 },
+      // 4-way intersection (-90, 120)
+      { id: 'sec_m1_e', groupId: 2, useCrossState: false, poleX: -102.5, poleZ: 120, stopX: -103.5, stopZ: 120, dirX: 1, dirZ: 0, stopLineWidth: 6.2 },
+      { id: 'sec_m1_w', groupId: 2, useCrossState: false, poleX: -72.8, poleZ: 120, stopX: -71.8, stopZ: 120, dirX: -1, dirZ: 0, stopLineWidth: 6.2 },
+      { id: 'sec_m1_s', groupId: 2, useCrossState: true, poleX: -90, poleZ: 107.5, stopX: -90, stopZ: 106.5, dirX: 0, dirZ: 1, stopLineWidth: 6.2 },
+      { id: 'sec_m1_n', groupId: 2, useCrossState: true, poleX: -90, poleZ: 133.2, stopX: -90, stopZ: 134.2, dirX: 0, dirZ: -1, stopLineWidth: 6.2 },
+      // 3-way T-intersection (-180, 120)
+      { id: 'sec_w1_s', groupId: 1, useCrossState: true, poleX: -180, poleZ: 107.5, stopX: -180, stopZ: 106.5, dirX: 0, dirZ: 1, stopLineWidth: 6.2 },
+      { id: 'sec_w1_n', groupId: 1, useCrossState: true, poleX: -180, poleZ: 132.5, stopX: -180, stopZ: 133.5, dirX: 0, dirZ: -1, stopLineWidth: 6.2 },
+      { id: 'sec_w1_w', groupId: 1, useCrossState: false, poleX: -167.5, poleZ: 120, stopX: -166.5, stopZ: 120, dirX: -1, dirZ: 0, stopLineWidth: 6.2 },
+      // 4-way intersection (-90, 45)
+      { id: 'sec_n1_e', groupId: 1, useCrossState: false, poleX: -102.5, poleZ: 45, stopX: -103.5, stopZ: 45, dirX: 1, dirZ: 0, stopLineWidth: 6.2 },
+      { id: 'sec_n1_w', groupId: 1, useCrossState: false, poleX: -77.5, poleZ: 45, stopX: -76.5, stopZ: 45, dirX: -1, dirZ: 0, stopLineWidth: 6.2 },
+      { id: 'sec_n1_s', groupId: 1, useCrossState: true, poleX: -90, poleZ: 32.5, stopX: -90, stopZ: 31.5, dirX: 0, dirZ: 1, stopLineWidth: 6.2 },
+      { id: 'sec_n1_n', groupId: 1, useCrossState: true, poleX: -90, poleZ: 57.5, stopX: -90, stopZ: 58.5, dirX: 0, dirZ: -1, stopLineWidth: 6.2 },
+      // 3-way T-intersection (165, 45)
+      { id: 'sec_n2_e', groupId: 2, useCrossState: false, poleX: 152.5, poleZ: 45, stopX: 151.5, stopZ: 45, dirX: 1, dirZ: 0, stopLineWidth: 6.2 },
+      { id: 'sec_n2_w', groupId: 2, useCrossState: false, poleX: 177.5, poleZ: 45, stopX: 178.5, stopZ: 45, dirX: -1, dirZ: 0, stopLineWidth: 6.2 },
+      { id: 'sec_n2_n', groupId: 2, useCrossState: true, poleX: 165, poleZ: 57.5, stopX: 165, stopZ: 58.5, dirX: 0, dirZ: -1, stopLineWidth: 6.2 },
+      // 4-way intersection (-90, 305)
+      { id: 'sec_s1_s', groupId: 1, useCrossState: true, poleX: -90, poleZ: 292.5, stopX: -90, stopZ: 291.5, dirX: 0, dirZ: 1, stopLineWidth: 6.2 },
+      { id: 'sec_s1_n', groupId: 1, useCrossState: true, poleX: -90, poleZ: 317.5, stopX: -90, stopZ: 318.5, dirX: 0, dirZ: -1, stopLineWidth: 6.2 },
+      { id: 'sec_s1_w', groupId: 1, useCrossState: false, poleX: -77.5, poleZ: 305, stopX: -76.5, stopZ: 305, dirX: -1, dirZ: 0, stopLineWidth: 6.2 },
+      // 3-way T-intersection (165, 305)
+      { id: 'sec_s2_e', groupId: 2, useCrossState: false, poleX: 152.5, poleZ: 305, stopX: 151.5, stopZ: 305, dirX: 1, dirZ: 0, stopLineWidth: 6.2 },
+      { id: 'sec_s2_w', groupId: 2, useCrossState: false, poleX: 177.5, poleZ: 305, stopX: 178.5, stopZ: 305, dirX: -1, dirZ: 0, stopLineWidth: 6.2 },
+      { id: 'sec_s2_s', groupId: 2, useCrossState: true, poleX: 165, poleZ: 292.5, stopX: 165, stopZ: 291.5, dirX: 0, dirZ: 1, stopLineWidth: 6.2 },
     );
 
     // Road Narrowing Zone (2 -> 1 -> 2 lanes per direction) on eastern countryside highway
@@ -804,6 +882,9 @@ export class RoadNetwork {
     const railStationMapPos = railStationSample.pos
       .clone()
       .addScaledVector(railStationSample.right, 15.0);
+    const railStationBayPos = railStationSample.pos
+      .clone()
+      .addScaledVector(railStationSample.right, 19.5);
     this.sideCorridors.push({
       id: 'train_station',
       label: 'ЖД Вокзал · Привокзальна площа',
@@ -818,23 +899,52 @@ export class RoadNetwork {
       shortTag: 'ЖД Вокзал',
     });
 
+    const streetParkBayPos = streetParkSample.pos
+      .clone()
+      .addScaledVector(streetParkSample.right, 9.7);
+    const mallBayPos = mallSample.pos
+      .clone()
+      .addScaledVector(mallSample.right, 31.2)
+      .addScaledVector(mallSample.tangent, 1.3);
+
     this.taxiLocations.push(
-      { id: 'airport', label: 'Аеропорт', shortTag: 'Аеропорт', kind: 'airport', x: -168, z: 368 },
+      { id: 'airport', label: 'Аеропорт (парковка)', shortTag: 'Аеропорт', kind: 'airport', x: -168, z: 386 },
       {
         id: 'station',
-        label: 'ЖД Вокзал',
+        label: 'ЖД Вокзал (площа)',
         shortTag: 'ЖД Вокзал',
         kind: 'station',
-        x: railStationMapPos.x,
-        z: railStationMapPos.z,
+        x: railStationBayPos.x,
+        z: railStationBayPos.z,
       },
-      { id: 'ferry', label: 'Паром / Причал', shortTag: 'Паром', kind: 'ferry', x: -90, z: -76 },
-      { id: 'mall', label: 'ТРЦ «АВТОМОЛ»', shortTag: 'ТРЦ', kind: 'city', x: 260, z: 244 },
-      { id: 'center', label: 'Міський центр', shortTag: 'Центр', kind: 'city', x: 10, z: 120 },
-      { id: 'north', label: 'Північний проспект', shortTag: 'Північ', kind: 'city', x: 45, z: 45 },
+      { id: 'ferry', label: 'Паром (причал)', shortTag: 'Паром', kind: 'ferry', x: -90, z: -76 },
+      {
+        id: 'mall',
+        label: 'ТРЦ «АВТОМОЛ» (парковка)',
+        shortTag: 'ТРЦ',
+        kind: 'city',
+        x: mallBayPos.x,
+        z: mallBayPos.z,
+      },
+      {
+        id: 'street_park',
+        label: 'Міська парковка',
+        shortTag: 'Парковка',
+        kind: 'city',
+        x: streetParkBayPos.x,
+        z: streetParkBayPos.z,
+      },
+      {
+        id: 'park',
+        label: 'Міський Парк (парковка)',
+        shortTag: 'Парк',
+        kind: 'park',
+        x: 88,
+        z: 84,
+      },
       {
         id: 'courtyard',
-        label: 'Житловий квартал',
+        label: 'Житловий двір (парковка)',
         shortTag: 'Двір',
         kind: 'city',
         x: -152,
@@ -1441,5 +1551,309 @@ export class RoadNetwork {
       rc.trainVisible = false;
       rc.trainProgress = -1;
     }
+  }
+
+  public computeDrivingRoute(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+  ): Array<{ x: number; z: number }> {
+    if (this.samples.length === 0) return [];
+    if (this.trackId !== 'city_highway') {
+      return [
+        { x: fromX, z: fromZ },
+        { x: toX, z: toZ },
+      ];
+    }
+
+    const nodes: Array<{ x: number; z: number }> = [];
+    const adj: Array<Array<{ to: number; w: number }>> = [];
+    const addNode = (x: number, z: number): number => {
+      for (let i = 0; i < nodes.length; i++) {
+        if (Math.hypot(nodes[i].x - x, nodes[i].z - z) < 0.9) return i;
+      }
+      nodes.push({ x, z });
+      adj.push([]);
+      return nodes.length - 1;
+    };
+    const addDirEdge = (u: number, v: number, mult = 1.0) => {
+      if (u === v) return;
+      const dist = Math.hypot(nodes[v].x - nodes[u].x, nodes[v].z - nodes[u].z) * mult;
+      adj[u].push({ to: v, w: dist });
+    };
+    const addBiEdge = (u: number, v: number, mult = 1.0) => {
+      addDirEdge(u, v, mult);
+      addDirEdge(v, u, mult);
+    };
+
+    // 1. Main Road Loop nodes (every 8 samples + exact intersection/access S positions)
+    const mainEntries: Array<{ s: number; idx: number }> = [];
+    for (let i = 0; i < this.samples.length; i += 8) {
+      const smp = this.samples[i];
+      mainEntries.push({ s: smp.s, idx: addNode(smp.pos.x, smp.pos.z) });
+    }
+    const specialMainS = [
+      this.westBoulevardS,
+      this.parallelMergeS,
+      this.trainStationS,
+      ...this.trafficLights.map((t) => t.s),
+      ...this.parkingZones.map((p) => p.centerS),
+      ...this.sideCorridors.filter((c) => c.kind === 'courtyard').map((c) => c.centerS),
+    ];
+    for (const spS of specialMainS) {
+      if (spS < 0) continue;
+      const wS = this.wrapS(spS);
+      const smp = this.getSampleAtS(wS);
+      mainEntries.push({ s: wS, idx: addNode(smp.pos.x, smp.pos.z) });
+    }
+    // City street intersections explicitly aligned so secondary grid attaches cleanly into mainEntries
+    const nMainW = addNode(-180, 220);
+    const nMainI1 = addNode(-90, 220);
+    const nMainI2 = addNode(165, 220);
+    const nMainCourtyard = addNode(-152, 220);
+    const nMainStreetP = addNode(-25, 220);
+    const nMainMall = addNode(260, 220);
+    const explicitMainNodes: Array<[number, number, number]> = [
+      [-180, 220, nMainW],
+      [-90, 220, nMainI1],
+      [165, 220, nMainI2],
+      [-152, 220, nMainCourtyard],
+      [-25, 220, nMainStreetP],
+      [260, 220, nMainMall],
+    ];
+    for (const [ex, ez, idx] of explicitMainNodes) {
+      mainEntries.push({ s: this.worldToTrackSD(ex, ez).s, idx });
+    }
+
+    mainEntries.sort((a, b) => a.s - b.s);
+    for (let i = 0; i < mainEntries.length; i++) {
+      const a = mainEntries[i];
+      const b = mainEntries[(i + 1) % mainEntries.length];
+      addBiEdge(a.idx, b.idx);
+    }
+
+    // 2. Secondary grid junction nodes & segments
+    const nWestMid = addNode(-180, 120);
+    const nWestTop = addNode(-180, 45);
+    const nC1Mid = addNode(-90, 120);
+    const nC1Top = addNode(-90, 45);
+    const nC1South = addNode(-90, 305);
+    const nAirportCorner = addNode(-90, 368);
+    const nAirportEnd = addNode(-168, 368);
+    const nFerryEnd = addNode(-90, -64);
+
+    const nC2SouthArm = addNode(165, 305);
+    const nImpoundGate = addNode(121, 305);
+    const nSouthernEast = addNode(230, 305);
+
+    const nParkSouth = addNode(88, 120);
+    const nParkNorth = addNode(88, 45);
+    const nParkBay = addNode(88, 84);
+
+    const nC2Top = addNode(165, 45);
+    const nEastTop = addNode(250, 45);
+    const nEastMid = addNode(250, 120);
+
+    // Roundabout ring (counter-clockwise in XZ: South (+Z) -> East (+X) -> North (-Z) -> West (-X))
+    const rbSouthJoin = addNode(165, 141.5);
+    const rbNorthJoin = addNode(165, 98.5);
+    const rbWestJoin = addNode(143.5, 120);
+    const rbEastJoin = addNode(186.5, 120);
+
+    if (this.roundabout) {
+      const rb = this.roundabout;
+      const rRing = (rb.innerRadius + rb.outerRadius) * 0.5; // 16.5m
+      const ringCount = 16;
+      const ringIdxs: number[] = [];
+      for (let k = 0; k < ringCount; k++) {
+        const ang = (k / ringCount) * Math.PI * 2;
+        ringIdxs.push(addNode(rb.x + Math.cos(ang) * rRing, rb.z + Math.sin(ang) * rRing));
+      }
+      for (let k = 0; k < ringCount; k++) {
+        // k decreases around East(0) -> North(12) -> West(8) -> South(4) = actual traffic flow!
+        const nextK = (k - 1 + ringCount) % ringCount;
+        addBiEdge(ringIdxs[k], ringIdxs[nextK]);
+      }
+      addBiEdge(rbEastJoin, ringIdxs[0]);
+      addBiEdge(rbSouthJoin, ringIdxs[4]);
+      addBiEdge(rbWestJoin, ringIdxs[8]);
+      addBiEdge(rbNorthJoin, ringIdxs[12]);
+    }
+
+    // Attach all city streets
+    addBiEdge(nMainW, nWestMid);
+    addBiEdge(nWestMid, nWestTop);
+    addBiEdge(nMainI1, nC1Mid);
+    addBiEdge(nC1Mid, nC1Top);
+    addBiEdge(nC1Top, nFerryEnd);
+    addBiEdge(nMainI1, nC1South);
+    addBiEdge(nC1South, nAirportCorner);
+    addBiEdge(nAirportCorner, nAirportEnd);
+
+    addBiEdge(nMainI2, rbSouthJoin);
+    addBiEdge(rbNorthJoin, nC2Top);
+    addBiEdge(nMainI2, nC2SouthArm);
+
+    addBiEdge(nWestMid, nC1Mid);
+    addBiEdge(nC1Mid, nParkSouth);
+    addBiEdge(nParkSouth, rbWestJoin);
+
+    addBiEdge(nWestTop, nC1Top);
+    addBiEdge(nC1Top, nParkNorth);
+    addBiEdge(nParkNorth, nC2Top);
+    addBiEdge(nC2Top, nEastTop);
+    addBiEdge(nEastTop, nEastMid);
+
+    // Park parking lot drive-through connecting Northern Avenue & Parallel Street
+    addBiEdge(nParkNorth, nParkBay);
+    addBiEdge(nParkBay, nParkSouth);
+
+    // Southern Avenue
+    addBiEdge(nC1South, nImpoundGate);
+    addBiEdge(nImpoundGate, nC2SouthArm);
+    addBiEdge(nC2SouthArm, nSouthernEast);
+
+    // East merge curve from roundabout east join -> main highway merge
+    const eastMergePoly = this.secondaryPolylines.find((p) => p.id === 'parallel_east_merge');
+    if (eastMergePoly && eastMergePoly.points.length >= 2) {
+      let prevIdx = rbEastJoin;
+      for (let i = 1; i < eastMergePoly.points.length; i += 4) {
+        const pt = eastMergePoly.points[i];
+        const curIdx = addNode(pt.x, pt.z);
+        addBiEdge(prevIdx, curIdx);
+        prevIdx = curIdx;
+      }
+      const lastPt = eastMergePoly.points[eastMergePoly.points.length - 1];
+      const mergeEndIdx = addNode(lastPt.x, lastPt.z);
+      addBiEdge(prevIdx, mergeEndIdx);
+    }
+
+    // Connect East Connector & East Merge cleanly
+    addBiEdge(nEastMid, addNode(245, 120));
+
+    // Parking bay / landmark spurs
+    const airportLoc = this.taxiLocations.find((l) => l.id === 'airport');
+    if (airportLoc) addBiEdge(nAirportEnd, addNode(airportLoc.x, airportLoc.z));
+
+    const ferryLoc = this.taxiLocations.find((l) => l.id === 'ferry');
+    if (ferryLoc) addBiEdge(nFerryEnd, addNode(ferryLoc.x, ferryLoc.z));
+
+    addBiEdge(nImpoundGate, addNode(121, 274));
+
+    const courtyardLoc = this.taxiLocations.find((l) => l.id === 'courtyard');
+    if (courtyardLoc) addBiEdge(nMainCourtyard, addNode(courtyardLoc.x, courtyardLoc.z));
+
+    const streetParkLoc = this.taxiLocations.find((l) => l.id === 'street_park');
+    if (streetParkLoc) addBiEdge(nMainStreetP, addNode(streetParkLoc.x, streetParkLoc.z));
+
+    const mallLoc = this.taxiLocations.find((l) => l.id === 'mall');
+    if (mallLoc) {
+      const nMallAisle = addNode(260, 243.5);
+      addBiEdge(nMainMall, nMallAisle);
+      addBiEdge(nMallAisle, addNode(mallLoc.x, mallLoc.z));
+    }
+
+    const stationLoc = this.taxiLocations.find((l) => l.id === 'station');
+    if (stationLoc && this.trainStationS >= 0) {
+      const stSmp = this.getSampleAtS(this.trainStationS);
+      addBiEdge(addNode(stSmp.pos.x, stSmp.pos.z), addNode(stationLoc.x, stationLoc.z));
+    }
+
+    // Build edge list for dynamic closest-edge projection of start & end
+    const edges: Array<[number, number]> = [];
+    for (let u = 0; u < adj.length; u++) {
+      for (const e of adj[u]) {
+        if (u < e.to) edges.push([u, e.to]);
+      }
+    }
+
+    const attachPoint = (px: number, pz: number): number => {
+      const ptIdx = nodes.length;
+      nodes.push({ x: px, z: pz });
+      adj.push([]);
+
+      let bestDist = Infinity;
+      let bestU = 0;
+      let bestV = 0;
+      let bestProjX = nodes[0].x;
+      let bestProjZ = nodes[0].z;
+
+      for (const [u, v] of edges) {
+        const a = nodes[u];
+        const b = nodes[v];
+        const abx = b.x - a.x;
+        const abz = b.z - a.z;
+        const lenSq = abx * abx + abz * abz;
+        const t =
+          lenSq > 0.001
+            ? Math.max(0, Math.min(1, ((px - a.x) * abx + (pz - a.z) * abz) / lenSq))
+            : 0;
+        const cx = a.x + abx * t;
+        const cz = a.z + abz * t;
+        const d = Math.hypot(px - cx, pz - cz);
+        if (d < bestDist) {
+          bestDist = d;
+          bestU = u;
+          bestV = v;
+          bestProjX = cx;
+          bestProjZ = cz;
+        }
+      }
+
+      const projIdx = nodes.length;
+      nodes.push({ x: bestProjX, z: bestProjZ });
+      adj.push([]);
+      addBiEdge(ptIdx, projIdx);
+      addBiEdge(projIdx, bestU);
+      addBiEdge(projIdx, bestV);
+      return ptIdx;
+    };
+
+    const startIdx = attachPoint(fromX, fromZ);
+    const goalIdx = attachPoint(toX, toZ);
+
+    // Dijkstra shortest path
+    const nCount = nodes.length;
+    const dist = new Float64Array(nCount).fill(Infinity);
+    const prev = new Int32Array(nCount).fill(-1);
+    const visited = new Uint8Array(nCount);
+    dist[startIdx] = 0;
+
+    for (let iter = 0; iter < nCount; iter++) {
+      let u = -1;
+      let bestD = Infinity;
+      for (let i = 0; i < nCount; i++) {
+        if (!visited[i] && dist[i] < bestD) {
+          bestD = dist[i];
+          u = i;
+        }
+      }
+      if (u === -1 || u === goalIdx) break;
+      visited[u] = 1;
+      for (const e of adj[u]) {
+        const alt = dist[u] + e.w;
+        if (alt < dist[e.to]) {
+          dist[e.to] = alt;
+          prev[e.to] = u;
+        }
+      }
+    }
+
+    if (prev[goalIdx] === -1 && startIdx !== goalIdx) {
+      return [
+        { x: fromX, z: fromZ },
+        { x: toX, z: toZ },
+      ];
+    }
+
+    const out: Array<{ x: number; z: number }> = [];
+    let cur = goalIdx;
+    while (cur !== -1) {
+      out.push({ x: nodes[cur].x, z: nodes[cur].z });
+      cur = prev[cur];
+    }
+    out.reverse();
+    return out;
   }
 }

@@ -1908,7 +1908,7 @@ export const SteeringWheelModal: React.FC<SteeringWheelModalProps> = ({
                         className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/40 bg-amber-400/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-400/25 transition-colors cursor-pointer"
                       >
                         <CarFront className="h-3.5 w-3.5" />
-                        <span>Гараж (до 10 авто)</span>
+                        <span>Гараж (до 20 авто)</span>
                       </button>
                     )}
 
